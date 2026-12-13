@@ -1,0 +1,24 @@
+UL cannot access local variable 'x' where it is not associated with a value
+1
+6
+UL2 cannot access local variable 'y' where it is not associated with a value
+del ok
+(1, 1, 2, 2)
+(14, 8)
+([0, 0, 1, -1, 3, -3, -4, 5, -5, 'wh-else2'], 3, 3)
+('01234x01234x', '01234', '01234x')
+([1, 2, 3, 4], [1, 2, 3], [1, 2, 3])
+(2, 1, [5, 9], 1)
+(False, 0, 8, True, -1) (True, 7, 3, False, 3)
+(0, 5) (0, 0) ('', 'x')
+[10, 7, 4, 1, 3, 7, 'a', 'h', 'i']
+(P(6), 20, 19, 6)
+((1, 2, (), {}), (1, 3, (4, 5), {}), (1, 2, (), {'z': 9}), (1, 2, (3,), {'q': 1}))
+(0.5, -4, -0.5, 4, 2.5, 4.5, 2, 0.5)
+(9223372036854775808, 18446744073709551614, -9223372036854775809)
+(30, [0, 1, 4])
+500
+RE maximum recursion depth exceeded
+zde
+6 6
+[1, 2] [1, 2]

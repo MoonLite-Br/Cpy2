@@ -1,0 +1,8 @@
+['pkg', 'pkg/a.txt', 'pkg/ln', 'pkg/sub'] 6 b'alpha'
+['a.txt', 'ln', 'sub', 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.txt'] True 0o755 a.txt
+6
+['src', 'src/a.txt', 'src/ln']
+['a.txt', 'dir/x.txt', 'emptydir/'] b'hello zip' None True
+['a.txt', 'dir', 'emptydir']
+b'gzip data' b'abc'
+blocked: True

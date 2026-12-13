@@ -1,0 +1,10 @@
+0 'hi\n' CompletedProcess(args=['echo', 'hi'], returncode=0, stdout='hi\n', stderr='')
+CompletedProcess(args='echo err 1>&2; exit 3', returncode=3, stdout=b'', stderr=b'err\n')
+b'abc' x
+Command '['false']' returned non-zero exit status 1.
+FNF [Errno 2] No such file or directory: 'nonexistent_cmd_zz'
+Command '['sleep', '5']' timed out after 0.3 seconds
+['a', 'c'] x
+['m'] /usr/bin/sh
+False
+True hello

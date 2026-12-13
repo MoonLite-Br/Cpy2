@@ -1,0 +1,11 @@
+import os, io, stat, shutil, tempfile
+T = tempfile.mkdtemp()
+os.makedirs(T + '/a/b', exist_ok=True)
+open(T + '/a/f.txt','w').write('hi'); open(T + '/a/b/g.bin','wb').write(b'\x00\x01')
+for r, d, f in os.walk(T + ''): print(r[len(T):], sorted(d), sorted(f))
+print([e.name for e in sorted(os.scandir(T + '/a'), key=lambda e: e.name)], os.stat(T + '/a/f.txt').st_size, stat.S_ISDIR(os.stat(T + '').st_mode))
+os.symlink(T + '/a/f.txt', T + '/lnk'); print(os.path.islink(T + '/lnk'), os.readlink(T + '/lnk').replace(T, ''), os.path.relpath(T + '/a/b', T + ''))
+os.environ['XYZ'] = '1'; print(os.getenv('XYZ'), os.path.expandvars('$XYZ-${XYZ}'), os.path.commonpath(['/a/b/c', '/a/b/d']))
+b = io.BytesIO(); b.write(b'abc'); b.seek(0); print(b.read(2), b.getvalue(), os.urandom(4).__len__())
+os.chmod(T + '/a/f.txt', 0o600); print(oct(stat.S_IMODE(os.stat(T + '/a/f.txt').st_mode)), stat.filemode(os.stat(T + '/a/f.txt').st_mode))
+shutil.rmtree(T)

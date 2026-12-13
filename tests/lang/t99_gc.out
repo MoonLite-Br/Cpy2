@@ -1,0 +1,8 @@
+collected cycles: True
+self refs: True
+closure cycles: True
+live survives: True keep
+False
+True
+True
+auto ok

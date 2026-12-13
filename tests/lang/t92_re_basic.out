@@ -1,0 +1,23 @@
+('123', '456') (2, 5)
+['hello', 'big', 'world'] [('a', '1'), ('b', '2'), ('c', '3')]
+world hello a2b4c6
+['a', 'b', 'c', 'd'] ['a', ',', 'b', ',', 'c'] ['', 'a', '', 'b', 'c', '']
+2024 05 {'year': '2024', 'mon': '05'} 5 7 mon <re.Match object; span=(0, 7), match='2024-05'>
+['one', 'two'] ['a\nc', 'abc']
+ a b c  ('bba', 2)
+['Hello', 'HELLO'] ['45', '7'] ['a', 'c']
+aaaab (None, 'b') aaab
+<re.Match object; span=(0, 3), match='123'> None re.compile('a', re.IGNORECASE) a\.b\*c
+[('x', 'y'), ('z', 'w')] aa ['', '', '']
+-a-b--d- ['3.14', '42'] 5
+[b'ab', b'cd'] b'bXnXnX' (0, 2) ['ab', 'cd']
+xx ab aab aab
+'(' -> missing ), unterminated subpattern at position 0
+'a)' -> unbalanced parenthesis at position 1
+'[a' -> unterminated character set at position 0
+'*a' -> nothing to repeat at position 0
+'a**' -> multiple repeat at position 2
+'\\q' -> bad escape \q at position 0
+'(?P<n>a)(?P<n>b)' -> redefinition of group name 'n' as group 2; was group 1 at position 12
+'a{3,1}' -> min repeat greater than max repeat at position 2
+'(?<=a+)b' -> look-behind requires fixed-width pattern

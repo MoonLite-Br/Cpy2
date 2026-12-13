@@ -1,0 +1,14 @@
+b'\x01\x00\x00\x00\x02\x00\xfd' 7 8 16
+(256,) (-1, 65535)
+b'\x00\x00\x00\x00\x00\x00\xf8?' (3.25,) b'>\x00'
+b'ab\x00\x00\x00cde\x00' (True, b'z')
+b'\xff\xff\xff\xff\xff\xff\xff\xff' (-1,)
+[(1,), (2,)]
+'b' format requires -128 <= number <= 127
+unpack requires a buffer of 4 bytes
+b'aGVsbG8gd29ybGQ=' b'hello world' b'-_8='
+b'NBSWY3DP' b'hello' b'6869' b'hi'
+b'Xk~0{Zv' b'hello' b'BOu!rDZ' b'hello'
+b'eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4\neHh4\n'
+b'616263' b'abc' 3633523372 b'6162-6364'
+Incorrect padding

@@ -1,0 +1,8 @@
+/usr/local/lib/x.tar.gz PosixPath('/usr/local/lib/x.tar.gz') x.tar.gz x.tar .gz ['.tar', '.gz'] /usr/local/lib ('/', 'usr', 'local', 'lib', 'x.tar.gz') [PosixPath('/usr/local/lib'), PosixPath('/usr/local')] True
+/usr/local/lib/x.tar.zip /usr/local/lib/y local/lib/x.tar.gz a/b/c x/y
+a/../b/c/d . / / True False True
+['a'] hello b'\x00\x01'
+['a', 'a/b', 'a/b/g.py', 'a/f.txt'] ['a/f.txt']
+True False 5
+['a']
+FNF
