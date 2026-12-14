@@ -1,0 +1,80 @@
+(def@1 f (params)
+  (body
+    (pass@2)))
+(def@3 f (params a b)
+  (body
+    (pass@4)))
+(def@5 f (params a (b :default (int 1)) *args (c :default (int 2)) d **kw)
+  (body
+    (return@6 (name a))))
+(def@7 f (params * (k :default (int 1)))
+  (body
+    (pass@8)))
+(def@9 f (params a / b)
+  (body
+    (pass@10)))
+(def@11 f (params a (b :default (int 1)) / (c :default (int 2)) * d (e :default (int 3)))
+  (body
+    (pass@12)))
+(def@13 f (params (a :ann (name int)) (b :ann (name str) :default (str "x")) (*args :ann (name int)) (c :ann (name float) :default (float 1)) (**kw :ann (name dict))) (returns (name int))
+  (body
+    (pass@14)))
+(def@15 f (params a)
+  (body
+    (pass@15)))
+(def@16 f (params *args)
+  (body
+    (pass@16)))
+(def@17 f (params **kw)
+  (body
+    (pass@17)))
+(def@18 f (params (a :default (int 1)) (b :default (int 2)))
+  (body
+    (pass@18)))
+(def@19 f (params a b) (returns None)
+  (body
+    (expr@19 ...)))
+(def@21 f (params)
+  (decorators (name deco))
+  (body
+    (pass@21)))
+(def@25 f (params)
+  (decorators (attr (attr (name a) b) c) (call (name d) (int 1) (int 2)) (ifexp (name y) (name x) (name z)))
+  (body
+    (pass@25)))
+(async-def@26 f (params)
+  (body
+    (expr@27 (await (name x)))
+    (async-for@28 (name i) (name y)
+      (body
+        (pass@29)))
+    (async-with@30 (item (name a) (name b)) (item (name c) -)
+      (body
+        (pass@31)))
+    (async-with@32 (item (name a) (name b)) (item (name c) (name d))
+      (body
+        (pass@33)))))
+(def@34 g (params)
+  (body
+    (expr@35 (yield))
+    (expr@36 (yield (int 1)))
+    (expr@37 (yield-from (name x)))
+    (assign@38 (targets (name x)) (yield (int 1)))
+    (nonlocal@39 q)))
+(def@40 outer (params)
+  (body
+    (def@41 inner (params)
+      (body
+        (return@42 (int 1))))
+    (return@43 (name inner))))
+(def@44 f (params a * b)
+  (body
+    (pass@44)))
+(def@45 f (params *a b)
+  (body
+    (pass@45)))
+(expr@46 (lambda (params * a) (name a)))
+(expr@47 (lambda (params a / b) (name a)))
+(expr@48 (lambda (params **k) (name k)))
+(expr@49 (lambda (params *a **k) (tuple (name a) (name k))))
+(expr@50 (lambda (params (a :default (int 1)) *b (c :default (int 2))) (name c)))

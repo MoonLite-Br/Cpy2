@@ -21,6 +21,39 @@ for flag in -v -V --version; do
 done
 if "$BIN" -h >/dev/null 2>&1; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL  cli: -h"; fi
 
+# --- parser tests ---
+# tests/parse/NAME.cpi must dump (cpy2 --dump-ast) to NAME.ast; tests/parse/errors/NAME.cpi must fail with the
+# single line "LINE:COL: KIND: message" in NAME.err.  A few inputs that cannot be stored as clean text files
+# (BOM, CRLF, invalid UTF-8) are generated here.
+parse_ok() {
+  if "$BIN" --dump-ast "$1" >"$T/ast" 2>"$T/err" && cmp -s "$2" "$T/ast"; then pass=$((pass+1))
+  else fail=$((fail+1)); echo "FAIL  parse: $1"; diff "$2" "$T/ast" | head -5; head -3 "$T/err"; fi
+}
+parse_err() {
+  if "$BIN" --dump-ast "$1" >/dev/null 2>"$T/err"; then fail=$((fail+1)); echo "FAIL  parse-error: $1 parsed without error"
+  else
+    sed 's/^[^:]*://' "$T/err" >"$T/err2"
+    if cmp -s "$2" "$T/err2"; then pass=$((pass+1))
+    else fail=$((fail+1)); echo "FAIL  parse-error: $1"; diff "$2" "$T/err2" | head -5; fi
+  fi
+}
+for f in parse/*.cpi; do parse_ok "$f" "${f%.cpi}.ast"; done
+for f in parse/errors/*.cpi; do parse_err "$f" "${f%.cpi}.err"; done
+printf '\357\273\277x = 1\n' >"$T/bom.cpi"
+printf '(assign@1 (targets (name x)) (int 1))\n' >"$T/bom.ast"
+parse_ok "$T/bom.cpi" "$T/bom.ast"
+printf 'if x:\r\n    y = 1\r\n    z = """a\r\nb"""\r\n' >"$T/crlf.cpi"
+printf '(if@1 (name x)\n  (body\n    (assign@2 (targets (name y)) (int 1))\n    (assign@3 (targets (name z)) (str "a\\nb"))))\n' >"$T/crlf.ast"
+parse_ok "$T/crlf.cpi" "$T/crlf.ast"
+printf 'x = 1' >"$T/noeol.cpi"
+printf '(assign@1 (targets (name x)) (int 1))\n' >"$T/noeol.ast"
+parse_ok "$T/noeol.cpi" "$T/noeol.ast"
+printf 'x = "a\377b"\n' >"$T/badutf.cpi"
+printf '1:7: SyntaxError: invalid UTF-8 byte sequence\n' >"$T/badutf.err"
+parse_err "$T/badutf.cpi" "$T/badutf.err"
+printf '' >"$T/empty.cpi"
+parse_ok "$T/empty.cpi" "$T/empty.cpi"
+
 # --- language tests ---
 cd lang || exit 1
 for f in t*.cpi; do

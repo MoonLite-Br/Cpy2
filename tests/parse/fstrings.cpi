@@ -1,0 +1,37 @@
+f'plain'
+f''
+f'{x}'
+f'a{x}b{y}c'
+f'{x!r} {y!s} {z!a}'
+f'{x:>10}'
+f'{x:{w}.{p}}'
+f'{x!r:^{w}}'
+f'{{literal}} {x} {{'
+f'{a + b * 2}'
+f'{d["k"]}'
+f"{d['k']}"
+f'{f(x, y=1)}'
+f'{x if y else z}'
+f'{[i for i in r]}'
+f'{ {1, 2} }'
+f'{x=}'
+f'{x = }'
+f'{x=!s}'
+f'{x=:>5}'
+f'{a != b} {a == b} {a <= b}'
+f'{lambda_(1)}'
+fr'\n{x}\d'
+Rf'{x}'
+FR'{x}'
+rf'\{x}'
+'pre' f'{x}' 'post' f"{y}"
+f'''multi
+{x}
+line {
+y
+}'''
+f'\n{x}\t'
+f'{x:%Y-%m-%d}'
+f'{(1, 2)}'
+f'{1, 2}'
+f'{x:{y:{z}}}'

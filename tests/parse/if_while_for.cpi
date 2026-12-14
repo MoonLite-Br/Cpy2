@@ -1,0 +1,47 @@
+if x:
+    pass
+if x:
+    a
+else:
+    b
+if x:
+    a
+elif y:
+    b
+elif z:
+    c
+else:
+    d
+if x: pass
+if x: a; b
+if x: pass
+else: pass
+if (n := len(a)) > 3:
+    pass
+while x:
+    break
+while x:
+    a
+else:
+    b
+while True: pass
+for i in x:
+    pass
+for i in x:
+    a
+else:
+    b
+for a, b in c:
+    pass
+for a, *b in c:
+    pass
+for (a, b), c in d:
+    pass
+for [a, b] in c: pass
+for a.b in c: pass
+for a[0] in c: pass
+for x in 1, 2, 3:
+    pass
+for x in *a, b:
+    pass
+for i in range(3): print(i)

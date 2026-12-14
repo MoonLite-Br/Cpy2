@@ -1,0 +1,21 @@
+x = y if z else w
+print(1, 2) if a else print(3)
+a = b = c = []
+t = 1,
+t = ()
+x = not y
+x = a if b else (c if d else e)
+x = [1, 2][0]
+x = {'a': 1}['a']
+x = (yield)
+x = "abc".upper()
+x = 1 .real
+x = a.b.c.d
+x = a.b(c).d[e](f)
+a if b else c
+x = *a, *b
+x = [*a, *b]
+print(*a, **b)
+x = a[b][c][d]
+x = (a := 1, b := 2)
+x = lambda: (yield)

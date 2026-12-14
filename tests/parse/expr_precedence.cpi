@@ -1,0 +1,26 @@
+a + b * c - d
+a ** b ** c
+-a ** b
+2 ** -1
+not a and b or c
+a < b <= c != d
+a not in b
+a is not b
+a is b
+a in b
+x if y else z if w else v
+lambda: 0
+lambda a, b=1, *c, d, **e: a
+f(lambda x: x, 1)
+(y := f(x)) + 1
+a | b ^ c & d << 1 >> 2
+a @ b // c % d / e
+~a + +b
+await_ = 1
+x = a if b else c
+-1
+(a, b)
+()
+a, b
+a and b and c
+a or b or c

@@ -1,0 +1,252 @@
+/* value.h - tagged values and the object model.
+ *
+ * Ownership convention: every function that returns a Value returns a NEW reference (the caller must
+ * val_decref it) unless its comment says "borrowed". A function that fails returns VAL_ERR (tag V_ERR)
+ * after storing the exception in the VM (vm_raise); callers must check val_is_err().
+ * Functions returning int return -1 on error, and bool-returning ones are infallible. */
+#ifndef CPY2_VALUE_H
+#define CPY2_VALUE_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+typedef struct VM VM;
+typedef struct Obj Obj;
+typedef struct Class Class;
+
+typedef enum Tag {
+  V_NONE = 0,
+  V_BOOL,
+  V_INT,
+  V_FLOAT,
+  V_OBJ,
+  V_ERR  /* "an exception is pending in the VM"; also used as the NULL marker on the VM stack */
+} Tag;
+
+typedef struct Value {
+  Tag tag;
+  union {
+    int64_t i;
+    double d;
+    Obj *o;
+  } u;
+} Value;
+
+typedef enum ObjKind {
+  K_STR,
+  K_TUPLE,
+  K_LIST,
+  K_DICT,
+  K_SET,
+  K_RANGE,
+  K_SLICE,
+  K_ITER,
+  K_FUNC,
+  K_BUILTIN,
+  K_BOUND,
+  K_CELL,
+  K_CODE,
+  K_CLASS,
+  K_INSTANCE,
+  K_MODULE
+} ObjKind;
+
+struct Obj {
+  size_t rc;
+  ObjKind kind;
+  uint8_t gc_tracked;
+};
+
+/* Container objects are linked into the cycle collector's list (see gc.c). */
+typedef struct GcObj {
+  Obj base;
+  struct GcObj *gc_prev;
+  struct GcObj *gc_next;
+} GcObj;
+
+/* ---- constructors and reference counting ---- */
+
+#define VAL_NONE ((Value){V_NONE, {0}})
+#define VAL_ERR ((Value){V_ERR, {0}})
+
+static inline Value val_bool(bool b) { return (Value){V_BOOL, {.i = b ? 1 : 0}}; }
+static inline Value val_int(int64_t i) { return (Value){V_INT, {.i = i}}; }
+static inline Value val_float(double d) { return (Value){V_FLOAT, {.d = d}}; }
+/* Takes over one reference to o. */
+static inline Value val_obj(void *o) { return (Value){V_OBJ, {.o = (Obj *)o}}; }
+
+static inline bool val_is_err(Value v) { return v.tag == V_ERR; }
+static inline bool val_is_none(Value v) { return v.tag == V_NONE; }
+static inline bool val_is_obj(Value v, ObjKind k) { return v.tag == V_OBJ && v.u.o->kind == k; }
+
+void obj_free(Obj *o);
+void gc_track(GcObj *o);
+void gc_untrack(GcObj *o);
+void *xmalloc(size_t n);
+void *xcalloc(size_t n);
+void *xrealloc(void *p, size_t n);
+/* Allocates a zeroed object of `size` bytes with refcount 1; container kinds are tracked by the collector. */
+void *obj_alloc(size_t size, ObjKind kind);
+
+static inline Value val_incref(Value v) {
+  if (v.tag == V_OBJ) v.u.o->rc++;
+  return v;
+}
+
+static inline void val_decref(Value v) {
+  if (v.tag == V_OBJ && --v.u.o->rc == 0) obj_free(v.u.o);
+}
+
+/* Replaces *slot with v (stealing v) and releases the old value. */
+static inline void val_set(Value *slot, Value v) {
+  Value old = *slot;
+  *slot = v;
+  val_decref(old);
+}
+
+/* ---- concrete object layouts ---- */
+
+typedef struct Str {
+  Obj base;
+  size_t len;      /* bytes, excluding the terminating NUL */
+  size_t nchars;   /* code points */
+  int64_t hash;    /* valid when hashed != 0 */
+  uint8_t hashed;
+  uint8_t ascii;   /* all bytes < 0x80: code-point index == byte index */
+  char data[];
+} Str;
+
+typedef struct Tuple {
+  GcObj gc;
+  size_t n;
+  Value items[];
+} Tuple;
+
+typedef struct List {
+  GcObj gc;
+  size_t n;
+  size_t cap;
+  Value *items;
+} List;
+
+typedef struct DictEntry {
+  int64_t hash;
+  Value key;  /* V_ERR key marks a deleted entry */
+  Value value;
+} DictEntry;
+
+/* Insertion-ordered hash table; also backs K_SET (values unused). */
+typedef struct Dict {
+  GcObj gc;
+  size_t used;      /* live entries */
+  size_t nentries;  /* entries in use, including deleted ones */
+  size_t ecap;      /* capacity of entries */
+  size_t icap;      /* size of index (power of two) */
+  int32_t *index;   /* -1 empty, -2 tombstone, else entry number */
+  DictEntry *entries;
+} Dict;
+
+typedef struct Range {
+  Obj base;
+  int64_t start, stop, step;
+} Range;
+
+typedef struct Slice {
+  Obj base;
+  Value start, stop, step;
+} Slice;
+
+typedef struct Cell {
+  GcObj gc;
+  Value value;  /* V_ERR when the variable is unbound */
+} Cell;
+
+typedef struct CallArgs {
+  Value *pos;
+  size_t npos;
+  Value *kwv;     /* keyword values */
+  Str **kwn;      /* keyword names, parallel to kwv */
+  size_t nkw;
+} CallArgs;
+
+typedef Value (*NativeFn)(VM *vm, const CallArgs *args);
+
+typedef struct Builtin {
+  Obj base;
+  const char *name;
+  NativeFn fn;
+} Builtin;
+
+typedef struct Class {
+  GcObj gc;
+  Str *name;
+  Tuple *bases;
+  Dict *dict;
+  struct Class **mro;
+  size_t nmro;
+} Class;
+
+typedef struct Instance {
+  GcObj gc;
+  Class *cls;
+  Dict *dict;
+} Instance;
+
+typedef struct ModuleObj {
+  GcObj gc;
+  Str *name;
+  Dict *dict;
+} ModuleObj;
+
+typedef struct Bound {
+  GcObj gc;
+  Value self;
+  Value func;
+} Bound;
+
+/* ---- strings ---- */
+
+Value str_new(const char *data, size_t len);  /* data must be valid UTF-8 */
+Value str_from_cstr(const char *s);
+Value str_format(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static inline Str *as_str(Value v) { return (Str *)v.u.o; }
+static inline bool val_is_str(Value v) { return val_is_obj(v, K_STR); }
+int64_t str_hash(Str *s);
+bool str_eq(const Str *a, const Str *b);
+int str_cmp(const Str *a, const Str *b);
+
+/* ---- tuples and lists ---- */
+
+Value tuple_new(size_t n);  /* items zero-initialised to None: fill with tuple_set_item */
+static inline Tuple *as_tuple(Value v) { return (Tuple *)v.u.o; }
+Value list_new(size_t capacity);
+static inline List *as_list(Value v) { return (List *)v.u.o; }
+int list_append(List *l, Value v);  /* steals v; -1 on out-of-memory (no exception set) */
+
+/* ---- dict and set ---- */
+
+Value dict_new(void);
+Value set_new(void);
+static inline Dict *as_dict(Value v) { return (Dict *)v.u.o; }
+/* Lookup by an already-hashed key. Returns the entry or NULL; -1 equality errors are reported via *err. */
+DictEntry *dict_find(VM *vm, Dict *d, Value key, int64_t hash, bool *err);
+Value dict_get(VM *vm, Dict *d, Value key);  /* borrowed result; V_ERR with no pending exception if missing */
+int dict_set(VM *vm, Dict *d, Value key, Value value);  /* borrows key/value (increfs); -1 on error */
+int dict_del(VM *vm, Dict *d, Value key);  /* 0 deleted, 1 missing, -1 error */
+/* Fast path for string keys (names, attributes). Borrowed result or V_ERR when missing. */
+Value dict_get_str(Dict *d, Str *key);
+int dict_set_str(Dict *d, Str *key, Value value);  /* borrows */
+void dict_clear(Dict *d);
+
+/* ---- classes, instances, functions ---- */
+
+Value builtin_new(const char *name, NativeFn fn);
+Value cell_new(Value initial);
+Value bound_new(Value self, Value func);  /* borrows both */
+Value instance_new(Class *cls);
+Value module_new(Str *name);
+Value slice_new(Value start, Value stop, Value step);  /* borrows */
+Value range_new(int64_t start, int64_t stop, int64_t step);
+
+#endif

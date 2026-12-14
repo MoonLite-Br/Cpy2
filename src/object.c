@@ -1,0 +1,323 @@
+/* object.c - allocation, destruction and constructors of the basic objects. */
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "value.h"
+#include "code.h"
+
+/* ---- memory ---- */
+
+static void oom(void) {
+  fputs("cpy2: out of memory\n", stderr);
+  abort();
+}
+
+void *xmalloc(size_t n) {
+  void *p = malloc(n ? n : 1);
+  if (!p) oom();
+  return p;
+}
+
+void *xcalloc(size_t n) {
+  void *p = calloc(1, n ? n : 1);
+  if (!p) oom();
+  return p;
+}
+
+void *xrealloc(void *p, size_t n) {
+  void *q = realloc(p, n ? n : 1);
+  if (!q) oom();
+  return q;
+}
+
+/* ---- cycle collector registry ---- */
+
+/* Circular list of every live container. The collector (phase 3) walks it. */
+static GcObj gc_head = {{0, K_TUPLE, 0}, &gc_head, &gc_head};
+
+void gc_track(GcObj *o) {
+  o->gc_next = gc_head.gc_next;
+  o->gc_prev = &gc_head;
+  gc_head.gc_next->gc_prev = o;
+  gc_head.gc_next = o;
+  o->base.gc_tracked = 1;
+}
+
+void gc_untrack(GcObj *o) {
+  if (!o->base.gc_tracked) return;
+  o->gc_prev->gc_next = o->gc_next;
+  o->gc_next->gc_prev = o->gc_prev;
+  o->base.gc_tracked = 0;
+}
+
+static bool kind_is_container(ObjKind k) {
+  switch (k) {
+    case K_TUPLE: case K_LIST: case K_DICT: case K_SET: case K_FUNC: case K_BOUND:
+    case K_CELL: case K_CLASS: case K_INSTANCE: case K_MODULE:
+      return true;
+    default:
+      return false;
+  }
+}
+
+void *obj_alloc(size_t size, ObjKind kind) {
+  Obj *o = xcalloc(size);
+  o->rc = 1;
+  o->kind = kind;
+  if (kind_is_container(kind)) gc_track((GcObj *)o);
+  return o;
+}
+
+/* ---- destruction ---- */
+
+static void release_tuple(Tuple *t) {
+  if (!t) return;
+  val_decref(val_obj(t));
+}
+
+static void free_dict_contents(Dict *d) {
+  for (size_t i = 0; i < d->nentries; i++) {
+    val_decref(d->entries[i].key);
+    val_decref(d->entries[i].value);
+  }
+  free(d->entries);
+  free(d->index);
+}
+
+static void free_code(Code *c) {
+  free(c->instrs);
+  free(c->lines);
+  free(c->arg_cells);
+  free(c->exctab);
+  release_tuple(c->consts);
+  release_tuple(c->names);
+  release_tuple(c->varnames);
+  release_tuple(c->cellnames);
+  release_tuple(c->freenames);
+  val_decref(val_obj(c->name));
+  val_decref(val_obj(c->filename));
+}
+
+void obj_free(Obj *o) {
+  if (o->gc_tracked) gc_untrack((GcObj *)o);
+  switch (o->kind) {
+    case K_STR:
+    case K_RANGE:
+    case K_BUILTIN:
+      break;
+    case K_TUPLE: {
+      Tuple *t = (Tuple *)o;
+      for (size_t i = 0; i < t->n; i++) val_decref(t->items[i]);
+      break;
+    }
+    case K_LIST: {
+      List *l = (List *)o;
+      for (size_t i = 0; i < l->n; i++) val_decref(l->items[i]);
+      free(l->items);
+      break;
+    }
+    case K_DICT:
+    case K_SET:
+      free_dict_contents((Dict *)o);
+      break;
+    case K_SLICE: {
+      Slice *s = (Slice *)o;
+      val_decref(s->start);
+      val_decref(s->stop);
+      val_decref(s->step);
+      break;
+    }
+    case K_CELL:
+      val_decref(((Cell *)o)->value);
+      break;
+    case K_BOUND:
+      val_decref(((Bound *)o)->self);
+      val_decref(((Bound *)o)->func);
+      break;
+    case K_FUNC: {
+      Func *f = (Func *)o;
+      val_decref(val_obj(f->code));
+      val_decref(val_obj(f->globals));
+      release_tuple(f->defaults);
+      if (f->kwdefaults) val_decref(val_obj(f->kwdefaults));
+      release_tuple(f->closure);
+      val_decref(val_obj(f->name));
+      break;
+    }
+    case K_CODE:
+      free_code((Code *)o);
+      break;
+    case K_CLASS: {
+      Class *c = (Class *)o;
+      val_decref(val_obj(c->name));
+      release_tuple(c->bases);
+      val_decref(val_obj(c->dict));
+      free(c->mro);
+      break;
+    }
+    case K_INSTANCE: {
+      Instance *i = (Instance *)o;
+      val_decref(val_obj(i->cls));
+      val_decref(val_obj(i->dict));
+      break;
+    }
+    case K_MODULE: {
+      ModuleObj *m = (ModuleObj *)o;
+      val_decref(val_obj(m->name));
+      val_decref(val_obj(m->dict));
+      break;
+    }
+    case K_ITER:
+      break;
+  }
+  free(o);
+}
+
+/* ---- strings ---- */
+
+static size_t utf8_count(const char *s, size_t len, bool *ascii) {
+  size_t n = 0;
+  bool all_ascii = true;
+  for (size_t i = 0; i < len; i++) {
+    unsigned char c = (unsigned char)s[i];
+    if (c >= 0x80) all_ascii = false;
+    if ((c & 0xC0) != 0x80) n++;
+  }
+  *ascii = all_ascii;
+  return n;
+}
+
+Value str_new(const char *data, size_t len) {
+  Str *s = obj_alloc(sizeof(Str) + len + 1, K_STR);
+  memcpy(s->data, data, len);
+  s->data[len] = '\0';
+  s->len = len;
+  bool ascii;
+  s->nchars = utf8_count(data, len, &ascii);
+  s->ascii = ascii ? 1 : 0;
+  return val_obj(s);
+}
+
+Value str_from_cstr(const char *s) { return str_new(s, strlen(s)); }
+
+Value str_format(const char *fmt, ...) {
+  va_list ap;
+  va_start(ap, fmt);
+  va_list copy;
+  va_copy(copy, ap);
+  int n = vsnprintf(NULL, 0, fmt, copy);
+  va_end(copy);
+  if (n < 0) n = 0;
+  char *buf = xmalloc((size_t)n + 1);
+  vsnprintf(buf, (size_t)n + 1, fmt, ap);
+  va_end(ap);
+  Value v = str_new(buf, (size_t)n);
+  free(buf);
+  return v;
+}
+
+int64_t str_hash(Str *s) {
+  if (!s->hashed) {
+    uint64_t h = 1469598103934665603ULL;
+    for (size_t i = 0; i < s->len; i++) {
+      h ^= (unsigned char)s->data[i];
+      h *= 1099511628211ULL;
+    }
+    s->hash = (int64_t)h;
+    s->hashed = 1;
+  }
+  return s->hash;
+}
+
+bool str_eq(const Str *a, const Str *b) {
+  return a == b || (a->len == b->len && memcmp(a->data, b->data, a->len) == 0);
+}
+
+int str_cmp(const Str *a, const Str *b) {
+  size_t n = a->len < b->len ? a->len : b->len;
+  int c = memcmp(a->data, b->data, n);
+  if (c != 0) return c < 0 ? -1 : 1;
+  if (a->len == b->len) return 0;
+  return a->len < b->len ? -1 : 1;
+}
+
+/* ---- tuples and lists ---- */
+
+Value tuple_new(size_t n) {
+  Tuple *t = obj_alloc(sizeof(Tuple) + n * sizeof(Value), K_TUPLE);
+  t->n = n;
+  return val_obj(t);
+}
+
+Value list_new(size_t capacity) {
+  List *l = obj_alloc(sizeof(List), K_LIST);
+  if (capacity) {
+    l->items = xmalloc(capacity * sizeof(Value));
+    l->cap = capacity;
+  }
+  return val_obj(l);
+}
+
+int list_append(List *l, Value v) {
+  if (l->n == l->cap) {
+    size_t cap = l->cap ? l->cap * 2 : 4;
+    l->items = xrealloc(l->items, cap * sizeof(Value));
+    l->cap = cap;
+  }
+  l->items[l->n++] = v;
+  return 0;
+}
+
+/* ---- small objects ---- */
+
+Value builtin_new(const char *name, NativeFn fn) {
+  Builtin *b = obj_alloc(sizeof(Builtin), K_BUILTIN);
+  b->name = name;
+  b->fn = fn;
+  return val_obj(b);
+}
+
+Value cell_new(Value initial) {
+  Cell *c = obj_alloc(sizeof(Cell), K_CELL);
+  c->value = val_incref(initial);
+  return val_obj(c);
+}
+
+Value bound_new(Value self, Value func) {
+  Bound *b = obj_alloc(sizeof(Bound), K_BOUND);
+  b->self = val_incref(self);
+  b->func = val_incref(func);
+  return val_obj(b);
+}
+
+Value instance_new(Class *cls) {
+  Instance *i = obj_alloc(sizeof(Instance), K_INSTANCE);
+  i->cls = (Class *)val_incref(val_obj(cls)).u.o;
+  i->dict = as_dict(dict_new());
+  return val_obj(i);
+}
+
+Value module_new(Str *name) {
+  ModuleObj *m = obj_alloc(sizeof(ModuleObj), K_MODULE);
+  m->name = (Str *)val_incref(val_obj(name)).u.o;
+  m->dict = as_dict(dict_new());
+  return val_obj(m);
+}
+
+Value slice_new(Value start, Value stop, Value step) {
+  Slice *s = obj_alloc(sizeof(Slice), K_SLICE);
+  s->start = val_incref(start);
+  s->stop = val_incref(stop);
+  s->step = val_incref(step);
+  return val_obj(s);
+}
+
+Value range_new(int64_t start, int64_t stop, int64_t step) {
+  Range *r = obj_alloc(sizeof(Range), K_RANGE);
+  r->start = start;
+  r->stop = stop;
+  r->step = step;
+  return val_obj(r);
+}

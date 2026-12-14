@@ -1,0 +1,28 @@
+[]
+[1, 2, 3]
+[1, *a, 2,]
+{1, 2}
+{*a, 1}
+{}
+{'a': 1, 'b': 2}
+{**a, 'k': 1}
+{'k': 1, **a, **b}
+{1: 2,}
+(1,)
+(*a, b)
+[*a]
+{**a}
+{x: y for x, y in z}
+{x for x in y}
+[x for x in y]
+(x for x in y)
+[x for x in y if a if b]
+[x for x in a for y in b if x < y]
+[[y for y in x] for x in z]
+[x for x in (a if b else c)]
+{k: [v for v in vs if v] for k, vs in d.items() if vs}
+[x async for x in y]
+(await x for x in y)
+[(a, b) for a, b in c]
+[x for x, in y]
+[x for *a, b in c]

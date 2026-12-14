@@ -1,0 +1,37 @@
+(class@1 A (bases)
+  (body
+    (pass@2)))
+(class@3 A (bases)
+  (body
+    (pass@4)))
+(class@5 A (bases (name B))
+  (body
+    (assign@6 (targets (name x)) (int 1))
+    (def@7 m (params self)
+      (body
+        (return@8 (attr (name self) x))))))
+(class@9 A (bases (name B) (name C)) (kw metaclass (name M)) (kw flag True)
+  (body
+    (pass@10)))
+(class@11 A (bases (starred (name bases))) (kw ** (name kw))
+  (body
+    (pass@12)))
+(class@14 A (bases)
+  (decorators (name dec))
+  (body
+    (pass@14)))
+(class@17 B (bases (name A))
+  (decorators (name dec1) (call (name dec2) (int 1)))
+  (body
+    (expr@18 (str "doc"))
+    (def@20 p (params self)
+      (decorators (name property))
+      (body
+        (return@20 (int 1))))
+    (def@22 s (params)
+      (decorators (name staticmethod))
+      (body
+        (pass@22)))
+    (class@23 Inner (bases)
+      (body
+        (pass@24)))))

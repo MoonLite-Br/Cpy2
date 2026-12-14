@@ -1,0 +1,63 @@
+x = 1
+x = y = 2
+x, y = y, x
+a, *b = c
+*a, b = c
+a, *b, c = d
+[a, b] = c
+(a, b), c = d
+a.b = 1
+a[0] = 1
+a[0].b[1] = 2
+x += 1
+x -= 1
+x *= 2
+x /= 2
+x //= 2
+x %= 2
+x **= 2
+x @= 2
+x &= 1
+x |= 1
+x ^= 1
+x <<= 1
+x >>= 1
+a.b += 1
+a[0] -= 1
+x: int
+x: int = 1
+a.b: str = 'x'
+a[0]: int
+x = yield
+x = yield y
+x += yield
+pass
+break
+continue
+return
+return 1
+return 1, 2
+return *a, b
+raise
+raise E
+raise E('x')
+raise E from e
+raise E from None
+assert x
+assert x, 'msg'
+del x
+del x, y
+del x[0], y.z
+del (a, b)
+del [a, b]
+global a
+global a, b
+nonlocal c, d
+a; b; c
+a; b;
+x = 1; y = 2
+yield x
+yield from y
+await z
+x = await y
+"docstring"

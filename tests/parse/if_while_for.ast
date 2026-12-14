@@ -1,0 +1,82 @@
+(if@1 (name x)
+  (body
+    (pass@2)))
+(if@3 (name x)
+  (body
+    (expr@4 (name a)))
+  (orelse
+    (expr@6 (name b))))
+(if@7 (name x)
+  (body
+    (expr@8 (name a)))
+  (orelse
+    (if@9 (name y)
+      (body
+        (expr@10 (name b)))
+      (orelse
+        (if@11 (name z)
+          (body
+            (expr@12 (name c)))
+          (orelse
+            (expr@14 (name d))))))))
+(if@15 (name x)
+  (body
+    (pass@15)))
+(if@16 (name x)
+  (body
+    (expr@16 (name a))
+    (expr@16 (name b))))
+(if@17 (name x)
+  (body
+    (pass@17))
+  (orelse
+    (pass@18)))
+(if@19 (compare (walrus n (call (name len) (name a))) > (int 3))
+  (body
+    (pass@20)))
+(while@21 (name x)
+  (body
+    (break@22)))
+(while@23 (name x)
+  (body
+    (expr@24 (name a)))
+  (orelse
+    (expr@26 (name b))))
+(while@27 True
+  (body
+    (pass@27)))
+(for@28 (name i) (name x)
+  (body
+    (pass@29)))
+(for@30 (name i) (name x)
+  (body
+    (expr@31 (name a)))
+  (orelse
+    (expr@33 (name b))))
+(for@34 (tuple (name a) (name b)) (name c)
+  (body
+    (pass@35)))
+(for@36 (tuple (name a) (starred (name b))) (name c)
+  (body
+    (pass@37)))
+(for@38 (tuple (tuple (name a) (name b)) (name c)) (name d)
+  (body
+    (pass@39)))
+(for@40 (list (name a) (name b)) (name c)
+  (body
+    (pass@40)))
+(for@41 (attr (name a) b) (name c)
+  (body
+    (pass@41)))
+(for@42 (subscript (name a) (int 0)) (name c)
+  (body
+    (pass@42)))
+(for@43 (name x) (tuple (int 1) (int 2) (int 3))
+  (body
+    (pass@44)))
+(for@45 (name x) (tuple (starred (name a)) (name b))
+  (body
+    (pass@46)))
+(for@47 (name i) (call (name range) (int 3))
+  (body
+    (expr@47 (call (name print) (name i)))))

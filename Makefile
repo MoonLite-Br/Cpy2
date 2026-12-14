@@ -9,14 +9,14 @@ all: $(BIN)
 
 $(BIN): $(SRC) $(wildcard src/*.h)
 	@mkdir -p bin
-	$(CC) $(CFLAGS) -o $@ $(SRC) $(LDFLAGS)
+	$(CC) $(CFLAGS) -o $@ $(SRC) $(LDFLAGS) -lm
 
 # AddressSanitizer + UBSan build, used by CI on every commit
 asan: CFLAGS := -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer
 asan: BIN := bin/cpy2-asan
 asan:
 	@mkdir -p bin
-	$(CC) $(CFLAGS) -std=c11 -D_POSIX_C_SOURCE=200809L $(WARN) -o bin/cpy2-asan $(SRC) $(LDFLAGS)
+	$(CC) $(CFLAGS) -std=c11 -D_POSIX_C_SOURCE=200809L $(WARN) -o bin/cpy2-asan $(SRC) $(LDFLAGS) -lm
 
 check: all
 	@sh tests/run.sh

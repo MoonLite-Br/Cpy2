@@ -1,0 +1,47 @@
+try:
+    a
+except:
+    b
+try:
+    a
+except E:
+    b
+except (E1, E2) as e:
+    c
+except E3 as e3:
+    d
+else:
+    e
+finally:
+    f
+try:
+    a
+finally:
+    b
+try: a
+except E: b
+with a:
+    pass
+with a as b:
+    pass
+with a as b, c as d:
+    pass
+with a, b:
+    pass
+with open(x) as f, open(y) as g: pass
+with (a as b, c as d):
+    pass
+with (a as b, c as d,):
+    pass
+with (a, b):
+    pass
+with (a):
+    pass
+with (a) as b:
+    pass
+with a as (b, c):
+    pass
+with a as b.c:
+    pass
+with a as b[0]:
+    pass

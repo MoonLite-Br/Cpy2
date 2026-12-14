@@ -1,0 +1,1 @@
+1:1: SyntaxError: starred assignment target must be in a list or tuple

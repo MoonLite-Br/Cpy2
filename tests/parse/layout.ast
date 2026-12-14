@@ -1,0 +1,25 @@
+(assign@2 (targets (name x)) (int 1))
+(assign@5 (targets (name y)) (binary + (int 1) (int 2)))
+(assign@7 (targets (name z)) (list (int 1) (int 2) (int 3)))
+(assign@12 (targets (name w)) (binary + (int 1) (int 2)))
+(assign@14 (targets (name d)) (dict ((str "a") (int 1)) ((str "b") (int 2))))
+(if@18 (name x)
+  (body
+    (assign@21 (targets (name a)) (int 1))
+    (assign@23 (targets (name b)) (int 2))))
+(if@24 (name y)
+  (body
+    (if@25 (name z)
+      (body
+        (pass@26))
+      (orelse
+        (pass@28)))
+    (assign@29 (targets (name q)) (int 1))))
+(assign@30 (targets (name r)) (int 2))
+(def@31 f (params a b)
+  (body
+    (return@33 (binary + (name a) (name b)))))
+(assign@35 (targets (name s)) (str "ab"))
+(if@37 (name x)
+  (body
+    (pass@37)))

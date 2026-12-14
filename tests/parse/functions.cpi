@@ -1,0 +1,50 @@
+def f():
+    pass
+def f(a, b):
+    pass
+def f(a, b=1, *args, c=2, d, **kw):
+    return a
+def f(*, k=1):
+    pass
+def f(a, /, b):
+    pass
+def f(a, b=1, /, c=2, *, d, e=3):
+    pass
+def f(a: int, b: str = 'x', *args: int, c: float = 1.0, **kw: dict) -> int:
+    pass
+def f(a,): pass
+def f(*args,): pass
+def f(**kw,): pass
+def f(a=1, b=2): pass
+def f(a, b,) -> None: ...
+@deco
+def f(): pass
+@a.b.c
+@d(1, 2)
+@(x if y else z)
+def f(): pass
+async def f():
+    await x
+    async for i in y:
+        pass
+    async with a as b, c:
+        pass
+    async with (a as b, c as d):
+        pass
+def g():
+    yield
+    yield 1
+    yield from x
+    x = yield 1
+    nonlocal q
+def outer():
+    def inner():
+        return 1
+    return inner
+def f(a, *, b): pass
+def f(*a, b): pass
+lambda *, a: a
+lambda a, /, b: a
+lambda **k: k
+lambda *a, **k: (a, k)
+lambda a=1, *b, c=2: c

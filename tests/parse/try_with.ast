@@ -1,0 +1,72 @@
+(try@1
+  (body
+    (expr@2 (name a)))
+  (except@3 - -
+    (body
+      (expr@4 (name b)))))
+(try@5
+  (body
+    (expr@6 (name a)))
+  (except@7 (name E) -
+    (body
+      (expr@8 (name b))))
+  (except@9 (tuple (name E1) (name E2)) e
+    (body
+      (expr@10 (name c))))
+  (except@11 (name E3) e3
+    (body
+      (expr@12 (name d))))
+  (orelse
+    (expr@14 (name e)))
+  (finally
+    (expr@16 (name f))))
+(try@17
+  (body
+    (expr@18 (name a)))
+  (finally
+    (expr@20 (name b))))
+(try@21
+  (body
+    (expr@21 (name a)))
+  (except@22 (name E) -
+    (body
+      (expr@22 (name b)))))
+(with@23 (item (name a) -)
+  (body
+    (pass@24)))
+(with@25 (item (name a) (name b))
+  (body
+    (pass@26)))
+(with@27 (item (name a) (name b)) (item (name c) (name d))
+  (body
+    (pass@28)))
+(with@29 (item (name a) -) (item (name b) -)
+  (body
+    (pass@30)))
+(with@31 (item (call (name open) (name x)) (name f)) (item (call (name open) (name y)) (name g))
+  (body
+    (pass@31)))
+(with@32 (item (name a) (name b)) (item (name c) (name d))
+  (body
+    (pass@33)))
+(with@34 (item (name a) (name b)) (item (name c) (name d))
+  (body
+    (pass@35)))
+(with@36 (item (name a) -) (item (name b) -)
+  (body
+    (pass@37)))
+(with@38 (item (name a) -)
+  (body
+    (pass@39)))
+(with@40 (item (name a) (name b))
+  (body
+    (pass@41)))
+(with@42 (item (name a) (tuple (name b) (name c)))
+  (body
+    (pass@43)))
+(with@44 (item (name a) (attr (name b) c))
+  (body
+    (pass@45)))
+(with@46 (item (name a) (subscript (name b) (int 0)))
+  (body
+    (pass@47)))

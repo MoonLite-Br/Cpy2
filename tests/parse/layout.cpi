@@ -1,0 +1,38 @@
+# leading comment
+x = 1  # trailing comment
+
+# comment between statements
+y = (1 +
+     2)
+z = [
+    1,
+    2,  # comment inside
+    3,
+]
+w = 1 + \
+    2
+d = {
+    'a': 1,
+    'b': 2
+}
+if x:
+    # comment in block
+
+    a = 1
+        # odd comment indentation
+    b = 2
+if y:
+    if z:
+        pass
+    else:
+        pass
+    q = 1
+r = 2
+def f(a,
+      b):
+    return (a
+            + b)
+s = 'a' \
+    'b'
+if x: pass
+  # comment with deeper indent at end

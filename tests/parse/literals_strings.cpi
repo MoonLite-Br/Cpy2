@@ -1,0 +1,25 @@
+'single'
+"double"
+'''triple
+quoted'''
+"""x"y"""
+r'\n\d'
+b'abc\x00\xff'
+u'unicode'
+R"raw"
+B"bytes"
+rb'\x'
+Rb'\x'
+bR'\x'
+BR'\x'
+'a' 'b' "c"
+b'a' b'b'
+'esc \n \t \\ \' \" \a \b \f \v \0 \101 \x41 é \U0001F600 \z \d'
+'line \
+continued'
+'\777'
+b'\777'
+'café é 日本'
+''
+b''
+r'\''
