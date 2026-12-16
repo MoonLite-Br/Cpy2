@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "opcode.h"
 #include "types.h"
 #include "vm_internal.h"
 
@@ -18,6 +19,7 @@ typedef struct Gen {
 } Gen;
 
 static Value gen_close(VM *vm, Gen *g);
+static int gen_resume(VM *vm, Gen *g, Value sent, Value exc, Value *out);
 
 /* A suspended generator that is released runs its pending finally blocks (as close() would). The pending
  * exception and traceback of whoever triggered the release are set aside meanwhile. */
@@ -79,7 +81,7 @@ const char *gen_name(const Iter *it) {
 
 /* Runs the generator until its next yield or its end. `exc` (or VAL_ERR) is raised at the yield point.
  * Returns 1 when it yielded (*out), 0 when it returned (*out), -1 when an exception is pending. */
-static int gen_resume(VM *vm, Gen *g, Value sent, Value exc, Value *out) {
+static int gen_resume_local(VM *vm, Gen *g, Value sent, Value exc, Value *out) {
   bool throwing = !val_is_err(exc);
   if (g->state == GEN_RUNNING) {
     vm_raise(vm, EXC_ValueError, "generator already executing");
@@ -143,6 +145,77 @@ static int gen_resume(VM *vm, Gen *g, Value sent, Value exc, Value *out) {
   if (val_is_err(r)) return -1;
   *out = r;
   return 0;
+}
+
+/* When the suspended generator is parked inside `yield from`, the delegated iterator sits on top of its
+ * stack and the next instruction jumps back to the SEND that drives it. Returns that iterator's slot. */
+static Value *delegate_slot(Gen *g, uint32_t *send_end) {
+  Frame *f = g->frame;
+  const uint32_t *ins = f->code->instrs;
+  uint32_t next = ins[f->pc];
+  if (INSTR_OP(next) != OP_JUMP) return NULL;
+  uint32_t target = ins[INSTR_ARG(next)];
+  if (INSTR_OP(target) != OP_SEND) return NULL;
+  *send_end = INSTR_ARG(target);
+  return &f->sp[-1];
+}
+
+/* throw()/close() reach the innermost delegated iterator first, as PEP 380 requires. */
+static int gen_resume(VM *vm, Gen *g, Value sent, Value exc, Value *out) {
+  uint32_t end;
+  Value *slot;
+  if (val_is_err(exc) || g->state != GEN_SUSPENDED || !(slot = delegate_slot(g, &end))) return gen_resume_local(vm, g, sent, exc, out);
+  Value inner = *slot;
+  bool closing = val_is_obj(exc, K_INSTANCE) && class_is_subclass(((Instance *)exc.u.o)->cls, vm->exc_class[EXC_GeneratorExit]);
+  Value r = VAL_ERR;
+  int rc = 1;
+  if (val_is_obj(inner, K_ITER) && ((Iter *)inner.u.o)->next == gen_next) {
+    if (closing) {
+      r = gen_close(vm, (Gen *)inner.u.o);
+      rc = val_is_err(r) ? -1 : 2;  /* 2: closed cleanly, now raise GeneratorExit in the outer generator */
+    } else {
+      rc = gen_resume(vm, (Gen *)inner.u.o, VAL_NONE, exc, &r);
+    }
+  } else {
+    Value m = val_getattr(vm, inner, closing ? vm->names[N_close] : vm->names[N_throw]);
+    if (val_is_err(m)) {
+      if (!vm_exc_matches(vm, vm->exc, val_obj(vm->exc_class[EXC_AttributeError]))) return -1;
+      vm_clear_error(vm);
+      rc = 2;
+    } else {
+      r = closing ? vm_call(vm, m, NULL, 0, NULL, NULL, 0) : vm_call1(vm, m, exc);
+      val_decref(m);
+      if (!val_is_err(r)) rc = closing ? 2 : 1;
+      else if (!val_is_err(vm->exc) && vm_exc_matches(vm, vm->exc, val_obj(vm->exc_class[EXC_StopIteration]))) {
+        Value v = dict_get_cstr(((Instance *)vm->exc.u.o)->dict, "value");
+        r = val_incref(val_is_err(v) ? VAL_NONE : v);
+        vm_clear_error(vm);
+        rc = 0;
+      } else rc = -1;
+    }
+  }
+  if (rc == 1) {  /* the inner iterator yielded: this generator stays parked */
+    *out = r;
+    return 1;
+  }
+  if (rc == 0) {  /* the inner iterator returned: continue after the yield from with its value */
+    Frame *f = g->frame;
+    val_decref(*--f->sp);
+    f->pc = end;
+    int res = gen_resume_local(vm, g, r, VAL_ERR, out);
+    val_decref(r);
+    return res;
+  }
+  if (rc == 2) {
+    val_decref(r);
+    return gen_resume_local(vm, g, VAL_NONE, exc, out);
+  }
+  /* the inner iterator raised: raise that exception at this generator's yield point */
+  Value raised = vm->exc;
+  vm->exc = VAL_ERR;
+  int res = gen_resume_local(vm, g, VAL_NONE, raised, out);
+  val_decref(raised);
+  return res;
 }
 
 Value gen_next(VM *vm, Iter *it) {

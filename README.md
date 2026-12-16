@@ -2,8 +2,8 @@
 
 A small scripting language with Python-inspired syntax, written in C11. Source files end in `.cpi`.
 
-> **Status: pre-alpha (2.0.0-dev).** Lexer/parser/VM and core modules are in-tree; `make check` reports ~115 passes.
-> Still evolving — for the mature 1.x line use [Cpy](https://github.com/MoonLite-Br/Cpy).
+> **Status: pre-alpha (2.0.0-dev.4).** VM and core modules are in-tree; `make check` is the gate.
+> Mature 1.x line: [Cpy](https://github.com/MoonLite-Br/Cpy).
 
 ## Build and test
 
@@ -34,23 +34,6 @@ Needs only a C11 compiler and `make` (works with `clang` on Termux).
 - No work notes, scratch files, generated files or build products in the tree; `make lint` enforces it.
 - No `TODO` without an issue number, e.g. `TODO(#12)`.
 - CI must be green: Linux x86_64/arm64, sanitizers, Android NDK build.
+- `make check-portable` runs gcc and clang, with signed and unsigned `char` (ARM default), before you push.
 
 Licence: MIT (see `LICENSE`).
-
-
-## Prebuilt binaries
-
-Tagged releases attach:
-
-| Asset | Platform |
-|-------|----------|
-| `cpy2-linux-x86_64.bin` | Linux x86_64 (dynamic) |
-| `cpy2-linux-arm64.bin` | Linux aarch64 (dynamic) |
-| `cpy2-termux-arm64.bin` | Android/Termux aarch64 (NDK) |
-| `cpy2_*-1_amd64.deb` / `arm64.deb` | Debian/Ubuntu |
-
-```sh
-make && sudo make install   # if install target exists
-# or
-./bin/cpy2 -v
-```

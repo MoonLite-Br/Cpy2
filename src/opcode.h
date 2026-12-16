@@ -58,6 +58,6 @@ typedef enum Opcode {
 #define INSTR(op, arg) ((uint32_t)(op) | ((uint32_t)(arg) << 8))
 #define INSTR_OP(i) ((i) & 0xffu)
 #define INSTR_ARG(i) ((i) >> 8)
-#define CPY2_OP_ARG_MAX 0xffffffu
+#define OPARG_MAX 0xffffffu
 
 #endif

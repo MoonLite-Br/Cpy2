@@ -36,6 +36,10 @@ static inline void buf_fill(Buf *b, char c, size_t n) {
   for (size_t i = 0; i < n; i++) buf_putc(b, c);
 }
 
+/* GCC (with -fsanitize=undefined) wrongly reports "null format string" for the fmt parameter of this
+ * printf-style wrapper under -Wformat-truncation; the parameter is never null. Scoped to this function. */
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wformat-truncation"
 static inline void buf_printf(Buf *b, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 static inline void buf_printf(Buf *b, const char *fmt, ...) {
   char tmp[128];
@@ -54,6 +58,7 @@ static inline void buf_printf(Buf *b, const char *fmt, ...) {
   buf_add(b, big, (size_t)n);
   free(big);
 }
+#pragma GCC diagnostic pop
 
 /* Converts to a str object and releases the buffer. The bytes must be valid UTF-8. */
 static inline Value buf_to_str(Buf *b) {

@@ -205,6 +205,10 @@ Value str_new(const char *data, size_t len) {
 
 Value str_from_cstr(const char *s) { return str_new(s, strlen(s)); }
 
+/* GCC (with -fsanitize=undefined) wrongly reports "null format string" for the fmt parameter of this
+ * printf-style wrapper under -Wformat-truncation; the parameter is never null. Scoped to this function. */
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wformat-truncation"
 Value str_format(const char *fmt, ...) {
   va_list ap;
   va_start(ap, fmt);
@@ -220,6 +224,7 @@ Value str_format(const char *fmt, ...) {
   free(buf);
   return v;
 }
+#pragma GCC diagnostic pop
 
 int64_t str_hash(Str *s) {
   if (!s->hashed) {

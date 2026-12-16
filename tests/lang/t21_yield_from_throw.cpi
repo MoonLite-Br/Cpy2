@@ -1,0 +1,56 @@
+def inner():
+    try:
+        x = yield 1
+        print("inner got", x)
+        yield 2
+    except ValueError as e:
+        print("inner caught", e)
+        yield "recovered"
+    finally:
+        print("inner finally")
+    return "inner-ret"
+def outer():
+    r = yield from inner()
+    print("outer got", r)
+    yield "after"
+g = outer()
+print(next(g))
+print(g.throw(ValueError("v1")))
+print(next(g))
+print(next(g, "end"))
+g = outer()
+next(g)
+g.close()
+print("closed")
+def inner2():
+    yield 1
+    yield 2
+def outer2():
+    try:
+        yield from inner2()
+    except KeyError as e:
+        print("outer2 caught", e)
+        yield "x"
+g = outer2()
+next(g)
+print(g.throw(KeyError("k")))
+class It:
+    def __iter__(self): return self
+    def __next__(self): return 5
+    def throw(self, e): print("It.throw", e); return 9
+    def close(self): print("It.close")
+def o3():
+    yield from It()
+g = o3()
+print(next(g), g.throw(RuntimeError("r")))
+g.close()
+def o4():
+    try:
+        yield from inner2()
+    finally:
+        print("o4 finally")
+g = o4(); next(g)
+try:
+    g.throw(IndexError("boom"))
+except IndexError as e:
+    print("propagated", e)

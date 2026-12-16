@@ -1,0 +1,62 @@
+def a():
+    try:
+        1 / 0
+    except ZeroDivisionError as e:
+        raise ValueError("wrapped") from e
+def b():
+    try:
+        a()
+    except ValueError:
+        raise
+def c():
+    try:
+        {}["k"]
+    except KeyError:
+        raise RuntimeError("ctx")
+def d():
+    try:
+        {}["k"]
+    except KeyError:
+        raise RuntimeError("quiet") from None
+try:
+    b()
+except Exception as e:
+    print(repr(e.__cause__), repr(e.__context__), e.__suppress_context__)
+try:
+    c()
+except Exception as e:
+    print(repr(e.__cause__), repr(e.__context__), e.__suppress_context__)
+try:
+    d()
+except Exception as e:
+    print(repr(e.__cause__), repr(e.__context__), e.__suppress_context__)
+try:
+    try:
+        raise KeyError("first")
+    except KeyError as k:
+        raise k
+except KeyError as e:
+    print(e.__context__)
+try:
+    try:
+        raise ValueError("inner")
+    except ValueError:
+        raise TypeError("outer")
+except TypeError as e:
+    print(type(e.__context__).__name__, e.__context__.__context__)
+try:
+    try:
+        raise ValueError("v")
+    except ValueError as v:
+        try:
+            raise v
+        except ValueError:
+            pass
+        raise
+except ValueError as e:
+    print(e.__context__)
+print(ZeroDivisionError("x").__cause__, ValueError().__suppress_context__)
+try:
+    raise ValueError from KeyError("c")
+except ValueError as e:
+    print(repr(e.__cause__))

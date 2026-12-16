@@ -1,0 +1,16 @@
+1
+inner caught v1
+recovered
+inner finally
+outer got inner-ret
+after
+end
+inner finally
+closed
+outer2 caught 'k'
+x
+It.throw r
+5 9
+It.close
+o4 finally
+propagated boom

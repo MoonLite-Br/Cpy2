@@ -17,7 +17,7 @@ asan: CFLAGS := -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer
 asan: BIN := bin/cpy2-asan
 asan:
 	@mkdir -p bin
-	$(CC) $(CFLAGS) -std=c11 -D_POSIX_C_SOURCE=200809L $(WARN) -Wno-format-truncation -o bin/cpy2-asan $(SRC) $(LDFLAGS)
+	$(CC) $(CFLAGS) -std=c11 -D_POSIX_C_SOURCE=200809L $(WARN) -o bin/cpy2-asan $(SRC) $(LDFLAGS)
 
 check: all
 	@sh tests/run.sh
@@ -25,10 +25,20 @@ check: all
 check-asan: asan
 	@CPY2=$(CURDIR)/bin/cpy2-asan ASAN_OPTIONS=detect_leaks=1 sh tests/run.sh
 
+# Portability matrix on one machine: gcc and clang, signed and unsigned char
+# (unsigned char is the default on ARM, so it emulates Android/Termux arm64)
+check-portable:
+	@mkdir -p bin
+	@for cc in gcc clang; do for uc in "" -funsigned-char; do \
+	  echo "== $$cc $$uc"; \
+	  $$cc -O2 -std=c11 -D_POSIX_C_SOURCE=200809L $(WARN) $$uc -o bin/cpy2-port $(SRC) -lm || exit 1; \
+	  CPY2=$(CURDIR)/bin/cpy2-port sh tests/run.sh | tail -1 || exit 1; \
+	done; done
+
 lint:
 	@sh tools/check_repo.sh
 
 clean:
 	rm -rf bin build
 
-.PHONY: all asan check check-asan lint clean
+.PHONY: all asan check check-asan check-portable lint clean

@@ -140,7 +140,7 @@ static int stack_effect(Opcode op, uint32_t arg) {
 
 static size_t emit(Compiler *c, Opcode op, uint32_t arg) {
   Unit *u = c->unit;
-  if (arg > CPY2_OP_ARG_MAX) {
+  if (arg > OPARG_MAX) {
     cfail(c, u->line, "too many names or constants in one code object");
     arg = 0;
   }

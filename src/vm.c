@@ -174,6 +174,47 @@ static void set_pending(VM *vm, Value exc) {
   val_set(&vm->exc, exc);
 }
 
+static Value exc_attr(Value exc, Str *name) {
+  Value v = val_is_obj(exc, K_INSTANCE) ? dict_get_str(((Instance *)exc.u.o)->dict, name) : VAL_ERR;
+  return val_is_err(v) ? VAL_NONE : v;  /* borrowed */
+}
+
+/* A new exception raised while another one is being handled remembers it as __context__ (PEP 3134). */
+static void link_context(VM *vm, Value exc) {
+  Value handled = vm->handled;
+  if (!val_is_obj(handled, K_INSTANCE) || !val_is_obj(exc, K_INSTANCE) || handled.u.o == exc.u.o) return;
+  /* keep the chain acyclic: if exc already appears in handled's context chain, cut it there */
+  for (Value o = handled; val_is_obj(o, K_INSTANCE);) {
+    Value ctx = exc_attr(o, vm->names[N_context]);
+    if (val_is_obj(ctx, K_INSTANCE) && ctx.u.o == exc.u.o) {
+      dict_set_str(((Instance *)o.u.o)->dict, vm->names[N_context], VAL_NONE);
+      break;
+    }
+    o = ctx;
+  }
+  dict_set_str(((Instance *)exc.u.o)->dict, vm->names[N_context], handled);
+}
+
+/* Records vm->tb on the exception that is about to be handled, so a later exception chained to it can
+ * still print where it came from. The stand-in for __traceback__ is a tuple of (file, function, line). */
+static void snapshot_traceback(VM *vm, Value exc) {
+  if (!val_is_obj(exc, K_INSTANCE) || vm->ntb == 0) return;
+  Value t = tuple_new(vm->ntb);
+  for (size_t i = 0; i < vm->ntb; i++) {
+    Value e = tuple_new(3);
+    as_tuple(e)->items[0] = val_incref(val_obj(vm->tb[i].filename));
+    as_tuple(e)->items[1] = val_incref(val_obj(vm->tb[i].funcname));
+    as_tuple(e)->items[2] = val_int(vm->tb[i].line);
+    as_tuple(t)->items[i] = e;
+  }
+  dict_set_str(((Instance *)exc.u.o)->dict, vm->names[N_traceback], t);
+  val_decref(t);
+}
+
+/* GCC (with -fsanitize=undefined) wrongly reports "null format string" for the fmt parameter of this
+ * printf-style wrapper under -Wformat-truncation; the parameter is never null. Scoped to this function. */
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wformat-truncation"
 Value vm_raise(VM *vm, ExcId id, const char *fmt, ...) {
   char stackbuf[256];
   va_list ap;
@@ -191,10 +232,13 @@ Value vm_raise(VM *vm, ExcId id, const char *fmt, ...) {
   as_tuple(args)->items[0] = str_new(msg, (size_t)n);
   if (msg != stackbuf) free(msg);
   tb_clear(vm);
-  set_pending(vm, exc_new(vm, vm->exc_class[id], args));
+  Value inst = exc_new(vm, vm->exc_class[id], args);
+  link_context(vm, inst);
+  set_pending(vm, inst);
   val_decref(args);
   return VAL_ERR;
 }
+#pragma GCC diagnostic pop
 
 Value vm_raise_key(VM *vm, Value key) {
   Value args = tuple_new(1);
@@ -218,6 +262,7 @@ Value vm_raise_obj(VM *vm, Value exc) {
     return vm_raise(vm, EXC_TypeError, "exceptions must derive from BaseException");
   }
   tb_clear(vm);
+  link_context(vm, inst);
   set_pending(vm, inst);
   return VAL_ERR;
 }
@@ -272,37 +317,64 @@ static bool source_line(const char *path, int line, char *buf, size_t cap) {
   return true;
 }
 
-void vm_print_traceback(VM *vm, FILE *out) {
-  bool color = isatty(fileno(out));
-  const char *c_head = color ? "\x1b[1m" : "";
-  const char *c_loc = color ? "\x1b[36m" : "";
-  const char *c_err = color ? "\x1b[1;31m" : "";
-  const char *c_off = color ? "\x1b[0m" : "";
-  if (vm->ntb) fprintf(out, "%sTraceback (most recent call last):%s\n", c_head, c_off);
-  for (size_t i = vm->ntb; i-- > 0;) {
-    const TbEntry *e = &vm->tb[i];
-    fprintf(out, "  %sFile \"%s\", line %d, in %s%s\n", c_loc, e->filename->data, e->line, e->funcname->data, c_off);
-    char buf[512];
-    if (source_line(e->filename->data, e->line, buf, sizeof buf)) {
-      const char *p = buf;
-      while (*p == ' ' || *p == '\t') p++;
-      fprintf(out, "    %s\n", p);
+static void print_tb_header(FILE *out, bool color) { fprintf(out, "%sTraceback (most recent call last):%s\n", color ? "\x1b[1m" : "", color ? "\x1b[0m" : ""); }
+
+static void print_tb_line(FILE *out, bool color, const char *file, int line, const char *func) {
+  fprintf(out, "  %sFile \"%s\", line %d, in %s%s\n", color ? "\x1b[36m" : "", file, line, func, color ? "\x1b[0m" : "");
+  char buf[512];
+  if (source_line(file, line, buf, sizeof buf)) {
+    const char *p = buf;
+    while (*p == ' ' || *p == '\t') p++;
+    fprintf(out, "    %s\n", p);
+  }
+}
+
+/* Prints `exc` with the chain that led to it. `live_tb` selects vm->tb for the outermost exception;
+ * chained ones use the traceback recorded when they were caught. */
+static void print_exc(VM *vm, FILE *out, bool color, Value exc, bool live_tb, int depth) {
+  if (depth < 32 && val_is_obj(exc, K_INSTANCE)) {
+    Value cause = exc_attr(exc, vm->names[N_cause]);
+    Value ctx = exc_attr(exc, vm->names[N_context]);
+    Value suppress = exc_attr(exc, vm->names[N_suppress_context]);
+    if (val_is_obj(cause, K_INSTANCE)) {
+      print_exc(vm, out, color, cause, false, depth + 1);
+      fprintf(out, "\nThe above exception was the direct cause of the following exception:\n\n");
+    } else if (val_is_obj(ctx, K_INSTANCE) && !(suppress.tag == V_BOOL && suppress.u.i)) {
+      print_exc(vm, out, color, ctx, false, depth + 1);
+      fprintf(out, "\nDuring handling of the above exception, another exception occurred:\n\n");
+    }
+  }
+  if (live_tb) {
+    if (vm->ntb) print_tb_header(out, color);
+    for (size_t i = vm->ntb; i-- > 0;) print_tb_line(out, color, vm->tb[i].filename->data, vm->tb[i].line, vm->tb[i].funcname->data);
+  } else {
+    Value tb = exc_attr(exc, vm->names[N_traceback]);
+    if (val_is_obj(tb, K_TUPLE) && as_tuple(tb)->n) {
+      print_tb_header(out, color);
+      for (size_t i = as_tuple(tb)->n; i-- > 0;) {
+        Tuple *e = as_tuple(as_tuple(tb)->items[i]);
+        print_tb_line(out, color, as_str(e->items[0])->data, (int)e->items[2].u.i, as_str(e->items[1])->data);
+      }
     }
   }
   char *msg = NULL;
-  Value exc = vm->exc;
-  if (val_is_err(exc)) {
-    fprintf(out, "%sUnknown error%s\n", c_err, c_off);
-    return;
-  }
   Value keep = val_incref(exc);
   Value saved = vm->exc;
   vm->exc = VAL_ERR;
   vm_exc_message(vm, keep, &msg);
   vm->exc = saved;
-  fprintf(out, "%s%s%s\n", c_err, msg, c_off);
+  fprintf(out, "%s%s%s\n", color ? "\x1b[1;31m" : "", msg, color ? "\x1b[0m" : "");
   free(msg);
   val_decref(keep);
+}
+
+void vm_print_traceback(VM *vm, FILE *out) {
+  bool color = isatty(fileno(out));
+  if (val_is_err(vm->exc)) {
+    fprintf(out, "%sUnknown error%s\n", color ? "\x1b[1;31m" : "", color ? "\x1b[0m" : "");
+    return;
+  }
+  print_exc(vm, out, color, vm->exc, true, 0);
 }
 
 /* ---- the interpreter loop ---- */
@@ -345,7 +417,10 @@ static int set_exc_cause(VM *vm, Value exc, Value cause) {
     vm_raise(vm, EXC_TypeError, "exception causes must derive from BaseException");
     return -1;
   }
-  if (val_is_obj(exc, K_INSTANCE)) dict_set_str(((Instance *)exc.u.o)->dict, vm->names[N_cause], cause);
+  if (val_is_obj(exc, K_INSTANCE)) {
+    dict_set_str(((Instance *)exc.u.o)->dict, vm->names[N_cause], cause);
+    dict_set_str(((Instance *)exc.u.o)->dict, vm->names[N_suppress_context], val_bool(true));
+  }
   return 0;
 }
 
@@ -994,6 +1069,7 @@ Value vm_run(VM *vm, Frame *entry) {
       }
       case OP_PUSH_EXC_INFO: {
         Value exc = TOP();
+        snapshot_traceback(vm, exc);
         Value prev = vm->handled;
         vm->handled = val_incref(exc);
         sp[0] = sp[-1];

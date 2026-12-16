@@ -49,12 +49,13 @@
 #define NAME_LIST(X) \
   X(init, "__init__") X(repr, "__repr__") X(str, "__str__") X(hash, "__hash__") X(len, "__len__") \
   X(getitem, "__getitem__") X(setitem, "__setitem__") X(delitem, "__delitem__") \
-  X(contains, "__contains__") X(iter, "__iter__") X(next, "__next__") X(send, "send") X(call, "__call__") \
+  X(contains, "__contains__") X(iter, "__iter__") X(next, "__next__") X(send, "send") X(close, "close") X(throw, "throw") X(call, "__call__") \
   X(bool, "__bool__") X(name, "__name__") X(class_, "__class__") X(args, "args") X(main, "__main__") \
   X(neg, "__neg__") X(pos, "__pos__") X(invert, "__invert__") X(getattr, "__getattr__") \
   X(enter, "__enter__") X(exit, "__exit__") X(builtins, "__builtins__") X(doc, "__doc__") \
   X(self_, "self") X(build_class, "__build_class__") X(module, "__module__") X(qualname, "__qualname__") \
-  X(new, "__new__") X(dict_, "__dict__") X(cause, "__cause__") \
+  X(new, "__new__") X(dict_, "__dict__") X(cause, "__cause__") X(context, "__context__") X(suppress_context, "__suppress_context__") \
+  X(traceback, "__traceback__") \
   X(self_attr, "__self__") X(thisclass, "__thisclass__")
 
 typedef enum NameId {

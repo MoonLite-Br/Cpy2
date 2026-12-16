@@ -212,6 +212,13 @@ void types_object_init(VM *vm) {
   register_methods(vm, vm->object_class, object_defs, sizeof object_defs / sizeof *object_defs);
   register_methods(vm, vm->type_class, type_defs, sizeof type_defs / sizeof *type_defs);
   register_methods(vm, vm->exc_class[EXC_BaseException], exc_defs, sizeof exc_defs / sizeof *exc_defs);
+  {
+    Dict *d = vm->exc_class[EXC_BaseException]->dict;
+    dict_set_str(d, vm->names[N_cause], VAL_NONE);
+    dict_set_str(d, vm->names[N_context], VAL_NONE);
+    dict_set_str(d, vm->names[N_suppress_context], val_bool(false));
+    dict_set_str(d, vm->names[N_traceback], VAL_NONE);
+  }
   static const MethodDef stopiter_defs[] = {{"__init__", si_init}};
   register_methods(vm, vm->exc_class[EXC_StopIteration], stopiter_defs, 1);
   static const MethodDef oserror_defs[] = {{"__init__", oe_init}, {"__str__", oe_str}};
