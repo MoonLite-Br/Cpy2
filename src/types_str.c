@@ -1,0 +1,615 @@
+/* types_str.c - methods of str. */
+#include <stdlib.h>
+#include <string.h>
+
+#include "buf.h"
+#include "types.h"
+#include "unicode.h"
+
+#define SELF(name) \
+  Str *self = self_str(vm, a, name); \
+  if (!self) return VAL_ERR
+
+static Str *self_str(VM *vm, const CallArgs *a, const char *name) {
+  if (a->npos < 1 || !val_is_str(a->pos[0])) {
+    vm_raise(vm, EXC_TypeError, "descriptor '%s' requires a 'str' object", name);
+    return NULL;
+  }
+  return as_str(a->pos[0]);
+}
+
+Str *arg_str(VM *vm, Value v, const char *fname) {
+  if (!val_is_str(v)) {
+    vm_raise(vm, EXC_TypeError, "%s must be str, not %s", fname, val_type_name(vm, v));
+    return NULL;
+  }
+  return as_str(v);
+}
+
+static size_t byte_to_char(const Str *s, size_t b) { return s->ascii ? b : utf8_count_chars(s->data, b); }
+
+static Value sub(const Str *s, size_t from, size_t to) { return str_new(s->data + from, to - from); }
+
+/* Naive substring search in [from, to). Returns SIZE_MAX when absent. */
+static size_t find_bytes(const char *h, size_t from, size_t to, const char *n, size_t nl) {
+  if (nl == 0) return from <= to ? from : SIZE_MAX;
+  if (to < nl) return SIZE_MAX;
+  for (size_t i = from; i + nl <= to; i++) {
+    if (h[i] == n[0] && memcmp(h + i, n, nl) == 0) return i;
+  }
+  return SIZE_MAX;
+}
+
+static size_t rfind_bytes(const char *h, size_t from, size_t to, const char *n, size_t nl) {
+  if (to < nl || to - nl < from) return SIZE_MAX;
+  for (size_t i = to - nl + 1; i-- > from;) {
+    if (memcmp(h + i, n, nl) == 0) return i;
+  }
+  return SIZE_MAX;
+}
+
+/* Resolves optional [start, end) char arguments at positions i and i+1 into byte offsets. */
+static int range_args(VM *vm, const CallArgs *a, size_t i, const Str *s, size_t *from, size_t *to) {
+  int64_t n = (int64_t)s->nchars;
+  int64_t st = 0, en = n;
+  if (a->npos > i && a->pos[i].tag != V_NONE && val_as_index(vm, a->pos[i], &st) < 0) return -1;
+  if (a->npos > i + 1 && a->pos[i + 1].tag != V_NONE && val_as_index(vm, a->pos[i + 1], &en) < 0) return -1;
+  if (st < 0) st = st + n < 0 ? 0 : st + n;
+  if (en < 0) en = en + n < 0 ? 0 : en + n;
+  if (st > n) st = n;
+  if (en > n) en = n;
+  *from = str_offset(s, (size_t)st);
+  *to = en < st ? *from : str_offset(s, (size_t)en);
+  return 0;
+}
+
+static Value do_find(VM *vm, const CallArgs *a, const char *name, bool reverse, bool raise) {
+  SELF(name);
+  if (a->npos < 2 || a->npos > 4) return vm_raise(vm, EXC_TypeError, "%s() takes from 1 to 3 arguments", name);
+  Str *needle = arg_str(vm, a->pos[1], "argument");
+  if (!needle) return VAL_ERR;
+  size_t from, to;
+  if (range_args(vm, a, 2, self, &from, &to) < 0) return VAL_ERR;
+  size_t at = reverse ? rfind_bytes(self->data, from, to, needle->data, needle->len)
+                      : find_bytes(self->data, from, to, needle->data, needle->len);
+  if (at == SIZE_MAX) {
+    if (raise) return vm_raise(vm, EXC_ValueError, "substring not found");
+    return val_int(-1);
+  }
+  return val_int((int64_t)byte_to_char(self, at));
+}
+
+static Value m_find(VM *vm, const CallArgs *a) { return do_find(vm, a, "find", false, false); }
+static Value m_rfind(VM *vm, const CallArgs *a) { return do_find(vm, a, "rfind", true, false); }
+static Value m_index(VM *vm, const CallArgs *a) { return do_find(vm, a, "index", false, true); }
+static Value m_rindex(VM *vm, const CallArgs *a) { return do_find(vm, a, "rindex", true, true); }
+
+static Value m_count(VM *vm, const CallArgs *a) {
+  SELF("count");
+  if (a->npos < 2) return vm_raise(vm, EXC_TypeError, "count() takes at least 1 argument");
+  Str *needle = arg_str(vm, a->pos[1], "argument");
+  if (!needle) return VAL_ERR;
+  size_t from, to;
+  if (range_args(vm, a, 2, self, &from, &to) < 0) return VAL_ERR;
+  if (needle->len == 0) return val_int((int64_t)byte_to_char(self, to) - (int64_t)byte_to_char(self, from) + 1);
+  int64_t n = 0;
+  for (size_t i = from; i + needle->len <= to;) {
+    size_t at = find_bytes(self->data, i, to, needle->data, needle->len);
+    if (at == SIZE_MAX) break;
+    n++;
+    i = at + needle->len;
+  }
+  return val_int(n);
+}
+
+static Value m_replace(VM *vm, const CallArgs *a) {
+  SELF("replace");
+  if (a->npos < 3 || a->npos > 4) return vm_raise(vm, EXC_TypeError, "replace() takes 2 or 3 arguments");
+  Str *old = arg_str(vm, a->pos[1], "replace() argument 1");
+  Str *nw = old ? arg_str(vm, a->pos[2], "replace() argument 2") : NULL;
+  if (!nw) return VAL_ERR;
+  int64_t limit = -1;
+  if (a->npos == 4 && val_as_index(vm, a->pos[3], &limit) < 0) return VAL_ERR;
+  Buf out = {0};
+  size_t i = 0;
+  int64_t done = 0;
+  if (old->len == 0) {
+    while (i <= self->len) {
+      if (limit < 0 || done < limit) {
+        buf_add(&out, nw->data, nw->len);
+        done++;
+      }
+      if (i == self->len) break;
+      size_t j = i;
+      u8_decode(self->data, self->len, &j);
+      buf_add(&out, self->data + i, j - i);
+      i = j;
+    }
+    return buf_to_str(&out);
+  }
+  while (i < self->len) {
+    size_t at = (limit >= 0 && done >= limit) ? SIZE_MAX : find_bytes(self->data, i, self->len, old->data, old->len);
+    if (at == SIZE_MAX) {
+      buf_add(&out, self->data + i, self->len - i);
+      break;
+    }
+    buf_add(&out, self->data + i, at - i);
+    buf_add(&out, nw->data, nw->len);
+    i = at + old->len;
+    done++;
+  }
+  return buf_to_str(&out);
+}
+
+static Value affix(VM *vm, const CallArgs *a, const char *name, bool suffix) {
+  SELF(name);
+  if (a->npos < 2 || a->npos > 4) return vm_raise(vm, EXC_TypeError, "%s() takes from 1 to 3 arguments", name);
+  size_t from, to;
+  if (range_args(vm, a, 2, self, &from, &to) < 0) return VAL_ERR;
+  Value arg = a->pos[1];
+  size_t count = val_is_obj(arg, K_TUPLE) ? as_tuple(arg)->n : 1;
+  for (size_t i = 0; i < count; i++) {
+    Value item = val_is_obj(arg, K_TUPLE) ? as_tuple(arg)->items[i] : arg;
+    if (!val_is_str(item)) {
+      return vm_raise(vm, EXC_TypeError, "%s first arg must be str or a tuple of str, not %s", name, val_type_name(vm, item));
+    }
+    Str *p = as_str(item);
+    if (to - from < p->len) continue;
+    const char *at = suffix ? self->data + to - p->len : self->data + from;
+    if (memcmp(at, p->data, p->len) == 0) return val_bool(true);
+  }
+  return val_bool(false);
+}
+
+static Value m_startswith(VM *vm, const CallArgs *a) { return affix(vm, a, "startswith", false); }
+static Value m_endswith(VM *vm, const CallArgs *a) { return affix(vm, a, "endswith", true); }
+
+/* ---- case ---- */
+
+typedef uint32_t (*CaseFn)(uint32_t);
+
+static Value map_case(const Str *s, CaseFn fn) {
+  Buf out = {0};
+  for (size_t i = 0; i < s->len;) {
+    uint32_t cp = u8_decode(s->data, s->len, &i);
+    char enc[4];
+    int n = u8_encode(fn(cp), enc);
+    buf_add(&out, enc, (size_t)n);
+  }
+  return buf_to_str(&out);
+}
+
+static Value m_upper(VM *vm, const CallArgs *a) {
+  SELF("upper");
+  return map_case(self, cp_upper);
+}
+
+static Value m_lower(VM *vm, const CallArgs *a) {
+  SELF("lower");
+  return map_case(self, cp_lower);
+}
+
+static uint32_t swap_case(uint32_t cp) { return cp_is_upper(cp) ? cp_lower(cp) : cp_upper(cp); }
+
+static Value m_swapcase(VM *vm, const CallArgs *a) {
+  SELF("swapcase");
+  return map_case(self, swap_case);
+}
+
+static Value m_capitalize(VM *vm, const CallArgs *a) {
+  SELF("capitalize");
+  Buf out = {0};
+  for (size_t i = 0; i < self->len;) {
+    uint32_t cp = u8_decode(self->data, self->len, &i);
+    char enc[4];
+    int n = u8_encode(out.len == 0 ? cp_upper(cp) : cp_lower(cp), enc);
+    buf_add(&out, enc, (size_t)n);
+  }
+  return buf_to_str(&out);
+}
+
+static Value m_title(VM *vm, const CallArgs *a) {
+  SELF("title");
+  Buf out = {0};
+  bool prev_alpha = false;
+  for (size_t i = 0; i < self->len;) {
+    uint32_t cp = u8_decode(self->data, self->len, &i);
+    bool alpha = cp_is_alpha(cp);
+    char enc[4];
+    int n = u8_encode(alpha ? (prev_alpha ? cp_lower(cp) : cp_upper(cp)) : cp, enc);
+    buf_add(&out, enc, (size_t)n);
+    prev_alpha = alpha;
+  }
+  return buf_to_str(&out);
+}
+
+/* ---- classification ---- */
+
+typedef bool (*CpPred)(uint32_t);
+
+static bool is_alnum(uint32_t cp) { return cp_is_alpha(cp) || cp_is_digit(cp); }
+
+static Value all_chars(const Str *s, CpPred pred) {
+  if (s->len == 0) return val_bool(false);
+  for (size_t i = 0; i < s->len;) {
+    if (!pred(u8_decode(s->data, s->len, &i))) return val_bool(false);
+  }
+  return val_bool(true);
+}
+
+static Value m_isalpha(VM *vm, const CallArgs *a) {
+  SELF("isalpha");
+  return all_chars(self, cp_is_alpha);
+}
+static Value m_isdigit(VM *vm, const CallArgs *a) {
+  SELF("isdigit");
+  return all_chars(self, cp_is_digit);
+}
+static Value m_isalnum(VM *vm, const CallArgs *a) {
+  SELF("isalnum");
+  return all_chars(self, is_alnum);
+}
+static Value m_isspace(VM *vm, const CallArgs *a) {
+  SELF("isspace");
+  return all_chars(self, cp_is_space);
+}
+
+static Value case_test(const Str *s, bool upper) {
+  bool seen = false;
+  for (size_t i = 0; i < s->len;) {
+    uint32_t cp = u8_decode(s->data, s->len, &i);
+    if (upper ? cp_is_lower(cp) : cp_is_upper(cp)) return val_bool(false);
+    if (upper ? cp_is_upper(cp) : cp_is_lower(cp)) seen = true;
+  }
+  return val_bool(seen);
+}
+
+static Value m_isupper(VM *vm, const CallArgs *a) {
+  SELF("isupper");
+  return case_test(self, true);
+}
+static Value m_islower(VM *vm, const CallArgs *a) {
+  SELF("islower");
+  return case_test(self, false);
+}
+
+/* ---- splitting and joining ---- */
+
+static Value m_split_impl(VM *vm, const CallArgs *a, const char *name, bool right) {
+  SELF(name);
+  Value sepv = args_get(a, 1, "sep");
+  Value maxv = args_get(a, 2, "maxsplit");
+  int64_t maxsplit = -1;
+  if (!val_is_err(maxv) && val_as_index(vm, maxv, &maxsplit) < 0) return VAL_ERR;
+  Value out = list_new(8);
+  bool ws = val_is_err(sepv) || sepv.tag == V_NONE;
+  if (ws) {
+    /* collect words as byte ranges */
+    size_t cap = 16, n = 0;
+    size_t *rng = xmalloc(cap * 2 * sizeof *rng);
+    for (size_t i = 0; i < self->len;) {
+      size_t j = i;
+      uint32_t cp = u8_decode(self->data, self->len, &j);
+      if (cp_is_space(cp)) {
+        i = j;
+        continue;
+      }
+      size_t start = i;
+      i = j;
+      while (i < self->len) {
+        j = i;
+        cp = u8_decode(self->data, self->len, &j);
+        if (cp_is_space(cp)) break;
+        i = j;
+      }
+      if (n == cap) {
+        cap *= 2;
+        rng = xrealloc(rng, cap * 2 * sizeof *rng);
+      }
+      rng[2 * n] = start;
+      rng[2 * n + 1] = i;
+      n++;
+    }
+    if (maxsplit < 0 || (size_t)maxsplit >= n) {
+      for (size_t k = 0; k < n; k++) list_append(as_list(out), sub(self, rng[2 * k], rng[2 * k + 1]));
+    } else if (!right) {
+      for (size_t k = 0; k < (size_t)maxsplit; k++) list_append(as_list(out), sub(self, rng[2 * k], rng[2 * k + 1]));
+      size_t rest = rng[2 * maxsplit];
+      size_t end = self->len;
+      while (end > rest) {  /* trailing whitespace is stripped from the remainder */
+        size_t b = end - 1;
+        while (b > rest && ((unsigned char)self->data[b] & 0xC0) == 0x80) b--;
+        size_t t = b;
+        if (!cp_is_space(u8_decode(self->data, self->len, &t))) break;
+        end = b;
+      }
+      list_append(as_list(out), sub(self, rest, end));
+    } else {
+      size_t first = n - (size_t)maxsplit;
+      list_append(as_list(out), sub(self, rng[0], rng[2 * (first - 1) + 1]));
+      for (size_t k = first; k < n; k++) list_append(as_list(out), sub(self, rng[2 * k], rng[2 * k + 1]));
+    }
+    free(rng);
+    return out;
+  }
+  Str *sep = arg_str(vm, sepv, "sep");
+  if (!sep) {
+    val_decref(out);
+    return VAL_ERR;
+  }
+  if (sep->len == 0) {
+    val_decref(out);
+    return vm_raise(vm, EXC_ValueError, "empty separator");
+  }
+  if (!right) {
+    size_t i = 0;
+    int64_t done = 0;
+    for (;;) {
+      size_t at = (maxsplit >= 0 && done >= maxsplit) ? SIZE_MAX : find_bytes(self->data, i, self->len, sep->data, sep->len);
+      if (at == SIZE_MAX) {
+        list_append(as_list(out), sub(self, i, self->len));
+        break;
+      }
+      list_append(as_list(out), sub(self, i, at));
+      i = at + sep->len;
+      done++;
+    }
+    return out;
+  }
+  size_t end = self->len;
+  int64_t done = 0;
+  Value parts = list_new(8);
+  for (;;) {
+    size_t at = (maxsplit >= 0 && done >= maxsplit) ? SIZE_MAX : rfind_bytes(self->data, 0, end, sep->data, sep->len);
+    if (at == SIZE_MAX) {
+      list_append(as_list(parts), sub(self, 0, end));
+      break;
+    }
+    list_append(as_list(parts), sub(self, at + sep->len, end));
+    end = at;
+    done++;
+  }
+  for (size_t k = as_list(parts)->n; k-- > 0;) list_append(as_list(out), val_incref(as_list(parts)->items[k]));
+  val_decref(parts);
+  return out;
+}
+
+static Value m_split(VM *vm, const CallArgs *a) { return m_split_impl(vm, a, "split", false); }
+static Value m_rsplit(VM *vm, const CallArgs *a) { return m_split_impl(vm, a, "rsplit", true); }
+
+static Value m_splitlines(VM *vm, const CallArgs *a) {
+  SELF("splitlines");
+  Value keepv = args_get(a, 1, "keepends");
+  bool keep = !val_is_err(keepv) && val_truthy(vm, keepv) > 0;
+  Value out = list_new(8);
+  size_t start = 0;
+  for (size_t i = 0; i < self->len;) {
+    char c = self->data[i];
+    if (c == '\n' || c == '\r') {
+      size_t eol = i + 1;
+      if (c == '\r' && eol < self->len && self->data[eol] == '\n') eol++;
+      list_append(as_list(out), sub(self, start, keep ? eol : i));
+      start = eol;
+      i = eol;
+    } else {
+      i++;
+    }
+  }
+  if (start < self->len) list_append(as_list(out), sub(self, start, self->len));
+  return out;
+}
+
+static Value m_join(VM *vm, const CallArgs *a) {
+  SELF("join");
+  if (a->npos != 2) return vm_raise(vm, EXC_TypeError, "join() takes exactly one argument (%zu given)", a->npos - 1);
+  Value items = list_from_iterable(vm, a->pos[1]);
+  if (val_is_err(items)) return VAL_ERR;
+  Buf out = {0};
+  List *l = as_list(items);
+  for (size_t i = 0; i < l->n; i++) {
+    if (!val_is_str(l->items[i])) {
+      vm_raise(vm, EXC_TypeError, "sequence item %zu: expected str instance, %s found", i, val_type_name(vm, l->items[i]));
+      buf_free(&out);
+      val_decref(items);
+      return VAL_ERR;
+    }
+    if (i > 0) buf_add(&out, self->data, self->len);
+    buf_add(&out, as_str(l->items[i])->data, as_str(l->items[i])->len);
+  }
+  val_decref(items);
+  return buf_to_str(&out);
+}
+
+/* ---- stripping ---- */
+
+static bool in_charset(const Str *set, uint32_t cp) {
+  for (size_t i = 0; i < set->len;) {
+    if (u8_decode(set->data, set->len, &i) == cp) return true;
+  }
+  return false;
+}
+
+static Value strip_impl(VM *vm, const CallArgs *a, const char *name, bool left, bool right) {
+  SELF(name);
+  Str *set = NULL;
+  Value cv = args_get(a, 1, "chars");
+  if (!val_is_err(cv) && cv.tag != V_NONE) {
+    set = arg_str(vm, cv, "strip arg");
+    if (!set) return VAL_ERR;
+  }
+  size_t start = 0, end = self->len;
+  while (left && start < end) {
+    size_t j = start;
+    uint32_t cp = u8_decode(self->data, self->len, &j);
+    if (set ? !in_charset(set, cp) : !cp_is_space(cp)) break;
+    start = j;
+  }
+  while (right && end > start) {
+    size_t b = end - 1;
+    while (b > start && ((unsigned char)self->data[b] & 0xC0) == 0x80) b--;
+    size_t j = b;
+    uint32_t cp = u8_decode(self->data, self->len, &j);
+    if (set ? !in_charset(set, cp) : !cp_is_space(cp)) break;
+    end = b;
+  }
+  return sub(self, start, end);
+}
+
+static Value m_strip(VM *vm, const CallArgs *a) { return strip_impl(vm, a, "strip", true, true); }
+static Value m_lstrip(VM *vm, const CallArgs *a) { return strip_impl(vm, a, "lstrip", true, false); }
+static Value m_rstrip(VM *vm, const CallArgs *a) { return strip_impl(vm, a, "rstrip", false, true); }
+
+static Value m_removeprefix(VM *vm, const CallArgs *a) {
+  SELF("removeprefix");
+  Str *p = a->npos == 2 ? arg_str(vm, a->pos[1], "removeprefix() argument") : NULL;
+  if (!p) return VAL_ERR;
+  if (self->len >= p->len && memcmp(self->data, p->data, p->len) == 0) return sub(self, p->len, self->len);
+  return val_incref(a->pos[0]);
+}
+
+static Value m_removesuffix(VM *vm, const CallArgs *a) {
+  SELF("removesuffix");
+  Str *p = a->npos == 2 ? arg_str(vm, a->pos[1], "removesuffix() argument") : NULL;
+  if (!p) return VAL_ERR;
+  if (p->len && self->len >= p->len && memcmp(self->data + self->len - p->len, p->data, p->len) == 0) {
+    return sub(self, 0, self->len - p->len);
+  }
+  return val_incref(a->pos[0]);
+}
+
+/* ---- padding ---- */
+
+static int fill_arg(VM *vm, const CallArgs *a, size_t i, char out[5], size_t *len) {
+  out[0] = ' ';
+  *len = 1;
+  if (a->npos > i) {
+    Str *f = arg_str(vm, a->pos[i], "fill character");
+    if (!f) return -1;
+    if (f->nchars != 1) {
+      vm_raise(vm, EXC_TypeError, "The fill character must be exactly one character long");
+      return -1;
+    }
+    memcpy(out, f->data, f->len);
+    *len = f->len;
+  }
+  return 0;
+}
+
+static Value pad_impl(VM *vm, const CallArgs *a, const char *name, int mode) {
+  SELF(name);
+  if (a->npos < 2 || a->npos > 3) return vm_raise(vm, EXC_TypeError, "%s() takes 1 or 2 arguments", name);
+  int64_t width;
+  if (val_as_index(vm, a->pos[1], &width) < 0) return VAL_ERR;
+  char fill[5];
+  size_t fl;
+  if (fill_arg(vm, a, 2, fill, &fl) < 0) return VAL_ERR;
+  size_t total = width > 0 ? (size_t)width : 0;
+  if (total <= self->nchars) return val_incref(a->pos[0]);
+  size_t pad = total - self->nchars;
+  size_t left = mode == 0 ? 0 : (mode == 1 ? pad : pad / 2 + (pad & total & 1));
+  size_t right = pad - left;
+  Buf out = {0};
+  for (size_t i = 0; i < left; i++) buf_add(&out, fill, fl);
+  buf_add(&out, self->data, self->len);
+  for (size_t i = 0; i < right; i++) buf_add(&out, fill, fl);
+  return buf_to_str(&out);
+}
+
+static Value m_ljust(VM *vm, const CallArgs *a) { return pad_impl(vm, a, "ljust", 0); }
+static Value m_rjust(VM *vm, const CallArgs *a) { return pad_impl(vm, a, "rjust", 1); }
+static Value m_center(VM *vm, const CallArgs *a) { return pad_impl(vm, a, "center", 2); }
+
+static Value m_zfill(VM *vm, const CallArgs *a) {
+  SELF("zfill");
+  int64_t width;
+  if (a->npos != 2 || val_as_index(vm, a->pos[1], &width) < 0) return a->npos != 2 ? vm_raise(vm, EXC_TypeError, "zfill() takes exactly one argument") : VAL_ERR;
+  if (width <= 0 || (size_t)width <= self->nchars) return val_incref(a->pos[0]);
+  size_t pad = (size_t)width - self->nchars;
+  Buf out = {0};
+  size_t skip = 0;
+  if (self->len && (self->data[0] == '+' || self->data[0] == '-')) {
+    buf_putc(&out, self->data[0]);
+    skip = 1;
+  }
+  buf_fill(&out, '0', pad);
+  buf_add(&out, self->data + skip, self->len - skip);
+  return buf_to_str(&out);
+}
+
+static Value partition_impl(VM *vm, const CallArgs *a, const char *name, bool right) {
+  SELF(name);
+  Str *sep = a->npos == 2 ? arg_str(vm, a->pos[1], "separator") : NULL;
+  if (!sep) return a->npos == 2 ? VAL_ERR : vm_raise(vm, EXC_TypeError, "%s() takes exactly one argument", name);
+  if (sep->len == 0) return vm_raise(vm, EXC_ValueError, "empty separator");
+  size_t at = right ? rfind_bytes(self->data, 0, self->len, sep->data, sep->len)
+                    : find_bytes(self->data, 0, self->len, sep->data, sep->len);
+  Value t = tuple_new(3);
+  if (at == SIZE_MAX) {
+    as_tuple(t)->items[0] = right ? str_new("", 0) : val_incref(a->pos[0]);
+    as_tuple(t)->items[1] = str_new("", 0);
+    as_tuple(t)->items[2] = right ? val_incref(a->pos[0]) : str_new("", 0);
+  } else {
+    as_tuple(t)->items[0] = sub(self, 0, at);
+    as_tuple(t)->items[1] = val_incref(a->pos[1]);
+    as_tuple(t)->items[2] = sub(self, at + sep->len, self->len);
+  }
+  return t;
+}
+
+static Value m_partition(VM *vm, const CallArgs *a) { return partition_impl(vm, a, "partition", false); }
+static Value m_rpartition(VM *vm, const CallArgs *a) { return partition_impl(vm, a, "rpartition", true); }
+
+static Value m_format(VM *vm, const CallArgs *a) {
+  SELF("format");
+  return str_format_method(vm, self, a->pos + 1, a->npos - 1, a->kwn, a->kwv, a->nkw);
+}
+
+static Value m_expandtabs(VM *vm, const CallArgs *a) {
+  SELF("expandtabs");
+  int64_t tab = 8;
+  if (a->npos > 1 && val_as_index(vm, a->pos[1], &tab) < 0) return VAL_ERR;
+  Buf out = {0};
+  size_t col = 0;
+  for (size_t i = 0; i < self->len; i++) {
+    char c = self->data[i];
+    if (c == '\t') {
+      size_t n = tab > 0 ? (size_t)tab - col % (size_t)tab : 0;
+      buf_fill(&out, ' ', n);
+      col += n;
+    } else {
+      buf_putc(&out, c);
+      col = c == '\n' || c == '\r' ? 0 : col + (((unsigned char)c & 0xC0) != 0x80);
+    }
+  }
+  return buf_to_str(&out);
+}
+
+/* ---- constructor ---- */
+
+static Value str_new_fn(VM *vm, const CallArgs *a) {
+  if (a->npos == 1) return str_new("", 0);
+  if (a->npos != 2) return vm_raise(vm, EXC_TypeError, "str() takes at most 1 argument (%zu given)", a->npos - 1);
+  return val_str(vm, a->pos[1]);
+}
+
+static Value m_len(VM *vm, const CallArgs *a) {
+  SELF("__len__");
+  return val_int((int64_t)self->nchars);
+}
+
+void types_str_init(VM *vm) {
+  static const MethodDef defs[] = {
+      {"find", m_find},          {"rfind", m_rfind},       {"index", m_index},       {"rindex", m_rindex},
+      {"count", m_count},        {"replace", m_replace},   {"startswith", m_startswith}, {"endswith", m_endswith},
+      {"upper", m_upper},        {"lower", m_lower},       {"casefold", m_lower},    {"swapcase", m_swapcase},
+      {"capitalize", m_capitalize}, {"title", m_title},    {"isalpha", m_isalpha},   {"isdigit", m_isdigit},
+      {"isnumeric", m_isdigit},  {"isdecimal", m_isdigit}, {"isalnum", m_isalnum},   {"isspace", m_isspace},
+      {"isupper", m_isupper},    {"islower", m_islower},   {"split", m_split},       {"rsplit", m_rsplit},
+      {"splitlines", m_splitlines}, {"join", m_join},      {"strip", m_strip},       {"lstrip", m_lstrip},
+      {"rstrip", m_rstrip},      {"removeprefix", m_removeprefix}, {"removesuffix", m_removesuffix},
+      {"ljust", m_ljust},        {"rjust", m_rjust},       {"center", m_center},     {"zfill", m_zfill},
+      {"partition", m_partition}, {"rpartition", m_rpartition}, {"format", m_format}, {"expandtabs", m_expandtabs},
+      {"__len__", m_len},        {"__new__", str_new_fn},
+  };
+  register_methods(vm, vm->str_class, defs, sizeof defs / sizeof *defs);
+}

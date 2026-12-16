@@ -1,0 +1,59 @@
+class CM:
+    def __init__(self, name, swallow=False):
+        self.name = name
+        self.swallow = swallow
+    def __enter__(self):
+        print("enter", self.name)
+        return self.name.upper()
+    def __exit__(self, t, v, tb):
+        print("exit", self.name, t.__name__ if t else None, v)
+        return self.swallow
+with CM("a") as x:
+    print("body", x)
+with CM("a") as x, CM("b") as y:
+    print(x, y)
+with CM("s", True):
+    raise ValueError("boom")
+print("after swallow")
+try:
+    with CM("n"):
+        raise KeyError("k")
+except KeyError as e:
+    print("caught", e)
+def f():
+    with CM("r"):
+        return 42
+print(f())
+for i in range(3):
+    with CM("l%d" % i):
+        if i == 1:
+            continue
+        if i == 2:
+            break
+        print("loop", i)
+def g():
+    with CM("gen"):
+        yield 1
+        yield 2
+print(list(g()))
+class Bad:
+    def __enter__(self): return self
+    def __exit__(self, *a): raise RuntimeError("exit failed")
+try:
+    with Bad():
+        raise ValueError("orig")
+except RuntimeError as e:
+    print("got", e)
+try:
+    with 5: pass
+except TypeError as e:
+    print(e)
+try:
+    try:
+        raise OSError("x")
+    except OSError:
+        with CM("in-handler"):
+            pass
+        raise
+except OSError as e:
+    print("reraised", e)

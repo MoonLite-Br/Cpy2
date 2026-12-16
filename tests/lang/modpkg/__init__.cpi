@@ -1,0 +1,4 @@
+print("init", __name__)
+VERSION = "1.0"
+from . import util
+from .sub import deep

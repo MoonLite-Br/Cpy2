@@ -55,7 +55,7 @@ void gc_untrack(GcObj *o) {
 static bool kind_is_container(ObjKind k) {
   switch (k) {
     case K_TUPLE: case K_LIST: case K_DICT: case K_SET: case K_FUNC: case K_BOUND:
-    case K_CELL: case K_CLASS: case K_INSTANCE: case K_MODULE:
+    case K_CELL: case K_CLASS: case K_INSTANCE: case K_MODULE: case K_ITER:
       return true;
     default:
       return false;
@@ -170,6 +170,9 @@ void obj_free(Obj *o) {
       break;
     }
     case K_ITER:
+      if (((Iter *)o)->fin) ((Iter *)o)->fin((Iter *)o);
+      val_decref(((Iter *)o)->src);
+      val_decref(((Iter *)o)->aux);
       break;
   }
   free(o);
@@ -320,4 +323,12 @@ Value range_new(int64_t start, int64_t stop, int64_t step) {
   r->stop = stop;
   r->step = step;
   return val_obj(r);
+}
+
+Value iter_new(Value (*next)(VM *, Iter *), Value src, Value aux) {
+  Iter *it = obj_alloc(sizeof(Iter), K_ITER);
+  it->next = next;
+  it->src = val_incref(src);
+  it->aux = val_incref(aux);
+  return val_obj(it);
 }

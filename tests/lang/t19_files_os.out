@@ -1,0 +1,22 @@
+True w False
+13
+True
+I/O operation on closed file.
+'héllo\n' 'sec' 'ond\nx\ny'
+['héllo\n', 'second\n', 'x\n', 'y']
+1 héllo
+2 second
+3 x
+4 y
+appended 26
+['a'] True True False
+data.txt tmp_cpy_t19/a/b ('x/y.tar', '.gz') ('/a/b', '')
+a/c/d True False
+FileNotFoundError 2 True
+dir 21
+exists
+invalid mode: 'rz'
+not writable
+False dflt True
+True True
+done

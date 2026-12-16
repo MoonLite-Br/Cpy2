@@ -1,0 +1,2 @@
+import modcirc_b
+def fa(): return "a"

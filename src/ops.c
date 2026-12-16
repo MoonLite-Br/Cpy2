@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "types.h"
 #include "vm.h"
 
 static const char *const binop_symbols[] = {"+", "-", "*", "/", "//", "%", "**", "@", "<<", ">>", "|", "^", "&"};
@@ -288,7 +289,7 @@ int val_hash(VM *vm, Value v, int64_t *out) {
     case K_INSTANCE: {
       Class *cls = ((Instance *)v.u.o)->cls;
       Value h = class_lookup(cls, vm->names[N_hash]);
-      if (!val_is_err(h)) {
+      if (!val_is_err(h) && !val_is_obj(h, K_BUILTIN)) {
         if (h.tag == V_NONE) {
           vm_raise(vm, EXC_TypeError, "unhashable type: '%s'", cls->name->data);
           return -1;
@@ -495,6 +496,16 @@ static Value builtin_binop(VM *vm, BinOp op, Value a, Value b, bool *handled) {
     if (b.tag == V_OBJ && (a.tag == V_INT || a.tag == V_BOOL) &&
         (b.u.o->kind == K_STR || b.u.o->kind == K_LIST || b.u.o->kind == K_TUPLE)) {
       return repeat_seq(vm, b, a.u.i);
+    }
+  }
+  if (op == B_MOD && val_is_str(a)) return str_percent(vm, as_str(a), b);
+  if (a.tag == V_OBJ && b.tag == V_OBJ && a.u.o->kind == K_SET && b.u.o->kind == K_SET) {
+    switch (op) {
+      case B_BITOR: return set_combine(vm, a, b, 0);
+      case B_BITAND: return set_combine(vm, a, b, 1);
+      case B_SUB: return set_combine(vm, a, b, 2);
+      case B_BITXOR: return set_combine(vm, a, b, 3);
+      default: break;
     }
   }
   *handled = false;

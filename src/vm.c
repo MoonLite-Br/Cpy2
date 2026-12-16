@@ -1,0 +1,1257 @@
+/* vm.c - interpreter state, exceptions and tracebacks, and the bytecode loop. */
+#include <stdarg.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#include "opcode.h"
+#include "vm_internal.h"
+
+/* ---- construction ---- */
+
+static Class *make_class(VM *vm, const char *name, Class *base) {
+  Value nm = str_from_cstr(name);
+  Value bases = tuple_new(base ? 1 : 0);
+  if (base) as_tuple(bases)->items[0] = val_incref(val_obj(base));
+  Class *c = class_new(vm, as_str(nm), as_tuple(bases), NULL);
+  val_decref(nm);
+  val_decref(bases);
+  return c;
+}
+
+static void define_builtin_name(VM *vm, const char *name, Value v) {
+  Value key = str_from_cstr(name);
+  dict_set(vm, vm->builtins, key, v);
+  val_decref(key);
+}
+
+VM *vm_new(void) {
+  VM *vm = xcalloc(sizeof *vm);
+  vm->exc = VAL_ERR;
+  vm->handled = VAL_NONE;
+  vm->max_depth = 1000;
+#define X(id, text) vm->names[N_##id] = as_str(str_from_cstr(text));
+  NAME_LIST(X)
+#undef X
+  static const char *const op_names[13] = {"add", "sub", "mul", "truediv", "floordiv", "mod", "pow",
+                                           "matmul", "lshift", "rshift", "or", "xor", "and"};
+  for (int i = 0; i < 13; i++) {
+    char buf[32];
+    snprintf(buf, sizeof buf, "__%s__", op_names[i]);
+    vm->binop_names[i] = as_str(str_from_cstr(buf));
+    snprintf(buf, sizeof buf, "__r%s__", op_names[i]);
+    vm->rbinop_names[i] = as_str(str_from_cstr(buf));
+    snprintf(buf, sizeof buf, "__i%s__", op_names[i]);
+    vm->ibinop_names[i] = as_str(str_from_cstr(buf));
+  }
+  static const char *const cmp_names[6] = {"__eq__", "__ne__", "__lt__", "__le__", "__gt__", "__ge__"};
+  for (int i = 0; i < 6; i++) vm->cmp_names[i] = as_str(str_from_cstr(cmp_names[i]));
+
+  vm->builtins = as_dict(dict_new());
+  vm->modules = as_dict(dict_new());
+  vm->path_list = list_new(4);
+  vm->argv_list = list_new(1);
+  vm->object_class = make_class(vm, "object", NULL);
+  Class *obj = vm->object_class;
+  vm->type_class = make_class(vm, "type", obj);
+  vm->int_class = make_class(vm, "int", obj);
+  vm->bool_class = make_class(vm, "bool", vm->int_class);
+  vm->float_class = make_class(vm, "float", obj);
+  vm->str_class = make_class(vm, "str", obj);
+  vm->list_class = make_class(vm, "list", obj);
+  vm->tuple_class = make_class(vm, "tuple", obj);
+  vm->dict_class = make_class(vm, "dict", obj);
+  vm->set_class = make_class(vm, "set", obj);
+  vm->none_class = make_class(vm, "NoneType", obj);
+  vm->range_class = make_class(vm, "range", obj);
+  vm->slice_class = make_class(vm, "slice", obj);
+  vm->function_class = make_class(vm, "function", obj);
+  vm->builtin_class = make_class(vm, "builtin_function_or_method", obj);
+  vm->method_class = make_class(vm, "method", obj);
+  vm->cell_class = make_class(vm, "cell", obj);
+  vm->code_class = make_class(vm, "code", obj);
+  vm->module_class = make_class(vm, "module", obj);
+  vm->iterator_class = make_class(vm, "iterator", obj);
+  vm->super_class = make_class(vm, "super", obj);
+  vm->generator_class = make_class(vm, "generator", obj);
+  vm->file_class = make_class(vm, "TextIOWrapper", obj);
+  Class *nit = make_class(vm, "NotImplementedType", obj);
+  vm->not_implemented = instance_new(nit);
+  val_decref(val_obj(nit));
+
+  int idx = 0;
+#define X(en, ep)                                                                              \
+  {                                                                                            \
+    Class *par = obj;                                                                          \
+    for (int k = 0; k < idx; k++) {                                                            \
+      if (strcmp(vm->exc_class[k]->name->data, #ep) == 0) par = vm->exc_class[k];          \
+    }                                                                                          \
+    vm->exc_class[idx] = make_class(vm, #en, par);                                           \
+    idx++;                                                                                     \
+  }
+  EXC_LIST(X)
+#undef X
+
+  Class *classes[] = {vm->object_class, vm->type_class, vm->int_class, vm->bool_class, vm->float_class,
+                      vm->str_class, vm->list_class, vm->tuple_class, vm->dict_class, vm->set_class,
+                      vm->range_class, vm->slice_class, vm->super_class};
+  for (size_t i = 0; i < sizeof classes / sizeof *classes; i++) define_builtin_name(vm, classes[i]->name->data, val_obj(classes[i]));
+  for (int i = 0; i < EXC_COUNT; i++) define_builtin_name(vm, vm->exc_class[i]->name->data, val_obj(vm->exc_class[i]));
+  define_builtin_name(vm, "NotImplemented", vm->not_implemented);
+  types_init(vm);
+  builtins_init(vm);
+  return vm;
+}
+
+void vm_free(VM *vm) {
+  /* The process is about to exit: the interpreter state is intentionally released by the OS, but the
+   * pending-error state is cleared so leak checkers see a clean shutdown of the user-visible objects. */
+  vm->closing = true;
+  vm_clear_error(vm);
+  val_decref(vm->handled);
+  tb_clear(vm);
+  for (size_t i = 0; i < N_COUNT; i++) val_decref(val_obj(vm->names[i]));
+  for (int i = 0; i < 13; i++) {
+    val_decref(val_obj(vm->binop_names[i]));
+    val_decref(val_obj(vm->rbinop_names[i]));
+    val_decref(val_obj(vm->ibinop_names[i]));
+  }
+  for (int i = 0; i < 6; i++) val_decref(val_obj(vm->cmp_names[i]));
+  val_decref(val_obj(vm->builtins));
+  val_decref(val_obj(vm->modules));
+  val_decref(vm->path_list);
+  val_decref(vm->argv_list);
+  free(vm->tb);
+  free(vm);
+}
+
+/* ---- exceptions ---- */
+
+Value vm_raise_stop_iteration(VM *vm) {
+  Value args = tuple_new(0);
+  Value exc = exc_new(vm, vm->exc_class[EXC_StopIteration], args);
+  val_decref(args);
+  vm_raise_obj(vm, exc);
+  val_decref(exc);
+  return VAL_ERR;
+}
+
+Value exc_new(VM *vm, Class *cls, Value args_tuple) {
+  (void)vm;
+  Value inst = instance_new(cls);
+  dict_set_str(((Instance *)inst.u.o)->dict, vm->names[N_args], args_tuple);
+  if (class_is_subclass(cls, vm->exc_class[EXC_StopIteration])) {
+    Value key = str_from_cstr("value");
+    Tuple *t = as_tuple(args_tuple);
+    dict_set_str(((Instance *)inst.u.o)->dict, as_str(key), t->n ? t->items[0] : VAL_NONE);
+    val_decref(key);
+  }
+  return inst;
+}
+
+void tb_clear(VM *vm) {
+  for (size_t i = 0; i < vm->ntb; i++) {
+    val_decref(val_obj(vm->tb[i].filename));
+    val_decref(val_obj(vm->tb[i].funcname));
+  }
+  vm->ntb = 0;
+}
+
+void tb_record(VM *vm, Frame *f, size_t pc) {
+  if (vm->ntb > 0 && vm->tb[vm->ntb - 1].frame == f) return;
+  if (vm->ntb == vm->tbcap) {
+    vm->tbcap = vm->tbcap ? vm->tbcap * 2 : 16;
+    vm->tb = xrealloc(vm->tb, vm->tbcap * sizeof *vm->tb);
+  }
+  TbEntry *e = &vm->tb[vm->ntb++];
+  e->filename = (Str *)val_incref(val_obj(f->code->filename)).u.o;
+  e->funcname = (Str *)val_incref(val_obj(f->code->name)).u.o;
+  e->line = pc > 0 && pc <= f->code->ninstr ? (int)f->code->lines[pc - 1] : f->code->firstline;
+  e->frame = f;
+}
+
+static void set_pending(VM *vm, Value exc) {
+  val_set(&vm->exc, exc);
+}
+
+Value vm_raise(VM *vm, ExcId id, const char *fmt, ...) {
+  char stackbuf[256];
+  va_list ap;
+  va_start(ap, fmt);
+  int n = vsnprintf(stackbuf, sizeof stackbuf, fmt, ap);
+  va_end(ap);
+  char *msg = stackbuf;
+  if (n >= (int)sizeof stackbuf) {
+    msg = xmalloc((size_t)n + 1);
+    va_start(ap, fmt);
+    vsnprintf(msg, (size_t)n + 1, fmt, ap);
+    va_end(ap);
+  }
+  Value args = tuple_new(1);
+  as_tuple(args)->items[0] = str_new(msg, (size_t)n);
+  if (msg != stackbuf) free(msg);
+  tb_clear(vm);
+  set_pending(vm, exc_new(vm, vm->exc_class[id], args));
+  val_decref(args);
+  return VAL_ERR;
+}
+
+Value vm_raise_key(VM *vm, Value key) {
+  Value args = tuple_new(1);
+  as_tuple(args)->items[0] = val_incref(key);
+  Value exc = exc_new(vm, vm->exc_class[EXC_KeyError], args);
+  val_decref(args);
+  vm_raise_obj(vm, exc);
+  val_decref(exc);
+  return VAL_ERR;
+}
+
+Value vm_raise_obj(VM *vm, Value exc) {
+  Value inst = VAL_ERR;
+  if (val_is_obj(exc, K_CLASS) && class_is_subclass((Class *)exc.u.o, vm->exc_class[EXC_BaseException])) {
+    inst = type_call(vm, (Class *)exc.u.o, NULL, 0, NULL, NULL, 0);
+    if (val_is_err(inst)) return VAL_ERR;
+  } else if (val_is_obj(exc, K_INSTANCE) &&
+             class_is_subclass(((Instance *)exc.u.o)->cls, vm->exc_class[EXC_BaseException])) {
+    inst = val_incref(exc);
+  } else {
+    return vm_raise(vm, EXC_TypeError, "exceptions must derive from BaseException");
+  }
+  tb_clear(vm);
+  set_pending(vm, inst);
+  return VAL_ERR;
+}
+
+bool vm_exc_matches(VM *vm, Value exc, Value cls) {
+  if (val_is_obj(cls, K_TUPLE)) {
+    for (size_t i = 0; i < as_tuple(cls)->n; i++) {
+      if (vm_exc_matches(vm, exc, as_tuple(cls)->items[i])) return true;
+    }
+    return false;
+  }
+  if (!val_is_obj(cls, K_CLASS)) return false;
+  return class_is_subclass(class_of(vm, exc), (Class *)cls.u.o);
+}
+
+void vm_clear_error(VM *vm) {
+  val_set(&vm->exc, VAL_ERR);
+  tb_clear(vm);
+}
+
+int vm_exc_message(VM *vm, Value exc, char **out) {
+  Value s = val_str(vm, exc);
+  const char *name = class_of(vm, exc)->name->data;
+  if (val_is_err(s)) {
+    vm_clear_error(vm);
+    *out = xmalloc(strlen(name) + 1);
+    strcpy(*out, name);
+    return 0;
+  }
+  Str *m = as_str(s);
+  *out = xmalloc(strlen(name) + m->len + 3);
+  if (m->len) sprintf(*out, "%s: %s", name, m->data);
+  else strcpy(*out, name);
+  val_decref(s);
+  return 0;
+}
+
+static bool source_line(const char *path, int line, char *buf, size_t cap) {
+  FILE *fp = fopen(path, "r");
+  if (!fp) return false;
+  bool ok = false;
+  for (int i = 1; fgets(buf, (int)cap, fp); i++) {
+    if (i == line) {
+      ok = true;
+      break;
+    }
+  }
+  fclose(fp);
+  if (!ok) return false;
+  size_t n = strlen(buf);
+  while (n && (buf[n - 1] == '\n' || buf[n - 1] == '\r')) buf[--n] = 0;
+  return true;
+}
+
+void vm_print_traceback(VM *vm, FILE *out) {
+  bool color = isatty(fileno(out));
+  const char *c_head = color ? "\x1b[1m" : "";
+  const char *c_loc = color ? "\x1b[36m" : "";
+  const char *c_err = color ? "\x1b[1;31m" : "";
+  const char *c_off = color ? "\x1b[0m" : "";
+  if (vm->ntb) fprintf(out, "%sTraceback (most recent call last):%s\n", c_head, c_off);
+  for (size_t i = vm->ntb; i-- > 0;) {
+    const TbEntry *e = &vm->tb[i];
+    fprintf(out, "  %sFile \"%s\", line %d, in %s%s\n", c_loc, e->filename->data, e->line, e->funcname->data, c_off);
+    char buf[512];
+    if (source_line(e->filename->data, e->line, buf, sizeof buf)) {
+      const char *p = buf;
+      while (*p == ' ' || *p == '\t') p++;
+      fprintf(out, "    %s\n", p);
+    }
+  }
+  char *msg = NULL;
+  Value exc = vm->exc;
+  if (val_is_err(exc)) {
+    fprintf(out, "%sUnknown error%s\n", c_err, c_off);
+    return;
+  }
+  Value keep = val_incref(exc);
+  Value saved = vm->exc;
+  vm->exc = VAL_ERR;
+  vm_exc_message(vm, keep, &msg);
+  vm->exc = saved;
+  fprintf(out, "%s%s%s\n", c_err, msg, c_off);
+  free(msg);
+  val_decref(keep);
+}
+
+/* ---- the interpreter loop ---- */
+
+static Value name_error(VM *vm, const char *fmt, const char *name, ExcId id) { return vm_raise(vm, id, fmt, name); }
+
+static Value lookup_global(VM *vm, Frame *f, Str *name) {
+  Value v = dict_get_str(f->globals, name);
+  if (!val_is_err(v)) return v;
+  return dict_get_str(vm->builtins, name);
+}
+
+static Value make_function(Frame *f, Value code, Value defaults, Value kwdefaults, Value closure) {
+  Func *fn = obj_alloc(sizeof(Func), K_FUNC);
+  fn->code = (Code *)val_incref(code).u.o;
+  fn->globals = (Dict *)val_incref(val_obj(f->globals)).u.o;
+  fn->name = (Str *)val_incref(val_obj(as_code(code)->name)).u.o;
+  fn->defaults = val_is_err(defaults) ? NULL : as_tuple(defaults);
+  fn->kwdefaults = val_is_err(kwdefaults) ? NULL : as_dict(kwdefaults);
+  fn->closure = val_is_err(closure) ? NULL : as_tuple(closure);
+  return val_obj(fn);
+}
+
+static const char *deref_name(const Code *co, uint32_t slot) {
+  size_t i = slot - co->varnames->n;
+  if (i < co->cellnames->n) return as_str(co->cellnames->items[i])->data;
+  return as_str(co->freenames->items[i - co->cellnames->n])->data;
+}
+
+static bool is_free_slot(const Code *co, uint32_t slot) { return slot - co->varnames->n >= co->cellnames->n; }
+
+static int unpack_error(VM *vm, size_t expected, size_t got, bool too_many, bool at_least) {
+  if (too_many) vm_raise(vm, EXC_ValueError, "too many values to unpack (expected %zu)", expected);
+  else vm_raise(vm, EXC_ValueError, "not enough values to unpack (expected %s%zu, got %zu)", at_least ? "at least " : "", expected, got);
+  return -1;
+}
+
+static int set_exc_cause(VM *vm, Value exc, Value cause) {
+  if (cause.tag != V_NONE && !val_is_obj(cause, K_INSTANCE)) {
+    vm_raise(vm, EXC_TypeError, "exception causes must derive from BaseException");
+    return -1;
+  }
+  if (val_is_obj(exc, K_INSTANCE)) dict_set_str(((Instance *)exc.u.o)->dict, vm->names[N_cause], cause);
+  return 0;
+}
+
+#define PUSH(v) (*sp++ = (v))
+#define POP() (*--sp)
+#define TOP() (sp[-1])
+#define SAVE() (f->pc = pc, f->sp = sp)
+#define RELOAD() \
+  do { \
+    f = vm->frame; \
+    co = f->code; \
+    instrs = co->instrs; \
+    slots = f->slots; \
+    sp = f->sp; \
+    pc = f->pc; \
+  } while (0)
+#define FAIL() goto error
+#define CONST(i) (co->consts->items[i])
+#define NAMEOF(i) (as_str(co->names->items[i]))
+
+/* Pops `count` values from the stack (releasing them). */
+#define DROP(count) \
+  do { \
+    for (size_t drop_i = 0; drop_i < (size_t)(count); drop_i++) val_decref(*--sp); \
+  } while (0)
+
+static bool bool_of(VM *vm, Value v, int *out) {
+  if (v.tag == V_BOOL) {
+    *out = (int)v.u.i;
+    return true;
+  }
+  int t = val_truthy(vm, v);
+  if (t < 0) return false;
+  *out = t;
+  return true;
+}
+
+Value vm_run(VM *vm, Frame *entry) {
+  Frame *f;
+  Code *co;
+  uint32_t *instrs;
+  Value *slots;
+  Value *sp;
+  size_t pc;
+  (void)entry;
+  RELOAD();
+  if (vm->throw_in) {  /* a generator resumed by throw(): raise at the yield point */
+    vm->throw_in = false;
+    goto error;
+  }
+  for (;;) {
+    uint32_t ins = instrs[pc++];
+    uint32_t arg = INSTR_ARG(ins);
+    switch (INSTR_OP(ins)) {
+      case OP_NOP: break;
+      case OP_POP_TOP: val_decref(POP()); break;
+      case OP_COPY: {
+        Value v = val_incref(sp[-(long)arg]);
+        PUSH(v);
+        break;
+      }
+      case OP_SWAP: {
+        Value t = sp[-1];
+        sp[-1] = sp[-(long)arg];
+        sp[-(long)arg] = t;
+        break;
+      }
+      case OP_LOAD_CONST: PUSH(val_incref(CONST(arg))); break;
+      case OP_LOAD_FAST: {
+        Value v = slots[arg];
+        if (v.tag == V_ERR) {
+          vm_raise(vm, EXC_UnboundLocalError, "cannot access local variable '%s' where it is not associated with a value",
+                   as_str(co->varnames->items[arg])->data);
+          FAIL();
+        }
+        PUSH(val_incref(v));
+        break;
+      }
+      case OP_STORE_FAST: val_set(&slots[arg], POP()); break;
+      case OP_DELETE_FAST:
+        if (slots[arg].tag == V_ERR) {
+          vm_raise(vm, EXC_UnboundLocalError, "cannot access local variable '%s' where it is not associated with a value",
+                   as_str(co->varnames->items[arg])->data);
+          FAIL();
+        }
+        val_set(&slots[arg], VAL_ERR);
+        break;
+      case OP_LOAD_NAME: {
+        Str *name = NAMEOF(arg);
+        Value v = f->locals ? dict_get_str(f->locals, name) : VAL_ERR;
+        if (val_is_err(v)) v = lookup_global(vm, f, name);
+        if (val_is_err(v)) {
+          name_error(vm, "name '%s' is not defined", name->data, EXC_NameError);
+          FAIL();
+        }
+        PUSH(val_incref(v));
+        break;
+      }
+      case OP_STORE_NAME: {
+        Value v = POP();
+        int rc = dict_set_str(f->locals, NAMEOF(arg), v);
+        val_decref(v);
+        if (rc < 0) FAIL();
+        break;
+      }
+      case OP_DELETE_NAME: {
+        Value key = val_obj(NAMEOF(arg));
+        int rc = dict_del(vm, f->locals, key);
+        if (rc == 1) name_error(vm, "name '%s' is not defined", NAMEOF(arg)->data, EXC_NameError);
+        if (rc != 0) FAIL();
+        break;
+      }
+      case OP_LOAD_GLOBAL: {
+        Str *name = NAMEOF(arg);
+        Value v = lookup_global(vm, f, name);
+        if (val_is_err(v)) {
+          name_error(vm, "name '%s' is not defined", name->data, EXC_NameError);
+          FAIL();
+        }
+        PUSH(val_incref(v));
+        break;
+      }
+      case OP_STORE_GLOBAL: {
+        Value v = POP();
+        int rc = dict_set_str(f->globals, NAMEOF(arg), v);
+        val_decref(v);
+        if (rc < 0) FAIL();
+        break;
+      }
+      case OP_DELETE_GLOBAL: {
+        int rc = dict_del(vm, f->globals, val_obj(NAMEOF(arg)));
+        if (rc == 1) name_error(vm, "name '%s' is not defined", NAMEOF(arg)->data, EXC_NameError);
+        if (rc != 0) FAIL();
+        break;
+      }
+      case OP_LOAD_DEREF: {
+        Value v = ((Cell *)slots[arg].u.o)->value;
+        if (v.tag == V_ERR) {
+          if (is_free_slot(co, arg)) {
+            vm_raise(vm, EXC_NameError, "cannot access free variable '%s' where it is not associated with a value in enclosing scope",
+                     deref_name(co, arg));
+          } else {
+            vm_raise(vm, EXC_UnboundLocalError, "cannot access local variable '%s' where it is not associated with a value",
+                     deref_name(co, arg));
+          }
+          FAIL();
+        }
+        PUSH(val_incref(v));
+        break;
+      }
+      case OP_STORE_DEREF: val_set(&((Cell *)slots[arg].u.o)->value, POP()); break;
+      case OP_DELETE_DEREF: {
+        Cell *cell = (Cell *)slots[arg].u.o;
+        if (cell->value.tag == V_ERR) {
+          vm_raise(vm, EXC_NameError, "cannot access free variable '%s' where it is not associated with a value", deref_name(co, arg));
+          FAIL();
+        }
+        val_set(&cell->value, VAL_ERR);
+        break;
+      }
+      case OP_LOAD_CLOSURE: PUSH(val_incref(slots[arg])); break;
+      case OP_LOAD_ATTR: {
+        Value r = val_getattr(vm, TOP(), NAMEOF(arg));
+        if (val_is_err(r)) FAIL();
+        val_set(&sp[-1], r);
+        break;
+      }
+      case OP_STORE_ATTR: {
+        if (val_setattr(vm, sp[-1], NAMEOF(arg), sp[-2]) < 0) FAIL();
+        DROP(2);
+        break;
+      }
+      case OP_DELETE_ATTR: {
+        if (val_delattr(vm, TOP(), NAMEOF(arg)) < 0) FAIL();
+        DROP(1);
+        break;
+      }
+      case OP_LOAD_METHOD: {
+        Value obj = TOP();
+        Str *name = NAMEOF(arg);
+        Value m = VAL_ERR;
+        if (obj.tag != V_OBJ || (obj.u.o->kind != K_CLASS && obj.u.o->kind != K_MODULE)) {
+          bool shadowed = val_is_obj(obj, K_INSTANCE) && !val_is_err(dict_get_str(((Instance *)obj.u.o)->dict, name));
+          if (!shadowed && class_of(vm, obj) != vm->super_class) m = class_lookup(class_of(vm, obj), name);
+        }
+        if (!val_is_err(m) && (val_is_obj(m, K_FUNC) || val_is_obj(m, K_BUILTIN))) {
+          sp[-1] = val_incref(m);
+          PUSH(obj);
+        } else {
+          Value r = val_getattr(vm, obj, name);
+          if (val_is_err(r)) FAIL();
+          val_decref(obj);
+          sp[-1] = VAL_ERR;
+          PUSH(r);
+        }
+        break;
+      }
+      case OP_BINARY_OP: {
+        Value a = sp[-2], b = sp[-1];
+        Value r;
+        int64_t t;
+        if (a.tag == V_INT && b.tag == V_INT && arg == B_ADD && !__builtin_add_overflow(a.u.i, b.u.i, &t)) r = val_int(t);
+        else if (a.tag == V_INT && b.tag == V_INT && arg == B_SUB && !__builtin_sub_overflow(a.u.i, b.u.i, &t)) r = val_int(t);
+        else r = val_binop(vm, (BinOp)arg, a, b, false);
+        if (val_is_err(r)) FAIL();
+        DROP(2);
+        PUSH(r);
+        break;
+      }
+      case OP_INPLACE_OP: {
+        Value r = val_binop(vm, (BinOp)arg, sp[-2], sp[-1], true);
+        if (val_is_err(r)) FAIL();
+        DROP(2);
+        PUSH(r);
+        break;
+      }
+      case OP_UNARY_OP: {
+        Value r = val_unop(vm, (UnOp)arg, TOP());
+        if (val_is_err(r)) FAIL();
+        val_set(&sp[-1], r);
+        break;
+      }
+      case OP_COMPARE_OP: {
+        Value a = sp[-2], b = sp[-1];
+        Value r;
+        if (a.tag == V_INT && b.tag == V_INT && arg <= C_GE) {
+          int c = a.u.i < b.u.i ? -1 : (a.u.i > b.u.i ? 1 : 0);
+          bool res;
+          switch (arg) {
+            case C_EQ: res = c == 0; break;
+            case C_NE: res = c != 0; break;
+            case C_LT: res = c < 0; break;
+            case C_LE: res = c <= 0; break;
+            case C_GT: res = c > 0; break;
+            default: res = c >= 0; break;
+          }
+          r = val_bool(res);
+        } else {
+          r = val_compare(vm, a, b, (CmpOp)arg);
+          if (val_is_err(r)) FAIL();
+        }
+        DROP(2);
+        PUSH(r);
+        break;
+      }
+      case OP_BINARY_SUBSCR: {
+        Value r = val_getitem(vm, sp[-2], sp[-1]);
+        if (val_is_err(r)) FAIL();
+        DROP(2);
+        PUSH(r);
+        break;
+      }
+      case OP_STORE_SUBSCR: {
+        if (val_setitem(vm, sp[-2], sp[-1], sp[-3]) < 0) FAIL();
+        DROP(3);
+        break;
+      }
+      case OP_DELETE_SUBSCR: {
+        if (val_delitem(vm, sp[-2], sp[-1]) < 0) FAIL();
+        DROP(2);
+        break;
+      }
+      case OP_BUILD_SLICE: {
+        Value s = slice_new(sp[-3], sp[-2], sp[-1]);
+        DROP(3);
+        PUSH(s);
+        break;
+      }
+      case OP_BUILD_LIST: {
+        Value l = list_new(arg);
+        for (size_t i = 0; i < arg; i++) list_append(as_list(l), val_incref(sp[-(long)arg + (long)i]));
+        DROP(arg);
+        PUSH(l);
+        break;
+      }
+      case OP_BUILD_TUPLE: {
+        Value t = tuple_new(arg);
+        for (size_t i = 0; i < arg; i++) as_tuple(t)->items[i] = sp[-(long)arg + (long)i];
+        sp -= arg;
+        PUSH(t);
+        break;
+      }
+      case OP_BUILD_SET: {
+        Value s = set_new();
+        for (size_t i = 0; i < arg; i++) {
+          if (dict_set(vm, as_dict(s), sp[-(long)arg + (long)i], VAL_NONE) < 0) {
+            val_decref(s);
+            FAIL();
+          }
+        }
+        DROP(arg);
+        PUSH(s);
+        break;
+      }
+      case OP_BUILD_MAP: {
+        Value d = dict_new();
+        for (size_t i = 0; i < arg; i++) {
+          if (dict_set(vm, as_dict(d), sp[-2 * (long)arg + 2 * (long)i], sp[-2 * (long)arg + 2 * (long)i + 1]) < 0) {
+            val_decref(d);
+            FAIL();
+          }
+        }
+        DROP(2 * arg);
+        PUSH(d);
+        break;
+      }
+      case OP_BUILD_STRING: {
+        size_t total = 0;
+        for (size_t i = 0; i < arg; i++) total += as_str(sp[-(long)arg + (long)i])->len;
+        char *buf = xmalloc(total + 1);
+        size_t off = 0;
+        for (size_t i = 0; i < arg; i++) {
+          Str *s = as_str(sp[-(long)arg + (long)i]);
+          memcpy(buf + off, s->data, s->len);
+          off += s->len;
+        }
+        Value r = str_new(buf, total);
+        free(buf);
+        DROP(arg);
+        PUSH(r);
+        break;
+      }
+      case OP_LIST_APPEND: {
+        Value v = POP();
+        list_append(as_list(sp[-(long)arg]), v);
+        break;
+      }
+      case OP_SET_ADD: {
+        Value v = POP();
+        int rc = dict_set(vm, as_dict(sp[-(long)arg]), v, VAL_NONE);
+        val_decref(v);
+        if (rc < 0) FAIL();
+        break;
+      }
+      case OP_MAP_ADD: {
+        Value v = sp[-1], k = sp[-2];
+        int rc = dict_set(vm, as_dict(sp[-2 - (long)arg]), k, v);
+        if (rc < 0) FAIL();
+        DROP(2);
+        break;
+      }
+      case OP_LIST_EXTEND: {
+        if (list_extend(vm, as_list(sp[-1 - (long)arg]), sp[-1]) < 0) FAIL();
+        DROP(1);
+        break;
+      }
+      case OP_SET_UPDATE: {
+        Value tmp = list_new(8);
+        if (list_extend(vm, as_list(tmp), sp[-1]) < 0) {
+          val_decref(tmp);
+          FAIL();
+        }
+        for (size_t i = 0; i < as_list(tmp)->n; i++) {
+          if (dict_set(vm, as_dict(sp[-1 - (long)arg]), as_list(tmp)->items[i], VAL_NONE) < 0) {
+            val_decref(tmp);
+            FAIL();
+          }
+        }
+        val_decref(tmp);
+        DROP(1);
+        break;
+      }
+      case OP_DICT_UPDATE: {
+        Value src = sp[-1];
+        if (!val_is_obj(src, K_DICT)) {
+          vm_raise(vm, EXC_TypeError, "'%s' object is not a mapping", val_type_name(vm, src));
+          FAIL();
+        }
+        Dict *s = as_dict(src);
+        for (size_t i = 0; i < s->nentries; i++) {
+          if (s->entries[i].key.tag == V_ERR) continue;
+          if (dict_set(vm, as_dict(sp[-1 - (long)arg]), s->entries[i].key, s->entries[i].value) < 0) FAIL();
+        }
+        DROP(1);
+        break;
+      }
+      case OP_LIST_TO_TUPLE: {
+        List *l = as_list(TOP());
+        Value t = tuple_new(l->n);
+        for (size_t i = 0; i < l->n; i++) as_tuple(t)->items[i] = val_incref(l->items[i]);
+        val_set(&sp[-1], t);
+        break;
+      }
+      case OP_FORMAT_VALUE: {
+        bool has_spec = (arg & 4) != 0;
+        Str *spec = has_spec ? as_str(sp[-1]) : NULL;
+        Value v = sp[has_spec ? -2 : -1];
+        Value r;
+        switch (arg & 3) {
+          case 1: r = val_str(vm, v); break;
+          case 2: case 3: r = val_repr(vm, v); break;
+          default: r = val_incref(v); break;
+        }
+        if (val_is_err(r)) FAIL();
+        if (!(val_is_str(r) && (!spec || spec->len == 0))) {
+          Value formatted = val_format(vm, r, spec);
+          val_decref(r);
+          if (val_is_err(formatted)) FAIL();
+          r = formatted;
+        }
+        DROP(has_spec ? 2 : 1);
+        PUSH(r);
+        break;
+      }
+      case OP_UNPACK_SEQUENCE: {
+        Value seq = TOP();
+        Value *items = NULL;
+        size_t n = 0;
+        Value tmp = VAL_NONE;
+        if (val_is_obj(seq, K_TUPLE)) {
+          items = as_tuple(seq)->items;
+          n = as_tuple(seq)->n;
+        } else if (val_is_obj(seq, K_LIST)) {
+          items = as_list(seq)->items;
+          n = as_list(seq)->n;
+        } else {
+          if (!(seq.tag == V_OBJ && (seq.u.o->kind == K_STR || seq.u.o->kind == K_DICT || seq.u.o->kind == K_SET ||
+                                       seq.u.o->kind == K_RANGE || seq.u.o->kind == K_ITER || seq.u.o->kind == K_INSTANCE))) {
+            vm_raise(vm, EXC_TypeError, "cannot unpack non-iterable %s object", val_type_name(vm, seq));
+            FAIL();
+          }
+          tmp = list_new(arg);
+          if (list_extend(vm, as_list(tmp), seq) < 0) {
+            val_decref(tmp);
+            FAIL();
+          }
+          items = as_list(tmp)->items;
+          n = as_list(tmp)->n;
+        }
+        if (n != arg) {
+          unpack_error(vm, arg, n, n > arg, false);
+          val_decref(tmp);
+          FAIL();
+        }
+        Value *base = sp - 1;
+        for (size_t i = 0; i < n; i++) base[i] = val_incref(items[n - 1 - i]);
+        sp = base + n;
+        val_decref(seq);
+        val_decref(tmp);
+        break;
+      }
+      case OP_UNPACK_EX: {
+        size_t before = arg & 0xff, after = arg >> 8;
+        Value seq = TOP();
+        Value tmp = list_new(8);
+        if (list_extend(vm, as_list(tmp), seq) < 0) {
+          val_decref(tmp);
+          FAIL();
+        }
+        List *l = as_list(tmp);
+        if (l->n < before + after) {
+          unpack_error(vm, before + after, l->n, false, true);
+          val_decref(tmp);
+          FAIL();
+        }
+        size_t mid = l->n - before - after;
+        Value star = list_new(mid);
+        for (size_t i = 0; i < mid; i++) list_append(as_list(star), val_incref(l->items[before + i]));
+        Value *base = sp - 1;
+        sp = base;
+        for (size_t i = 0; i < after; i++) PUSH(val_incref(l->items[l->n - 1 - i]));
+        PUSH(star);
+        for (size_t i = before; i-- > 0;) PUSH(val_incref(l->items[i]));
+        val_decref(seq);
+        val_decref(tmp);
+        break;
+      }
+      case OP_GET_ITER: {
+        Value it = val_iter(vm, TOP());
+        if (val_is_err(it)) FAIL();
+        val_set(&sp[-1], it);
+        break;
+      }
+      case OP_FOR_ITER: {
+        Value v = val_next(vm, TOP());
+        if (val_is_err(v)) {
+          if (!val_is_err(vm->exc)) FAIL();
+          val_decref(POP());
+          pc = arg;
+        } else {
+          PUSH(v);
+        }
+        break;
+      }
+      case OP_JUMP: pc = arg; break;
+      case OP_POP_JUMP_IF_FALSE: case OP_POP_JUMP_IF_TRUE: {
+        int t;
+        if (!bool_of(vm, TOP(), &t)) FAIL();
+        val_decref(POP());
+        if ((t != 0) == (INSTR_OP(ins) == OP_POP_JUMP_IF_TRUE)) pc = arg;
+        break;
+      }
+      case OP_JUMP_IF_FALSE_OR_POP: case OP_JUMP_IF_TRUE_OR_POP: {
+        int t;
+        if (!bool_of(vm, TOP(), &t)) FAIL();
+        if ((t != 0) == (INSTR_OP(ins) == OP_JUMP_IF_TRUE_OR_POP)) {
+          pc = arg;
+        } else {
+          val_decref(POP());
+        }
+        break;
+      }
+      case OP_RETURN_VALUE: {
+        Value ret = POP();
+        f->sp = sp;
+        bool was_entry = f->is_entry;
+        Frame *back = f->back;
+        vm->frame = back;
+        vm->depth--;
+        frame_free(f);
+        if (was_entry) return ret;
+        RELOAD();
+        PUSH(ret);
+        break;
+      }
+      case OP_MAKE_FUNCTION: {
+        Value code = POP();
+        Value closure = (arg & 8) ? POP() : VAL_ERR;
+        Value kwdef = (arg & 2) ? POP() : VAL_ERR;
+        Value defaults = (arg & 1) ? POP() : VAL_ERR;
+        Value fn = make_function(f, code, defaults, kwdef, closure);
+        val_decref(code);
+        PUSH(fn);
+        break;
+      }
+      case OP_CALL: case OP_CALL_METHOD: case OP_CALL_KW: case OP_CALL_EX: {
+        Value *base;
+        Value fnv;
+        Value *args;
+        size_t nargs;
+        Str *kwn_buf[16];
+        Str **kwn = NULL;
+        Value *kwv = NULL;
+        size_t nkw = 0;
+        Value *heap_kwv = NULL;
+        Str **heap_kwn = NULL;
+        uint32_t op = INSTR_OP(ins);
+        if (op == OP_CALL) {
+          base = sp - arg - 1;
+          fnv = base[0];
+          args = base + 1;
+          nargs = arg;
+        } else if (op == OP_CALL_METHOD) {
+          base = sp - arg - 2;
+          if (base[0].tag == V_ERR) {
+            fnv = base[1];
+            args = base + 2;
+            nargs = arg;
+          } else {
+            fnv = base[0];
+            args = base + 1;
+            nargs = arg + 1;
+          }
+        } else if (op == OP_CALL_KW) {
+          Tuple *names = as_tuple(sp[-1]);
+          nkw = names->n;
+          base = sp - arg - 2;
+          fnv = base[0];
+          args = base + 1;
+          nargs = arg - nkw;
+          kwv = args + nargs;
+          kwn = nkw <= 16 ? kwn_buf : (heap_kwn = xmalloc(nkw * sizeof *kwn));
+          for (size_t i = 0; i < nkw; i++) kwn[i] = as_str(names->items[i]);
+        } else {
+          Value kwargs = (arg & 1) ? sp[-1] : VAL_ERR;
+          Value argt = sp[(arg & 1) ? -2 : -1];
+          base = sp - ((arg & 1) ? 3 : 2);
+          fnv = base[0];
+          if (!val_is_obj(argt, K_TUPLE)) {
+            vm_raise(vm, EXC_TypeError, "argument after * must be an iterable");
+            FAIL();
+          }
+          args = as_tuple(argt)->items;
+          nargs = as_tuple(argt)->n;
+          if ((arg & 1) && as_dict(kwargs)->used) {
+            Dict *d = as_dict(kwargs);
+            nkw = d->used;
+            heap_kwn = xmalloc(nkw * sizeof *heap_kwn);
+            heap_kwv = xmalloc(nkw * sizeof *heap_kwv);
+            size_t k = 0;
+            bool bad = false;
+            for (size_t i = 0; i < d->nentries; i++) {
+              if (d->entries[i].key.tag == V_ERR) continue;
+              if (!val_is_str(d->entries[i].key)) {
+                bad = true;
+                break;
+              }
+              heap_kwn[k] = as_str(d->entries[i].key);
+              heap_kwv[k] = d->entries[i].value;
+              k++;
+            }
+            if (bad) {
+              free(heap_kwn);
+              free(heap_kwv);
+              vm_raise(vm, EXC_TypeError, "keywords must be strings");
+              FAIL();
+            }
+            kwn = heap_kwn;
+            kwv = heap_kwv;
+          }
+        }
+        Value fnref = val_incref(fnv);
+        Value out = VAL_ERR;
+        f->pc = pc;
+        InvokeResult r = invoke(vm, fnref, args, nargs, kwn, kwv, nkw, &out);
+        val_decref(fnref);
+        free(heap_kwn);
+        free(heap_kwv);
+        if (r == INV_ERROR) FAIL();
+        /* the call is done with its arguments: release the call site's stack region */
+        while (sp > base) val_decref(*--sp);
+        if (r == INV_VALUE) {
+          PUSH(out);
+        } else {
+          f->sp = sp;
+          RELOAD();
+        }
+        break;
+      }
+      case OP_RAISE_VARARGS: {
+        if (arg == 0) {
+          if (vm->handled.tag == V_NONE) {
+            vm_raise(vm, EXC_RuntimeError, "No active exception to reraise");
+            FAIL();
+          }
+          set_pending(vm, val_incref(vm->handled));
+          FAIL();
+        }
+        Value cause = arg == 2 ? sp[-1] : VAL_NONE;
+        Value exc = arg == 2 ? sp[-2] : sp[-1];
+        vm_raise_obj(vm, exc);
+        if (arg == 2 && set_exc_cause(vm, vm->exc, cause) < 0) FAIL();
+        FAIL();
+      }
+      case OP_RERAISE: {
+        Value exc = POP();
+        set_pending(vm, exc);
+        FAIL();
+      }
+      case OP_RERAISE_FINALLY: {
+        Value exc = POP();
+        Value prev = POP();
+        val_set(&vm->handled, prev);
+        set_pending(vm, exc);
+        FAIL();
+      }
+      case OP_PUSH_EXC_INFO: {
+        Value exc = TOP();
+        Value prev = vm->handled;
+        vm->handled = val_incref(exc);
+        sp[0] = sp[-1];
+        sp[-1] = prev;
+        sp++;
+        break;
+      }
+      case OP_POP_EXCEPT: val_set(&vm->handled, POP()); break;
+      case OP_CHECK_EXC_MATCH: {
+        Value type = sp[-1];
+        bool valid = val_is_obj(type, K_CLASS);
+        if (val_is_obj(type, K_TUPLE)) {
+          valid = true;
+          for (size_t i = 0; i < as_tuple(type)->n; i++) {
+            if (!val_is_obj(as_tuple(type)->items[i], K_CLASS)) valid = false;
+          }
+        }
+        if (!valid) {
+          vm_raise(vm, EXC_TypeError, "catching classes that do not inherit from BaseException is not allowed");
+          FAIL();
+        }
+        bool m = vm_exc_matches(vm, sp[-2], type);
+        val_decref(POP());
+        PUSH(val_bool(m));
+        break;
+      }
+      case OP_IMPORT_NAME: {
+        SAVE();
+        Value m = import_name(vm, NAMEOF(arg)->data, sp[-2].u.i, sp[-1], f->globals);
+        if (val_is_err(m)) FAIL();
+        DROP(2);
+        PUSH(m);
+        break;
+      }
+      case OP_IMPORT_FROM: {
+        SAVE();
+        Value v = import_from(vm, TOP(), NAMEOF(arg));
+        if (val_is_err(v)) FAIL();
+        PUSH(v);
+        break;
+      }
+      case OP_IMPORT_STAR: {
+        Value m = POP();
+        SAVE();
+        int rc = import_star(vm, m, f->locals);
+        val_decref(m);
+        if (rc < 0) FAIL();
+        break;
+      }
+      case OP_BEFORE_WITH: {
+        Value mgr = TOP();
+        Class *cls = class_of(vm, mgr);
+        bool has_enter = !val_is_err(class_lookup(cls, vm->names[N_enter]));
+        bool has_exit = !val_is_err(class_lookup(cls, vm->names[N_exit]));
+        if (!has_enter || !has_exit) {
+          vm_raise(vm, EXC_TypeError, "'%s' object does not support the context manager protocol%s", cls->name->data,
+                   has_enter ? " (missed __exit__ method)" : (has_exit ? " (missed __enter__ method)" : ""));
+          FAIL();
+        }
+        SAVE();
+        Value enter = val_getattr(vm, mgr, vm->names[N_enter]);
+        if (val_is_err(enter)) FAIL();
+        Value exitf = val_getattr(vm, mgr, vm->names[N_exit]);
+        if (val_is_err(exitf)) {
+          val_decref(enter);
+          FAIL();
+        }
+        Value res = vm_call(vm, enter, NULL, 0, NULL, NULL, 0);
+        val_decref(enter);
+        if (val_is_err(res)) {
+          val_decref(exitf);
+          FAIL();
+        }
+        val_set(&sp[-1], exitf);
+        PUSH(res);
+        break;
+      }
+      case OP_WITH_EXIT: {
+        Value exitf = POP();
+        Value args[3] = {VAL_NONE, VAL_NONE, VAL_NONE};
+        SAVE();
+        Value r = vm_call(vm, exitf, args, 3, NULL, NULL, 0);
+        val_decref(exitf);
+        if (val_is_err(r)) FAIL();
+        val_decref(r);
+        break;
+      }
+      case OP_WITH_EXCEPT_START: {
+        Value exc = sp[-1];
+        Value args[3] = {val_obj(class_of(vm, exc)), exc, VAL_NONE};
+        SAVE();
+        Value r = vm_call(vm, sp[-3], args, 3, NULL, NULL, 0);
+        if (val_is_err(r)) FAIL();
+        PUSH(r);
+        break;
+      }
+      case OP_YIELD_VALUE: {
+        Value v = POP();
+        f->sp = sp;
+        f->pc = pc;
+        vm->frame = f->back;
+        vm->depth--;
+        vm->gen_yielded = true;
+        return v;
+      }
+      case OP_SEND: {
+        Value out = VAL_ERR;
+        SAVE();
+        int rc = iter_send(vm, sp[-2], sp[-1], &out);
+        if (rc < 0) FAIL();
+        if (rc > 0) {
+          val_set(&sp[-1], out);
+        } else {
+          DROP(2);
+          PUSH(out);
+          pc = arg;
+        }
+        break;
+      }
+      case OP_LOAD_BUILD_CLASS: {
+        Value b = dict_get_str(vm->builtins, vm->names[N_build_class]);
+        if (val_is_err(b)) {
+          vm_raise(vm, EXC_NameError, "__build_class__ not found");
+          FAIL();
+        }
+        PUSH(val_incref(b));
+        break;
+      }
+      default:
+        vm_raise(vm, EXC_RuntimeError, "invalid opcode %u", INSTR_OP(ins));
+        FAIL();
+    }
+    continue;
+
+  error:
+    for (;;) {
+      tb_record(vm, f, pc);
+      uint32_t fail = (uint32_t)(pc - 1);
+      const ExcEntry *h = NULL;
+      for (size_t i = 0; i < co->nexc; i++) {
+        if (co->exctab[i].start <= fail && fail < co->exctab[i].end) {
+          h = &co->exctab[i];
+          break;
+        }
+      }
+      if (h) {
+        Value *keep = f->stack + h->depth;
+        while (sp > keep) val_decref(*--sp);
+        PUSH(vm->exc);
+        vm->exc = VAL_ERR;
+        pc = h->target;
+        break;
+      }
+      f->sp = sp;
+      bool was_entry = f->is_entry;
+      Frame *back = f->back;
+      vm->frame = back;
+      vm->depth--;
+      frame_free(f);
+      if (was_entry) return VAL_ERR;
+      RELOAD();
+    }
+  }
+}
+
+/* ---- running code ---- */
+
+Value vm_run_code(VM *vm, Code *code, Dict *globals, Dict *locals) {
+  Frame *f = frame_new_code(vm, code, globals, locals, NULL);
+  return vm_run_frame(vm, f);
+}
+
+static void print_syntax_error(const char *kind, const char *filename, const char *src, int line, int col, const char *msg) {
+  fprintf(stderr, "  File \"%s\", line %d\n", filename, line);
+  const char *p = src;
+  for (int i = 1; i < line && *p; i++) {
+    const char *nl = strchr(p, '\n');
+    if (!nl) {
+      p = p + strlen(p);
+      break;
+    }
+    p = nl + 1;
+  }
+  size_t len = strcspn(p, "\n");
+  while (len && *p == ' ') {
+    p++;
+    len--;
+    if (col > 0) col--;
+  }
+  if (len) fprintf(stderr, "    %.*s\n", (int)len, p);
+  if (len && col >= 0) fprintf(stderr, "    %*s^\n", col, "");
+  fprintf(stderr, "%s: %s\n", kind, msg);
+}
+
+void vm_set_argv(VM *vm, int argc, char **argv) {
+  for (int i = 0; i < argc; i++) list_append(as_list(vm->argv_list), str_from_cstr(argv[i]));
+}
+
+int vm_run_source(VM *vm, const char *src, const char *filename) {
+  {  /* the script's directory is searched first, as in CPython */
+    const char *slash = strrchr(filename, '/');
+    Value dir = slash ? str_new(filename, (size_t)(slash - filename)) : str_from_cstr("");
+    list_append(as_list(vm->path_list), dir);
+  }
+  Arena *arena = arena_new();
+  Module mod;
+  ParseError perr;
+  if (!parse_module(arena, src, &mod, &perr)) {
+    print_syntax_error(perr.kind, filename, src, perr.line, perr.col, perr.message);
+    arena_free(arena);
+    return 1;
+  }
+  CompileError cerr;
+  Value code = compile_module(vm, &mod, filename, &cerr);
+  arena_free(arena);
+  if (val_is_err(code)) {
+    print_syntax_error("SyntaxError", filename, src, cerr.line, -1, cerr.message);
+    return 1;
+  }
+  Value globals = dict_new();
+  Value main_name = str_from_cstr("__main__");
+  dict_set_str(as_dict(globals), vm->names[N_name], main_name);
+  val_decref(main_name);
+  Value file = str_from_cstr(filename);
+  Value file_key = str_from_cstr("__file__");
+  dict_set(vm, as_dict(globals), file_key, file);
+  val_decref(file_key);
+  val_decref(file);
+  Value r = vm_run_code(vm, as_code(code), as_dict(globals), as_dict(globals));
+  int status = 0;
+  if (val_is_err(r)) {
+    Value exc = vm->exc;
+    if (val_is_obj(exc, K_INSTANCE) && class_is_subclass(((Instance *)exc.u.o)->cls, vm->exc_class[EXC_SystemExit])) {
+      Value args = dict_get_str(((Instance *)exc.u.o)->dict, vm->names[N_args]);
+      status = 0;
+      if (!val_is_err(args) && as_tuple(args)->n > 0) {
+        Value code0 = as_tuple(args)->items[0];
+        if (code0.tag == V_INT) {
+          status = (int)code0.u.i;
+        } else if (code0.tag != V_NONE) {
+          Value s = val_str(vm, code0);
+          if (!val_is_err(s)) fprintf(stderr, "%s\n", as_str(s)->data);
+          val_decref(s);
+          status = 1;
+        }
+      }
+    } else {
+      vm_print_traceback(vm, stderr);
+      status = 1;
+    }
+    vm_clear_error(vm);
+  } else {
+    val_decref(r);
+  }
+  /* Like interpreter shutdown: empty the module namespace so objects it keeps alive (and suspended
+   * generators, whose frames reference the namespace) are released while the VM is still intact. */
+  dict_clear(as_dict(globals));
+  val_decref(globals);
+  val_decref(code);
+  return status;
+}

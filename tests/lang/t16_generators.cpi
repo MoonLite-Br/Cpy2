@@ -1,0 +1,103 @@
+def count(n):
+    for i in range(n):
+        yield i
+    return "done"
+def fib():
+    a, b = 0, 1
+    while True:
+        yield a
+        a, b = b, a + b
+g = count(3)
+print(list(g), list(g))
+f = fib()
+print([next(f) for _ in range(10)])
+def inner():
+    x = yield 1
+    print("got", x)
+    y = yield 2
+    return y
+def outer():
+    r = yield from inner()
+    print("inner returned", r)
+    yield from [10, 20]
+o = outer()
+print(next(o), o.send("A"), o.send("B"), next(o))
+try:
+    next(o)
+except StopIteration:
+    print("stop")
+def cl():
+    try:
+        yield 1
+        yield 2
+    finally:
+        print("cleanup")
+c = cl()
+print(next(c))
+c.close()
+def th():
+    while True:
+        try:
+            yield 1
+        except ValueError as e:
+            print("caught", e)
+t = th()
+next(t)
+print(t.throw(ValueError("boom")))
+print(type(t).__name__)
+def e():
+    yield 1
+    raise KeyError("x")
+try:
+    for v in e(): print(v)
+except KeyError as ex:
+    print("ke", ex)
+print(sum(x*x for x in range(5)), list(map(str, count(2))))
+try:
+    g = count(1); g.send(5)
+except TypeError as ex:
+    print(ex)
+def selfg():
+    yield next(gg)
+gg = selfg()
+try: next(gg)
+except ValueError as ex: print(ex)
+def f():
+    print("start")
+    return (x * 2 for x in [1, 2, 3] if x != 2)
+g = f()
+print("made")
+print(next(g), list(g))
+n = 5
+print(sum(i for i in range(n)), max(len(s) for s in ["a", "bcd"]), any(x > 3 for x in range(10)))
+print(list((a, b) for a in range(2) for b in "xy"))
+def retval():
+    yield 1
+    return "result"
+rg = retval()
+next(rg)
+try:
+    rg.send(None)
+except StopIteration as e:
+    print(e.value, e.args)
+try:
+    next(rg)
+except StopIteration as e:
+    print(e.value)
+print(StopIteration(7).value, StopIteration().value)
+def fin():
+    try:
+        yield 1
+    finally:
+        print("finalized")
+fg = fin()
+next(fg)
+del fg
+print("after del")
+def fin2():
+    try:
+        yield 1
+    finally:
+        print("finalized at exit")
+keep = fin2()
+next(keep)

@@ -1,0 +1,32 @@
+enter a
+body A
+exit a None None
+enter a
+enter b
+A B
+exit b None None
+exit a None None
+enter s
+exit s ValueError boom
+after swallow
+enter n
+exit n KeyError 'k'
+caught 'k'
+enter r
+exit r None None
+42
+enter l0
+loop 0
+exit l0 None None
+enter l1
+exit l1 None None
+enter l2
+exit l2 None None
+enter gen
+exit gen None None
+[1, 2]
+got exit failed
+'int' object does not support the context manager protocol
+enter in-handler
+exit in-handler None None
+reraised x

@@ -1,0 +1,9 @@
+import random
+random.seed(42)
+print(random.random(), random.randint(1, 100), random.randrange(10), random.randrange(0, 100, 7), random.randrange(50, 0, -5))
+a = list(range(10)); random.shuffle(a); print(a)
+print(random.choice("abcdef"), random.sample(range(100), 5), random.sample(list(range(1000)), 8))
+print(random.uniform(1, 2), random.gauss(0, 1), random.gauss(0, 1), random.getrandbits(10), random.getrandbits(40))
+print(random.choices("abc", k=5), random.choices([1, 2, 3], weights=[1, 0, 5], k=6))
+random.seed(0); print(random.random(), random.randint(0, 10**9))
+random.seed(2**40+5); print(random.random())

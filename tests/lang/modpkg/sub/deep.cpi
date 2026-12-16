@@ -1,0 +1,3 @@
+from ..util import twice
+from .. import VERSION
+def f(): return twice(21), VERSION, __name__, __package__

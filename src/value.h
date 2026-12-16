@@ -162,6 +162,19 @@ typedef struct Cell {
   Value value;  /* V_ERR when the variable is unbound */
 } Cell;
 
+/* Native iterator: `next` returns a new reference, or VAL_ERR with no pending exception when exhausted. */
+typedef struct Iter {
+  GcObj gc;
+  Value (*next)(struct VM *vm, struct Iter *it);
+  Value src;   /* iterated object (owned) */
+  Value aux;   /* extra state (owned), None when unused */
+  void (*fin)(struct Iter *it);  /* releases extra state when the iterator is freed (may be NULL) */
+  struct Class *cls;             /* Python-visible class; NULL means the plain iterator class */
+  /* optional attribute hook (read-only data attributes); VAL_ERR without exception means "not found" */
+  Value (*getattr)(struct VM *vm, struct Iter *it, struct Str *name);
+  int64_t pos, stop, step;
+} Iter;
+
 typedef struct CallArgs {
   Value *pos;
   size_t npos;
@@ -236,6 +249,7 @@ int dict_set(VM *vm, Dict *d, Value key, Value value);  /* borrows key/value (in
 int dict_del(VM *vm, Dict *d, Value key);  /* 0 deleted, 1 missing, -1 error */
 /* Fast path for string keys (names, attributes). Borrowed result or V_ERR when missing. */
 Value dict_get_str(Dict *d, Str *key);
+Value dict_get_cstr(Dict *d, const char *key);  /* borrowed; V_ERR when missing */
 int dict_set_str(Dict *d, Str *key, Value value);  /* borrows */
 void dict_clear(Dict *d);
 
@@ -248,5 +262,6 @@ Value instance_new(Class *cls);
 Value module_new(Str *name);
 Value slice_new(Value start, Value stop, Value step);  /* borrows */
 Value range_new(int64_t start, int64_t stop, int64_t step);
+Value iter_new(Value (*next)(struct VM *, Iter *), Value src, Value aux);  /* borrows src/aux */
 
 #endif

@@ -13,6 +13,7 @@
   X(BaseException, object) \
   X(Exception, BaseException) \
   X(KeyboardInterrupt, BaseException) \
+  X(GeneratorExit, BaseException) \
   X(SystemExit, BaseException) \
   X(StopIteration, Exception) \
   X(ArithmeticError, Exception) \
@@ -27,8 +28,14 @@
   X(KeyError, LookupError) \
   X(MemoryError, Exception) \
   X(NameError, Exception) \
+  X(EOFError, Exception) \
   X(UnboundLocalError, NameError) \
   X(OSError, Exception) \
+  X(FileNotFoundError, OSError) \
+  X(FileExistsError, OSError) \
+  X(PermissionError, OSError) \
+  X(IsADirectoryError, OSError) \
+  X(NotADirectoryError, OSError) \
   X(RuntimeError, Exception) \
   X(NotImplementedError, RuntimeError) \
   X(RecursionError, RuntimeError) \
@@ -42,11 +49,13 @@
 #define NAME_LIST(X) \
   X(init, "__init__") X(repr, "__repr__") X(str, "__str__") X(hash, "__hash__") X(len, "__len__") \
   X(getitem, "__getitem__") X(setitem, "__setitem__") X(delitem, "__delitem__") \
-  X(contains, "__contains__") X(iter, "__iter__") X(next, "__next__") X(call, "__call__") \
+  X(contains, "__contains__") X(iter, "__iter__") X(next, "__next__") X(send, "send") X(call, "__call__") \
   X(bool, "__bool__") X(name, "__name__") X(class_, "__class__") X(args, "args") X(main, "__main__") \
   X(neg, "__neg__") X(pos, "__pos__") X(invert, "__invert__") X(getattr, "__getattr__") \
   X(enter, "__enter__") X(exit, "__exit__") X(builtins, "__builtins__") X(doc, "__doc__") \
-  X(self_, "self") X(build_class, "__build_class__") X(module, "__module__") X(qualname, "__qualname__")
+  X(self_, "self") X(build_class, "__build_class__") X(module, "__module__") X(qualname, "__qualname__") \
+  X(new, "__new__") X(dict_, "__dict__") X(cause, "__cause__") \
+  X(self_attr, "__self__") X(thisclass, "__thisclass__")
 
 typedef enum NameId {
 #define X(id, text) N_##id,
@@ -67,6 +76,7 @@ typedef struct TbEntry {
   Str *filename;
   Str *funcname;
   int line;
+  const struct Frame *frame;  /* identity only, never dereferenced */
 } TbEntry;
 
 typedef struct Frame {
@@ -91,13 +101,19 @@ struct VM {
   size_t ntb, tbcap;
   int depth;
   int max_depth;
+  int cdepth;       /* nested interpreter loops (C recursion) */
+  bool closing;     /* vm_free is running: suspended generators are released without being closed */
+  bool gen_yielded; /* set by YIELD_VALUE so the resumer can tell a yield from a return */
+  bool throw_in;    /* the generator being resumed must raise vm->exc at its yield point */
   Dict *builtins;
   Dict *modules;
+  Value path_list;   /* sys.path: list of directories searched by import */
+  Value argv_list;   /* sys.argv */
   Class *object_class;
   Class *type_class;
   Class *int_class, *float_class, *bool_class, *str_class, *list_class, *tuple_class, *dict_class;
   Class *set_class, *none_class, *range_class, *slice_class, *function_class, *builtin_class;
-  Class *method_class, *cell_class, *code_class, *module_class, *iterator_class;
+  Class *file_class, *method_class, *cell_class, *code_class, *module_class, *iterator_class, *super_class, *generator_class;
   Class *exc_class[EXC_COUNT];
   Str *names[N_COUNT];
   Str *binop_names[13];   /* __add__ ... indexed by BinOp */
@@ -116,6 +132,8 @@ void vm_free(VM *vm);
 /* Creates an exception of class `cls` with a formatted message and makes it the pending exception.
  * Always returns VAL_ERR so callers can write `return vm_raise(...)`. */
 Value vm_raise(VM *vm, ExcId id, const char *fmt, ...) __attribute__((format(printf, 3, 4)));
+Value vm_raise_stop_iteration(VM *vm);          /* StopIteration() with no arguments */
+Value vm_raise_key(VM *vm, Value key);        /* KeyError(key); borrows key */
 Value vm_raise_obj(VM *vm, Value exc);        /* borrows exc; must be an exception instance or class */
 bool vm_exc_matches(VM *vm, Value exc, Value cls);
 void vm_print_traceback(VM *vm, FILE *out);
@@ -137,6 +155,7 @@ Class *class_of(VM *vm, Value v);                 /* borrowed */
 int val_truthy(VM *vm, Value v);                  /* 0/1, -1 on error */
 Value val_repr(VM *vm, Value v);
 Value val_str(VM *vm, Value v);
+Value float_repr(double d);
 int val_eq(VM *vm, Value a, Value b);             /* 0/1, -1 on error */
 int val_hash(VM *vm, Value v, int64_t *out);      /* 0, -1 on error */
 Value val_compare(VM *vm, Value a, Value b, CmpOp op);
@@ -154,12 +173,23 @@ Value val_next(VM *vm, Value it);                 /* V_ERR with no pending excep
 int64_t val_len(VM *vm, Value v);                 /* -1 on error */
 bool val_isinstance(VM *vm, Value v, Class *cls);
 const char *val_type_name(VM *vm, Value v);
+Value val_format(VM *vm, Value v, Str *spec);     /* format(v, spec); spec may be NULL */
+
+/* seq.c helpers shared with the built-in type methods. */
+size_t str_offset(const Str *s, size_t idx);                 /* byte offset of code point idx */
+Value str_substr(const Str *s, size_t start, size_t stop);   /* code-point range [start, stop) */
+int slice_resolve(VM *vm, const Slice *sl, int64_t n, int64_t *start, int64_t *stop, int64_t *step, int64_t *count);
+int list_extend(VM *vm, List *out, Value src);               /* appends every item of an iterable; -1 on error */
+Value list_from_iterable(VM *vm, Value src);
+Value dict_iter_new(Value d, int mode);                      /* 0 keys, 1 values, 2 items */
+Value range_iter_new(const Range *r);
 
 /* Looks `name` up through the MRO; borrowed, V_ERR when absent. */
 Value class_lookup(Class *cls, Str *name);
+Value class_lookup_cstr(Class *cls, const char *name);  /* borrowed, like class_lookup */
 bool class_is_subclass(Class *cls, Class *base);
 Class *class_new(VM *vm, Str *name, Tuple *bases, Dict *dict);  /* steals nothing; copies refs */
-void class_set_mro(VM *vm, Class *cls);
+int class_set_mro(VM *vm, Class *cls);  /* C3; -1 with TypeError on conflict */
 
 /* ---- helpers for native functions ---- */
 
@@ -173,6 +203,20 @@ int val_as_double(VM *vm, Value v, double *out);
 
 /* Slot of the builtin classes and module-level setup, implemented by the builtins_* files. */
 void builtins_init(VM *vm);
+
+/* ---- imports (modules.c) ---- */
+char *file_read_all(const char *path);  /* heap, NUL-terminated; NULL when unreadable */
+Value import_name(VM *vm, const char *name, int64_t level, Value fromlist, Dict *globals);
+Value import_from(VM *vm, Value mod, Str *name);
+int import_star(VM *vm, Value mod, Dict *into);
+void vm_set_argv(VM *vm, int argc, char **argv);
+
+/* ---- generators (gen.c) ---- */
+Value gen_new(VM *vm, Frame *f);                /* wraps a bound, not yet started frame (steals it) */
+Value gen_next(VM *vm, Iter *it);               /* the Iter.next of every generator */
+const char *gen_name(const Iter *it);
+/* Sends a value into an iterator: 1 = yielded (*out), 0 = finished (*out = return value), -1 = error. */
+int iter_send(VM *vm, Value it, Value val, Value *out);
 void types_init(VM *vm);
 
 /* ---- compiler ---- */

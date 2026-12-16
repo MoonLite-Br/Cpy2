@@ -1,0 +1,10 @@
+init modpkg
+1.0 8 (42, '1.0', 'modpkg.sub.deep', 'modpkg.sub') True True 1.0
+ba 4.0 True
+2 3.141592653589793
+No module named 'nope'
+cannot import name 'missing' from 'modpkg'
+syntax error
+before boom
+boom caught False
+No module named 'modpkg.util.x'; 'modpkg.util' is not a package

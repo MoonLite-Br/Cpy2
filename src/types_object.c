@@ -1,0 +1,220 @@
+/* types_object.c - object, type, the exception hierarchy and super. */
+#include <string.h>
+
+#include "buf.h"
+#include "code.h"
+#include "types.h"
+#include "vm_internal.h"
+
+/* ---- object ---- */
+
+static Value o_init(VM *vm, const CallArgs *a) {
+  if (a->npos > 1 || a->nkw) {
+    return vm_raise(vm, EXC_TypeError, "%s() takes no arguments", class_of(vm, a->pos[0])->name->data);
+  }
+  return VAL_NONE;
+}
+
+static Value o_repr(VM *vm, const CallArgs *a) {
+  if (a->npos < 1) return vm_raise(vm, EXC_TypeError, "__repr__() takes exactly one argument");
+  return str_format("<%s object>", val_type_name(vm, a->pos[0]));
+}
+
+static Value o_str(VM *vm, const CallArgs *a) {
+  if (a->npos < 1) return vm_raise(vm, EXC_TypeError, "__str__() takes exactly one argument");
+  return val_repr(vm, a->pos[0]);
+}
+
+static Value o_eq(VM *vm, const CallArgs *a) {
+  if (a->npos != 2) return vm_raise(vm, EXC_TypeError, "__eq__() takes exactly one argument");
+  bool same = a->pos[0].tag == V_OBJ && a->pos[1].tag == V_OBJ && a->pos[0].u.o == a->pos[1].u.o;
+  return same ? val_bool(true) : val_incref(vm->not_implemented);
+}
+
+static Value o_ne(VM *vm, const CallArgs *a) {
+  if (a->npos != 2) return vm_raise(vm, EXC_TypeError, "__ne__() takes exactly one argument");
+  Value r = val_compare(vm, a->pos[0], a->pos[1], C_EQ);
+  if (val_is_err(r)) return r;
+  if (r.tag == V_OBJ && r.u.o == vm->not_implemented.u.o) return r;
+  int t = val_truthy(vm, r);
+  val_decref(r);
+  return t < 0 ? VAL_ERR : val_bool(t == 0);
+}
+
+static Value o_hash(VM *vm, const CallArgs *a) {
+  if (a->npos != 1) return vm_raise(vm, EXC_TypeError, "__hash__() takes no arguments");
+  return val_int((int64_t)((uintptr_t)a->pos[0].u.o >> 4));
+}
+
+/* ---- type ---- */
+
+static Value type_new_fn(VM *vm, const CallArgs *a) {
+  size_t n = a->npos - 1;
+  if (n == 1) return val_incref(val_obj(class_of(vm, a->pos[1])));
+  if (n != 3) return vm_raise(vm, EXC_TypeError, "type() takes 1 or 3 arguments");
+  if (!val_is_str(a->pos[1]) || !val_is_obj(a->pos[2], K_TUPLE) || !val_is_obj(a->pos[3], K_DICT)) {
+    return vm_raise(vm, EXC_TypeError, "type() argument types must be (str, tuple, dict)");
+  }
+  Tuple *bases = as_tuple(a->pos[2]);
+  for (size_t i = 0; i < bases->n; i++) {
+    if (!val_is_obj(bases->items[i], K_CLASS)) return vm_raise(vm, EXC_TypeError, "bases must be types");
+  }
+  Value ns = dict_new();
+  Dict *src = as_dict(a->pos[3]);
+  for (size_t i = 0; i < src->nentries; i++) {
+    if (src->entries[i].key.tag == V_ERR) continue;
+    dict_set(vm, as_dict(ns), src->entries[i].key, src->entries[i].value);
+  }
+  Class *c = class_new(vm, as_str(a->pos[1]), bases, as_dict(ns));
+  val_decref(ns);
+  return c ? val_obj(c) : VAL_ERR;
+}
+
+/* ---- exceptions ---- */
+
+static Value e_init(VM *vm, const CallArgs *a) {
+  if (a->npos < 1 || !val_is_obj(a->pos[0], K_INSTANCE)) return vm_raise(vm, EXC_TypeError, "descriptor '__init__' requires an exception");
+  if (a->nkw) return vm_raise(vm, EXC_TypeError, "%s() takes no keyword arguments", val_type_name(vm, a->pos[0]));
+  Value t = tuple_new(a->npos - 1);
+  for (size_t i = 1; i < a->npos; i++) as_tuple(t)->items[i - 1] = val_incref(a->pos[i]);
+  int rc = dict_set_str(((Instance *)a->pos[0].u.o)->dict, vm->names[N_args], t);
+  val_decref(t);
+  return rc < 0 ? VAL_ERR : VAL_NONE;
+}
+
+static Tuple *exc_args(VM *vm, Value self) {
+  Value t = dict_get_str(((Instance *)self.u.o)->dict, vm->names[N_args]);
+  return val_is_obj(t, K_TUPLE) ? as_tuple(t) : NULL;
+}
+
+static Value e_str(VM *vm, const CallArgs *a) {
+  Tuple *args = a->npos == 1 && val_is_obj(a->pos[0], K_INSTANCE) ? exc_args(vm, a->pos[0]) : NULL;
+  if (!args || args->n == 0) return str_new("", 0);
+  if (args->n == 1) {
+    bool key_error = class_is_subclass(class_of(vm, a->pos[0]), vm->exc_class[EXC_KeyError]);
+    return key_error ? val_repr(vm, args->items[0]) : val_str(vm, args->items[0]);
+  }
+  return val_repr(vm, val_obj(args));
+}
+
+/* OSError(errno, strerror[, filename]) keeps the first three arguments as attributes. */
+static Value oe_init(VM *vm, const CallArgs *a) {
+  Value r = e_init(vm, a);
+  if (val_is_err(r) || a->npos < 3) return r;
+  Dict *d = ((Instance *)a->pos[0].u.o)->dict;
+  Value k;
+  k = str_from_cstr("errno");
+  dict_set_str(d, as_str(k), a->pos[1]);
+  val_decref(k);
+  k = str_from_cstr("strerror");
+  dict_set_str(d, as_str(k), a->pos[2]);
+  val_decref(k);
+  if (a->npos >= 4) {
+    k = str_from_cstr("filename");
+    dict_set_str(d, as_str(k), a->pos[3]);
+    val_decref(k);
+  }
+  return VAL_NONE;
+}
+
+static Value oe_str(VM *vm, const CallArgs *a) {
+  if (a->npos != 1 || !val_is_obj(a->pos[0], K_INSTANCE)) return e_str(vm, a);
+  Dict *d = ((Instance *)a->pos[0].u.o)->dict;
+  Value en = dict_get_cstr(d, "errno"), se = dict_get_cstr(d, "strerror"), fn = dict_get_cstr(d, "filename");
+  if (val_is_err(en) || val_is_err(se)) return e_str(vm, a);
+  Value es = val_str(vm, en), ss = val_str(vm, se);
+  Buf b = {0};
+  buf_cstr(&b, "[Errno ");
+  buf_cstr(&b, as_str(es)->data);
+  buf_cstr(&b, "] ");
+  buf_cstr(&b, as_str(ss)->data);
+  val_decref(es);
+  val_decref(ss);
+  if (!val_is_err(fn) && fn.tag != V_NONE) {
+    Value fr = val_repr(vm, fn);
+    buf_cstr(&b, ": ");
+    buf_cstr(&b, as_str(fr)->data);
+    val_decref(fr);
+  }
+  return buf_to_str(&b);
+}
+
+/* StopIteration(value) exposes its first argument as .value */
+static Value si_init(VM *vm, const CallArgs *a) {
+  Value r = e_init(vm, a);
+  if (val_is_err(r)) return r;
+  Value key = str_from_cstr("value");
+  dict_set_str(((Instance *)a->pos[0].u.o)->dict, as_str(key), a->npos > 1 ? a->pos[1] : VAL_NONE);
+  val_decref(key);
+  return VAL_NONE;
+}
+
+static Value e_repr(VM *vm, const CallArgs *a) {
+  Tuple *args = a->npos == 1 && val_is_obj(a->pos[0], K_INSTANCE) ? exc_args(vm, a->pos[0]) : NULL;
+  Buf b = {0};
+  buf_cstr(&b, val_type_name(vm, a->pos[0]));
+  buf_putc(&b, '(');
+  for (size_t i = 0; args && i < args->n; i++) {
+    if (i) buf_cstr(&b, ", ");
+    Value r = val_repr(vm, args->items[i]);
+    if (val_is_err(r)) {
+      buf_free(&b);
+      return r;
+    }
+    buf_add(&b, as_str(r)->data, as_str(r)->len);
+    val_decref(r);
+  }
+  buf_putc(&b, ')');
+  return buf_to_str(&b);
+}
+
+/* ---- super ---- */
+
+static Value super_new_fn(VM *vm, const CallArgs *a) {
+  Value cls, self;
+  size_t n = a->npos - 1;
+  if (n == 0) {
+    Frame *f = vm->frame;
+    Code *co = f->code;
+    if (!(co->flags & CO_FUNCTION) || co->argcount == 0) return vm_raise(vm, EXC_RuntimeError, "super(): no arguments");
+    self = f->slots[0];
+    for (size_t i = 0; i + 1 < co->narg_cells; i += 2) {
+      if (co->arg_cells[i] == 0) self = ((Cell *)f->slots[co->arg_cells[i + 1]].u.o)->value;
+    }
+    if (self.tag == V_ERR) return vm_raise(vm, EXC_RuntimeError, "super(): arg[0] deleted");
+    cls = VAL_ERR;
+    for (size_t i = 0; i < co->freenames->n; i++) {
+      if (strcmp(as_str(co->freenames->items[i])->data, "__class__") == 0) {
+        cls = ((Cell *)f->slots[co->varnames->n + co->cellnames->n + i].u.o)->value;
+      }
+    }
+    if (cls.tag != V_OBJ) return vm_raise(vm, EXC_RuntimeError, "super(): __class__ cell not found");
+  } else if (n == 2) {
+    cls = a->pos[1];
+    self = a->pos[2];
+    if (!val_is_obj(cls, K_CLASS)) return vm_raise(vm, EXC_TypeError, "super() argument 1 must be a type, not %s", val_type_name(vm, cls));
+  } else {
+    return vm_raise(vm, EXC_TypeError, "super() takes 0 or 2 arguments");
+  }
+  Value proxy = instance_new(vm->super_class);
+  Dict *d = ((Instance *)proxy.u.o)->dict;
+  dict_set_str(d, vm->names[N_self_attr], self);
+  dict_set_str(d, vm->names[N_thisclass], cls);
+  return proxy;
+}
+
+void types_object_init(VM *vm) {
+  static const MethodDef object_defs[] = {{"__init__", o_init}, {"__repr__", o_repr}, {"__str__", o_str},
+                                          {"__eq__", o_eq},     {"__ne__", o_ne},     {"__hash__", o_hash}};
+  static const MethodDef type_defs[] = {{"__new__", type_new_fn}};
+  static const MethodDef exc_defs[] = {{"__init__", e_init}, {"__str__", e_str}, {"__repr__", e_repr}};
+  static const MethodDef super_defs[] = {{"__new__", super_new_fn}};
+  register_methods(vm, vm->object_class, object_defs, sizeof object_defs / sizeof *object_defs);
+  register_methods(vm, vm->type_class, type_defs, sizeof type_defs / sizeof *type_defs);
+  register_methods(vm, vm->exc_class[EXC_BaseException], exc_defs, sizeof exc_defs / sizeof *exc_defs);
+  static const MethodDef stopiter_defs[] = {{"__init__", si_init}};
+  register_methods(vm, vm->exc_class[EXC_StopIteration], stopiter_defs, 1);
+  static const MethodDef oserror_defs[] = {{"__init__", oe_init}, {"__str__", oe_str}};
+  register_methods(vm, vm->exc_class[EXC_OSError], oserror_defs, sizeof oserror_defs / sizeof *oserror_defs);
+  register_methods(vm, vm->super_class, super_defs, sizeof super_defs / sizeof *super_defs);
+}

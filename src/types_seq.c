@@ -1,0 +1,744 @@
+/* types_seq.c - list, tuple, dict, set, range and slice. */
+#include <stdlib.h>
+#include <string.h>
+
+#include "buf.h"
+#include "types.h"
+
+#define SELF_KIND(var, kind_, tname, mname) \
+  if (a->npos < 1 || !val_is_obj(a->pos[0], kind_)) \
+    return vm_raise(vm, EXC_TypeError, "descriptor '%s' requires a '%s' object", mname, tname); \
+  var = a->pos[0]
+
+#define SELF_LIST(mname) \
+  Value selfv; \
+  SELF_KIND(selfv, K_LIST, "list", mname); \
+  List *self = as_list(selfv)
+
+static Value none(void) { return VAL_NONE; }
+
+int check_args(VM *vm, const CallArgs *a, const char *name, size_t min, size_t max) {
+  /* counts exclude self */
+  size_t n = a->npos ? a->npos - 1 : 0;
+  if (n < min || n > max) {
+    if (min == max) vm_raise(vm, EXC_TypeError, "%s() takes exactly %zu argument%s (%zu given)", name, min, min == 1 ? "" : "s", n);
+    else if (n < min) vm_raise(vm, EXC_TypeError, "%s() takes at least %zu argument%s (%zu given)", name, min, min == 1 ? "" : "s", n);
+    else vm_raise(vm, EXC_TypeError, "%s() takes at most %zu argument%s (%zu given)", name, max, max == 1 ? "" : "s", n);
+    return -1;
+  }
+  return 0;
+}
+
+/* ---- sorting ---- */
+
+typedef struct SortItem {
+  Value key;
+  Value val;
+} SortItem;
+
+static int less(VM *vm, Value a, Value b) {
+  if (a.tag == V_INT && b.tag == V_INT) return a.u.i < b.u.i;
+  if (val_is_str(a) && val_is_str(b)) return str_cmp(as_str(a), as_str(b)) < 0;
+  Value r = val_compare(vm, a, b, C_LT);
+  if (val_is_err(r)) return -1;
+  int t = r.tag == V_BOOL ? (int)r.u.i : val_truthy(vm, r);
+  val_decref(r);
+  return t;
+}
+
+static int merge_sort(VM *vm, SortItem *a, SortItem *tmp, size_t n) {
+  if (n < 2) return 0;
+  size_t mid = n / 2;
+  if (merge_sort(vm, a, tmp, mid) < 0 || merge_sort(vm, a + mid, tmp, n - mid) < 0) return -1;
+  size_t i = 0, j = mid, k = 0;
+  while (i < mid && j < n) {
+    int lt = less(vm, a[j].key, a[i].key);  /* take from the right only when strictly smaller: stable */
+    if (lt < 0) return -1;
+    tmp[k++] = lt ? a[j++] : a[i++];
+  }
+  while (i < mid) tmp[k++] = a[i++];
+  while (j < n) tmp[k++] = a[j++];
+  memcpy(a, tmp, n * sizeof *a);
+  return 0;
+}
+
+/* Sorts the items of `l` in place; key may be None/absent (VAL_NONE or VAL_ERR). */
+int list_sort(VM *vm, List *l, Value key, bool reverse) {
+  size_t n = l->n;
+  if (n < 2) return 0;
+  SortItem *items = xmalloc(n * sizeof *items);
+  SortItem *tmp = xmalloc(n * sizeof *tmp);
+  bool use_key = !val_is_err(key) && key.tag != V_NONE;
+  int rc = 0;
+  size_t made = 0;
+  for (size_t i = 0; i < n; i++) {
+    items[i].val = l->items[i];
+    if (use_key) {
+      items[i].key = vm_call1(vm, key, l->items[i]);
+      if (val_is_err(items[i].key)) {
+        rc = -1;
+        break;
+      }
+    } else {
+      items[i].key = l->items[i];
+    }
+    made++;
+  }
+  if (rc == 0) {
+    if (reverse) {  /* reversing before and after a stable sort keeps equal elements in their original order */
+      for (size_t i = 0; i < n / 2; i++) {
+        SortItem t = items[i];
+        items[i] = items[n - 1 - i];
+        items[n - 1 - i] = t;
+      }
+    }
+    rc = merge_sort(vm, items, tmp, n);
+    if (rc == 0 && reverse) {
+      for (size_t i = 0; i < n / 2; i++) {
+        SortItem t = items[i];
+        items[i] = items[n - 1 - i];
+        items[n - 1 - i] = t;
+      }
+    }
+  }
+  if (use_key) {
+    for (size_t i = 0; i < made; i++) val_decref(items[i].key);
+  }
+  if (rc == 0) {
+    for (size_t i = 0; i < n; i++) l->items[i] = items[i].val;
+  }
+  free(items);
+  free(tmp);
+  return rc;
+}
+
+/* ---- list ---- */
+
+static Value l_append(VM *vm, const CallArgs *a) {
+  SELF_LIST("append");
+  if (check_args(vm, a, "append", 1, 1) < 0) return VAL_ERR;
+  list_append(self, val_incref(a->pos[1]));
+  return none();
+}
+
+static Value l_extend(VM *vm, const CallArgs *a) {
+  SELF_LIST("extend");
+  if (check_args(vm, a, "extend", 1, 1) < 0) return VAL_ERR;
+  if (val_is_obj(a->pos[1], K_LIST) && as_list(a->pos[1]) == self) {
+    size_t n = self->n;
+    for (size_t i = 0; i < n; i++) list_append(self, val_incref(self->items[i]));
+    return none();
+  }
+  return list_extend(vm, self, a->pos[1]) < 0 ? VAL_ERR : none();
+}
+
+static Value l_insert(VM *vm, const CallArgs *a) {
+  SELF_LIST("insert");
+  if (check_args(vm, a, "insert", 2, 2) < 0) return VAL_ERR;
+  int64_t i;
+  if (val_as_index(vm, a->pos[1], &i) < 0) return VAL_ERR;
+  int64_t n = (int64_t)self->n;
+  if (i < 0) i = i + n < 0 ? 0 : i + n;
+  if (i > n) i = n;
+  list_append(self, VAL_NONE);
+  memmove(self->items + i + 1, self->items + i, (size_t)(n - i) * sizeof *self->items);
+  self->items[i] = val_incref(a->pos[2]);
+  return none();
+}
+
+static Value l_pop(VM *vm, const CallArgs *a) {
+  SELF_LIST("pop");
+  if (check_args(vm, a, "pop", 0, 1) < 0) return VAL_ERR;
+  if (self->n == 0) return vm_raise(vm, EXC_IndexError, "pop from empty list");
+  int64_t i = (int64_t)self->n - 1;
+  if (a->npos == 2) {
+    if (val_as_index(vm, a->pos[1], &i) < 0) return VAL_ERR;
+    if (i < 0) i += (int64_t)self->n;
+    if (i < 0 || i >= (int64_t)self->n) return vm_raise(vm, EXC_IndexError, "pop index out of range");
+  }
+  Value v = self->items[i];
+  memmove(self->items + i, self->items + i + 1, (self->n - (size_t)i - 1) * sizeof *self->items);
+  self->n--;
+  return v;
+}
+
+static int64_t list_find(VM *vm, List *l, Value x, size_t from) {
+  for (size_t i = from; i < l->n; i++) {
+    int eq = val_eq(vm, l->items[i], x);
+    if (eq < 0) return -2;
+    if (eq) return (int64_t)i;
+  }
+  return -1;
+}
+
+static Value l_remove(VM *vm, const CallArgs *a) {
+  SELF_LIST("remove");
+  if (check_args(vm, a, "remove", 1, 1) < 0) return VAL_ERR;
+  int64_t i = list_find(vm, self, a->pos[1], 0);
+  if (i == -2) return VAL_ERR;
+  if (i < 0) return vm_raise(vm, EXC_ValueError, "list.remove(x): x not in list");
+  val_decref(self->items[i]);
+  memmove(self->items + i, self->items + i + 1, (self->n - (size_t)i - 1) * sizeof *self->items);
+  self->n--;
+  return none();
+}
+
+static Value l_index(VM *vm, const CallArgs *a) {
+  SELF_LIST("index");
+  if (check_args(vm, a, "index", 1, 3) < 0) return VAL_ERR;
+  int64_t start = 0;
+  if (a->npos > 2 && val_as_index(vm, a->pos[2], &start) < 0) return VAL_ERR;
+  if (start < 0) start = start + (int64_t)self->n < 0 ? 0 : start + (int64_t)self->n;
+  int64_t i = list_find(vm, self, a->pos[1], (size_t)start);
+  if (i == -2) return VAL_ERR;
+  if (i < 0) {
+    Value r = val_repr(vm, a->pos[1]);
+    if (val_is_err(r)) return VAL_ERR;
+    vm_raise(vm, EXC_ValueError, "%s is not in list", as_str(r)->data);
+    val_decref(r);
+    return VAL_ERR;
+  }
+  return val_int(i);
+}
+
+static Value l_count(VM *vm, const CallArgs *a) {
+  SELF_LIST("count");
+  if (check_args(vm, a, "count", 1, 1) < 0) return VAL_ERR;
+  int64_t n = 0;
+  for (size_t i = 0; i < self->n; i++) {
+    int eq = val_eq(vm, self->items[i], a->pos[1]);
+    if (eq < 0) return VAL_ERR;
+    n += eq;
+  }
+  return val_int(n);
+}
+
+static Value l_sort(VM *vm, const CallArgs *a) {
+  SELF_LIST("sort");
+  if (a->npos != 1) return vm_raise(vm, EXC_TypeError, "sort() takes no positional arguments");
+  Value key = VAL_NONE;
+  bool reverse = false;
+  for (size_t i = 0; i < a->nkw; i++) {
+    if (strcmp(a->kwn[i]->data, "key") == 0) key = a->kwv[i];
+    else if (strcmp(a->kwn[i]->data, "reverse") == 0) reverse = val_truthy(vm, a->kwv[i]) > 0;
+    else return vm_raise(vm, EXC_TypeError, "'%s' is an invalid keyword argument for sort()", a->kwn[i]->data);
+  }
+  return list_sort(vm, self, key, reverse) < 0 ? VAL_ERR : none();
+}
+
+static Value l_reverse(VM *vm, const CallArgs *a) {
+  SELF_LIST("reverse");
+  for (size_t i = 0; i < self->n / 2; i++) {
+    Value t = self->items[i];
+    self->items[i] = self->items[self->n - 1 - i];
+    self->items[self->n - 1 - i] = t;
+  }
+  return none();
+}
+
+static Value l_copy(VM *vm, const CallArgs *a) {
+  SELF_LIST("copy");
+  Value out = list_new(self->n);
+  for (size_t i = 0; i < self->n; i++) list_append(as_list(out), val_incref(self->items[i]));
+  return out;
+}
+
+static Value l_clear(VM *vm, const CallArgs *a) {
+  SELF_LIST("clear");
+  for (size_t i = 0; i < self->n; i++) val_decref(self->items[i]);
+  self->n = 0;
+  return none();
+}
+
+static Value list_new_fn(VM *vm, const CallArgs *a) {
+  if (check_args(vm, a, "list", 0, 1) < 0) return VAL_ERR;
+  if (a->npos == 1) return list_new(0);
+  return list_from_iterable(vm, a->pos[1]);
+}
+
+/* ---- tuple ---- */
+
+static Value tuple_new_fn(VM *vm, const CallArgs *a) {
+  if (check_args(vm, a, "tuple", 0, 1) < 0) return VAL_ERR;
+  if (a->npos == 1) return tuple_new(0);
+  if (val_is_obj(a->pos[1], K_TUPLE)) return val_incref(a->pos[1]);
+  Value l = list_from_iterable(vm, a->pos[1]);
+  if (val_is_err(l)) return l;
+  Value t = tuple_new(as_list(l)->n);
+  for (size_t i = 0; i < as_list(l)->n; i++) as_tuple(t)->items[i] = val_incref(as_list(l)->items[i]);
+  val_decref(l);
+  return t;
+}
+
+static Value t_index(VM *vm, const CallArgs *a) {
+  Value selfv;
+  SELF_KIND(selfv, K_TUPLE, "tuple", "index");
+  if (check_args(vm, a, "index", 1, 1) < 0) return VAL_ERR;
+  Tuple *t = as_tuple(selfv);
+  for (size_t i = 0; i < t->n; i++) {
+    int eq = val_eq(vm, t->items[i], a->pos[1]);
+    if (eq < 0) return VAL_ERR;
+    if (eq) return val_int((int64_t)i);
+  }
+  return vm_raise(vm, EXC_ValueError, "tuple.index(x): x not in tuple");
+}
+
+static Value t_count(VM *vm, const CallArgs *a) {
+  Value selfv;
+  SELF_KIND(selfv, K_TUPLE, "tuple", "count");
+  if (check_args(vm, a, "count", 1, 1) < 0) return VAL_ERR;
+  Tuple *t = as_tuple(selfv);
+  int64_t n = 0;
+  for (size_t i = 0; i < t->n; i++) {
+    int eq = val_eq(vm, t->items[i], a->pos[1]);
+    if (eq < 0) return VAL_ERR;
+    n += eq;
+  }
+  return val_int(n);
+}
+
+/* ---- dict ---- */
+
+#define SELF_DICT(mname) \
+  Value selfv; \
+  SELF_KIND(selfv, K_DICT, "dict", mname); \
+  Dict *self = as_dict(selfv); \
+  (void)self
+
+static Value d_get(VM *vm, const CallArgs *a) {
+  SELF_DICT("get");
+  if (check_args(vm, a, "get", 1, 2) < 0) return VAL_ERR;
+  Value v = dict_get(vm, self, a->pos[1]);
+  if (!val_is_err(v)) return val_incref(v);
+  if (!val_is_err(vm->exc)) return VAL_ERR;
+  return a->npos == 3 ? val_incref(a->pos[2]) : VAL_NONE;
+}
+
+static Value d_pop(VM *vm, const CallArgs *a) {
+  SELF_DICT("pop");
+  if (check_args(vm, a, "pop", 1, 2) < 0) return VAL_ERR;
+  Value v = dict_get(vm, self, a->pos[1]);
+  if (val_is_err(v)) {
+    if (!val_is_err(vm->exc)) return VAL_ERR;
+    if (a->npos == 3) return val_incref(a->pos[2]);
+    return vm_raise_key(vm, a->pos[1]);
+  }
+  Value keep = val_incref(v);
+  if (dict_del(vm, self, a->pos[1]) < 0) {
+    val_decref(keep);
+    return VAL_ERR;
+  }
+  return keep;
+}
+
+static Value d_popitem(VM *vm, const CallArgs *a) {
+  SELF_DICT("popitem");
+  for (size_t i = self->nentries; i-- > 0;) {
+    if (self->entries[i].key.tag == V_ERR) continue;
+    Value t = tuple_new(2);
+    as_tuple(t)->items[0] = val_incref(self->entries[i].key);
+    as_tuple(t)->items[1] = val_incref(self->entries[i].value);
+    Value key = as_tuple(t)->items[0];
+    dict_del(vm, self, key);
+    return t;
+  }
+  return vm_raise(vm, EXC_KeyError, "popitem(): dictionary is empty");
+}
+
+static Value d_setdefault(VM *vm, const CallArgs *a) {
+  SELF_DICT("setdefault");
+  if (check_args(vm, a, "setdefault", 1, 2) < 0) return VAL_ERR;
+  Value v = dict_get(vm, self, a->pos[1]);
+  if (!val_is_err(v)) return val_incref(v);
+  if (!val_is_err(vm->exc)) return VAL_ERR;
+  Value d = a->npos == 3 ? a->pos[2] : VAL_NONE;
+  if (dict_set(vm, self, a->pos[1], d) < 0) return VAL_ERR;
+  return val_incref(d);
+}
+
+static int dict_update_from(VM *vm, Dict *self, Value src) {
+  if (val_is_obj(src, K_DICT)) {
+    Dict *s = as_dict(src);
+    for (size_t i = 0; i < s->nentries; i++) {
+      if (s->entries[i].key.tag == V_ERR) continue;
+      if (dict_set(vm, self, s->entries[i].key, s->entries[i].value) < 0) return -1;
+    }
+    return 0;
+  }
+  Value it = val_iter(vm, src);
+  if (val_is_err(it)) return -1;
+  for (;;) {
+    Value pair = val_next(vm, it);
+    if (val_is_err(pair)) break;
+    Value seq = list_from_iterable(vm, pair);
+    if (val_is_err(seq)) {
+      vm_clear_error(vm);
+      vm_raise(vm, EXC_TypeError, "cannot convert dictionary update sequence element to a sequence");
+      val_decref(pair);
+      val_decref(it);
+      return -1;
+    }
+    val_decref(pair);
+    if (as_list(seq)->n != 2) {
+      vm_raise(vm, EXC_ValueError, "dictionary update sequence element has length %zu; 2 is required", as_list(seq)->n);
+      val_decref(seq);
+      val_decref(it);
+      return -1;
+    }
+    int rc = dict_set(vm, self, as_list(seq)->items[0], as_list(seq)->items[1]);
+    val_decref(seq);
+    if (rc < 0) {
+      val_decref(it);
+      return -1;
+    }
+  }
+  val_decref(it);
+  return val_is_err(vm->exc) ? 0 : -1;
+}
+
+static Value d_update(VM *vm, const CallArgs *a) {
+  SELF_DICT("update");
+  if (check_args(vm, a, "update", 0, 1) < 0) return VAL_ERR;
+  if (a->npos == 2 && dict_update_from(vm, self, a->pos[1]) < 0) return VAL_ERR;
+  for (size_t i = 0; i < a->nkw; i++) {
+    if (dict_set(vm, self, val_obj(a->kwn[i]), a->kwv[i]) < 0) return VAL_ERR;
+  }
+  return none();
+}
+
+static Value dict_part(VM *vm, const CallArgs *a, const char *name, int mode) {
+  SELF_DICT(name);
+  Value out = list_new(self->used);
+  for (size_t i = 0; i < self->nentries; i++) {
+    DictEntry *e = &self->entries[i];
+    if (e->key.tag == V_ERR) continue;
+    if (mode == 0) {
+      list_append(as_list(out), val_incref(e->key));
+    } else if (mode == 1) {
+      list_append(as_list(out), val_incref(e->value));
+    } else {
+      Value t = tuple_new(2);
+      as_tuple(t)->items[0] = val_incref(e->key);
+      as_tuple(t)->items[1] = val_incref(e->value);
+      list_append(as_list(out), t);
+    }
+  }
+  return out;
+}
+
+/* keys(), values() and items() return snapshots until live views arrive with the full language phase. */
+static Value d_keys(VM *vm, const CallArgs *a) { return dict_part(vm, a, "keys", 0); }
+static Value d_values(VM *vm, const CallArgs *a) { return dict_part(vm, a, "values", 1); }
+static Value d_items(VM *vm, const CallArgs *a) { return dict_part(vm, a, "items", 2); }
+
+static Value d_copy(VM *vm, const CallArgs *a) {
+  SELF_DICT("copy");
+  (void)self;
+  Value out = dict_new();
+  if (dict_update_from(vm, as_dict(out), selfv) < 0) {
+    val_decref(out);
+    return VAL_ERR;
+  }
+  return out;
+}
+
+static Value d_clear(VM *vm, const CallArgs *a) {
+  SELF_DICT("clear");
+  dict_clear(self);
+  return none();
+}
+
+static Value d_fromkeys(VM *vm, const CallArgs *a) {
+  if (a->npos < 1 || a->npos > 2) return vm_raise(vm, EXC_TypeError, "fromkeys expected 1 or 2 arguments");
+  Value out = dict_new();
+  Value it = val_iter(vm, a->pos[0]);
+  if (val_is_err(it)) {
+    val_decref(out);
+    return VAL_ERR;
+  }
+  Value v = a->npos == 2 ? a->pos[1] : VAL_NONE;
+  for (;;) {
+    Value k = val_next(vm, it);
+    if (val_is_err(k)) break;
+    int rc = dict_set(vm, as_dict(out), k, v);
+    val_decref(k);
+    if (rc < 0) {
+      val_decref(it);
+      val_decref(out);
+      return VAL_ERR;
+    }
+  }
+  val_decref(it);
+  if (!val_is_err(vm->exc)) {
+    val_decref(out);
+    return VAL_ERR;
+  }
+  return out;
+}
+
+static Value dict_new_fn(VM *vm, const CallArgs *a) {
+  if (check_args(vm, a, "dict", 0, 1) < 0) return VAL_ERR;
+  Value out = dict_new();
+  if (a->npos == 2 && dict_update_from(vm, as_dict(out), a->pos[1]) < 0) {
+    val_decref(out);
+    return VAL_ERR;
+  }
+  for (size_t i = 0; i < a->nkw; i++) {
+    if (dict_set(vm, as_dict(out), val_obj(a->kwn[i]), a->kwv[i]) < 0) {
+      val_decref(out);
+      return VAL_ERR;
+    }
+  }
+  return out;
+}
+
+/* ---- set ---- */
+
+#define SELF_SET(mname) \
+  Value selfv; \
+  SELF_KIND(selfv, K_SET, "set", mname); \
+  Dict *self = as_dict(selfv); \
+  (void)self
+
+static int set_add_all(VM *vm, Dict *self, Value src) {
+  Value l = list_from_iterable(vm, src);
+  if (val_is_err(l)) return -1;
+  for (size_t i = 0; i < as_list(l)->n; i++) {
+    if (dict_set(vm, self, as_list(l)->items[i], VAL_NONE) < 0) {
+      val_decref(l);
+      return -1;
+    }
+  }
+  val_decref(l);
+  return 0;
+}
+
+static Value s_add(VM *vm, const CallArgs *a) {
+  SELF_SET("add");
+  if (check_args(vm, a, "add", 1, 1) < 0) return VAL_ERR;
+  return dict_set(vm, self, a->pos[1], VAL_NONE) < 0 ? VAL_ERR : none();
+}
+
+static Value s_remove(VM *vm, const CallArgs *a) {
+  SELF_SET("remove");
+  if (check_args(vm, a, "remove", 1, 1) < 0) return VAL_ERR;
+  int r = dict_del(vm, self, a->pos[1]);
+  if (r < 0) return VAL_ERR;
+  if (r == 1) {
+    return vm_raise_key(vm, a->pos[1]);
+  }
+  return none();
+}
+
+static Value s_discard(VM *vm, const CallArgs *a) {
+  SELF_SET("discard");
+  if (check_args(vm, a, "discard", 1, 1) < 0) return VAL_ERR;
+  return dict_del(vm, self, a->pos[1]) < 0 ? VAL_ERR : none();
+}
+
+static Value s_pop(VM *vm, const CallArgs *a) {
+  SELF_SET("pop");
+  for (size_t i = 0; i < self->nentries; i++) {
+    if (self->entries[i].key.tag == V_ERR) continue;
+    Value k = val_incref(self->entries[i].key);
+    dict_del(vm, self, k);
+    return k;
+  }
+  return vm_raise(vm, EXC_KeyError, "pop from an empty set");
+}
+
+static Value s_clear(VM *vm, const CallArgs *a) {
+  SELF_SET("clear");
+  dict_clear(self);
+  return none();
+}
+
+static Value s_copy(VM *vm, const CallArgs *a) {
+  SELF_SET("copy");
+  Value out = set_new();
+  if (set_add_all(vm, as_dict(out), selfv) < 0) {
+    val_decref(out);
+    return VAL_ERR;
+  }
+  return out;
+}
+
+static Value s_update(VM *vm, const CallArgs *a) {
+  SELF_SET("update");
+  for (size_t i = 1; i < a->npos; i++) {
+    if (set_add_all(vm, self, a->pos[i]) < 0) return VAL_ERR;
+  }
+  return none();
+}
+
+/* op: 0 union, 1 intersection, 2 difference, 3 symmetric difference */
+Value set_combine(VM *vm, Value left, Value right, int op) {
+  Value rset = right;
+  Value tmp = VAL_ERR;
+  if (!val_is_obj(right, K_SET)) {
+    tmp = set_new();
+    if (set_add_all(vm, as_dict(tmp), right) < 0) {
+      val_decref(tmp);
+      return VAL_ERR;
+    }
+    rset = tmp;
+  }
+  Dict *l = as_dict(left), *r = as_dict(rset);
+  Value out = set_new();
+  bool err = false;
+  for (size_t i = 0; i < l->nentries && !err; i++) {
+    DictEntry *e = &l->entries[i];
+    if (e->key.tag == V_ERR) continue;
+    DictEntry *f = dict_find(vm, r, e->key, e->hash, &err);
+    if (err) break;
+    bool keep = op == 0 || (op == 1 && f) || (op == 2 && !f) || (op == 3 && !f);
+    if (keep && dict_set(vm, as_dict(out), e->key, VAL_NONE) < 0) err = true;
+  }
+  for (size_t i = 0; i < r->nentries && !err && (op == 0 || op == 3); i++) {
+    DictEntry *e = &r->entries[i];
+    if (e->key.tag == V_ERR) continue;
+    DictEntry *f = dict_find(vm, l, e->key, e->hash, &err);
+    if (err) break;
+    if ((op == 0 || !f) && dict_set(vm, as_dict(out), e->key, VAL_NONE) < 0) err = true;
+  }
+  if (!val_is_err(tmp)) val_decref(tmp);
+  if (err) {
+    val_decref(out);
+    return VAL_ERR;
+  }
+  return out;
+}
+
+static Value s_union(VM *vm, const CallArgs *a) {
+  SELF_SET("union");
+  (void)self;
+  Value cur = val_incref(selfv);
+  for (size_t i = 1; i < a->npos; i++) {
+    Value n = set_combine(vm, cur, a->pos[i], 0);
+    val_decref(cur);
+    if (val_is_err(n)) return n;
+    cur = n;
+  }
+  if (a->npos == 1) {
+    val_decref(cur);
+    return s_copy(vm, a);
+  }
+  return cur;
+}
+
+static Value s_op(VM *vm, const CallArgs *a, const char *name, int op) {
+  SELF_SET(name);
+  (void)self;
+  if (check_args(vm, a, name, 1, 1) < 0) return VAL_ERR;
+  return set_combine(vm, selfv, a->pos[1], op);
+}
+
+static Value s_intersection(VM *vm, const CallArgs *a) { return s_op(vm, a, "intersection", 1); }
+static Value s_difference(VM *vm, const CallArgs *a) { return s_op(vm, a, "difference", 2); }
+static Value s_symdiff(VM *vm, const CallArgs *a) { return s_op(vm, a, "symmetric_difference", 3); }
+
+static Value s_subset_impl(VM *vm, const CallArgs *a, const char *name, bool sup, bool disjoint) {
+  SELF_SET(name);
+  if (check_args(vm, a, name, 1, 1) < 0) return VAL_ERR;
+  Value other = set_new();
+  if (set_add_all(vm, as_dict(other), a->pos[1]) < 0) {
+    val_decref(other);
+    return VAL_ERR;
+  }
+  Dict *x = sup ? as_dict(other) : self;
+  Dict *y = sup ? self : as_dict(other);
+  bool result = true, err = false;
+  for (size_t i = 0; i < x->nentries && !err; i++) {
+    if (x->entries[i].key.tag == V_ERR) continue;
+    DictEntry *f = dict_find(vm, y, x->entries[i].key, x->entries[i].hash, &err);
+    if (err) break;
+    if (disjoint ? f != NULL : f == NULL) {
+      result = false;
+      break;
+    }
+  }
+  val_decref(other);
+  return err ? VAL_ERR : val_bool(result);
+}
+
+static Value s_issubset(VM *vm, const CallArgs *a) { return s_subset_impl(vm, a, "issubset", false, false); }
+static Value s_issuperset(VM *vm, const CallArgs *a) { return s_subset_impl(vm, a, "issuperset", true, false); }
+static Value s_isdisjoint(VM *vm, const CallArgs *a) { return s_subset_impl(vm, a, "isdisjoint", false, true); }
+
+static Value set_new_fn(VM *vm, const CallArgs *a) {
+  if (check_args(vm, a, "set", 0, 1) < 0) return VAL_ERR;
+  Value out = set_new();
+  if (a->npos == 2 && set_add_all(vm, as_dict(out), a->pos[1]) < 0) {
+    val_decref(out);
+    return VAL_ERR;
+  }
+  return out;
+}
+
+/* ---- range and slice ---- */
+
+static Value range_new_fn(VM *vm, const CallArgs *a) {
+  if (a->nkw) return vm_raise(vm, EXC_TypeError, "range() takes no keyword arguments");
+  size_t n = a->npos - 1;
+  if (n < 1 || n > 3) return vm_raise(vm, EXC_TypeError, "range expected 1 to 3 arguments, got %zu", n);
+  int64_t v[3] = {0, 0, 1};
+  for (size_t i = 0; i < n; i++) {
+    if (val_as_index(vm, a->pos[1 + i], &v[i]) < 0) return VAL_ERR;
+  }
+  int64_t start = 0, stop, step = 1;
+  if (n == 1) {
+    stop = v[0];
+  } else {
+    start = v[0];
+    stop = v[1];
+    if (n == 3) step = v[2];
+  }
+  if (step == 0) return vm_raise(vm, EXC_ValueError, "range() arg 3 must not be zero");
+  return range_new(start, stop, step);
+}
+
+static Value slice_new_fn(VM *vm, const CallArgs *a) {
+  size_t n = a->npos - 1;
+  if (n < 1 || n > 3) return vm_raise(vm, EXC_TypeError, "slice expected 1 to 3 arguments, got %zu", n);
+  if (n == 1) return slice_new(VAL_NONE, a->pos[1], VAL_NONE);
+  return slice_new(a->pos[1], a->pos[2], n == 3 ? a->pos[3] : VAL_NONE);
+}
+
+static Value r_index(VM *vm, const CallArgs *a) {
+  Value selfv;
+  SELF_KIND(selfv, K_RANGE, "range", "index");
+  if (check_args(vm, a, "index", 1, 1) < 0) return VAL_ERR;
+  int c = val_contains(vm, selfv, a->pos[1]);
+  if (c < 0) return VAL_ERR;
+  Range *r = (Range *)selfv.u.o;
+  if (!c || a->pos[1].tag != V_INT) return vm_raise(vm, EXC_ValueError, "%lld is not in range", (long long)(a->pos[1].tag == V_INT ? a->pos[1].u.i : 0));
+  return val_int((a->pos[1].u.i - r->start) / r->step);
+}
+
+void types_seq_init(VM *vm) {
+  static const MethodDef list_defs[] = {
+      {"append", l_append}, {"extend", l_extend}, {"insert", l_insert}, {"pop", l_pop},   {"remove", l_remove},
+      {"index", l_index},   {"count", l_count},   {"sort", l_sort},     {"reverse", l_reverse},
+      {"copy", l_copy},     {"clear", l_clear},   {"__new__", list_new_fn},
+  };
+  static const MethodDef tuple_defs[] = {{"index", t_index}, {"count", t_count}, {"__new__", tuple_new_fn}};
+  static const MethodDef dict_defs[] = {
+      {"get", d_get},       {"pop", d_pop},       {"popitem", d_popitem}, {"setdefault", d_setdefault},
+      {"update", d_update}, {"keys", d_keys},     {"values", d_values},   {"items", d_items},
+      {"copy", d_copy},     {"clear", d_clear},   {"fromkeys", d_fromkeys}, {"__new__", dict_new_fn},
+  };
+  static const MethodDef set_defs[] = {
+      {"add", s_add},           {"remove", s_remove},         {"discard", s_discard},     {"pop", s_pop},
+      {"clear", s_clear},       {"copy", s_copy},             {"update", s_update},       {"union", s_union},
+      {"intersection", s_intersection}, {"difference", s_difference}, {"symmetric_difference", s_symdiff},
+      {"issubset", s_issubset}, {"issuperset", s_issuperset}, {"isdisjoint", s_isdisjoint}, {"__new__", set_new_fn},
+  };
+  static const MethodDef range_defs[] = {{"index", r_index}, {"__new__", range_new_fn}};
+  static const MethodDef slice_defs[] = {{"__new__", slice_new_fn}};
+  register_methods(vm, vm->list_class, list_defs, sizeof list_defs / sizeof *list_defs);
+  register_methods(vm, vm->tuple_class, tuple_defs, sizeof tuple_defs / sizeof *tuple_defs);
+  register_methods(vm, vm->dict_class, dict_defs, sizeof dict_defs / sizeof *dict_defs);
+  register_methods(vm, vm->set_class, set_defs, sizeof set_defs / sizeof *set_defs);
+  register_methods(vm, vm->range_class, range_defs, sizeof range_defs / sizeof *range_defs);
+  register_methods(vm, vm->slice_class, slice_defs, sizeof slice_defs / sizeof *slice_defs);
+}

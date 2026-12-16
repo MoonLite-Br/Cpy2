@@ -2,9 +2,8 @@
 
 A small scripting language with Python-inspired syntax, written in C11. Source files end in `.cpi`.
 
-> **Status: pre-alpha (phase 0).** The repository holds the specification, the test backlog and the build/CI
-> scaffolding. The interpreter core arrives in phase 1. For a working interpreter use
-> [Cpy 1.x](https://github.com/MoonLite-Br/Cpy).
+> **Status: pre-alpha (2.0.0-dev).** Lexer/parser/VM and core modules are in-tree; `make check` reports ~115 passes.
+> Still evolving — for the mature 1.x line use [Cpy](https://github.com/MoonLite-Br/Cpy).
 
 ## Build and test
 
@@ -37,3 +36,21 @@ Needs only a C11 compiler and `make` (works with `clang` on Termux).
 - CI must be green: Linux x86_64/arm64, sanitizers, Android NDK build.
 
 Licence: MIT (see `LICENSE`).
+
+
+## Prebuilt binaries
+
+Tagged releases attach:
+
+| Asset | Platform |
+|-------|----------|
+| `cpy2-linux-x86_64.bin` | Linux x86_64 (dynamic) |
+| `cpy2-linux-arm64.bin` | Linux aarch64 (dynamic) |
+| `cpy2-termux-arm64.bin` | Android/Termux aarch64 (NDK) |
+| `cpy2_*-1_amd64.deb` / `arm64.deb` | Debian/Ubuntu |
+
+```sh
+make && sudo make install   # if install target exists
+# or
+./bin/cpy2 -v
+```

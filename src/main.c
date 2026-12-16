@@ -4,6 +4,7 @@
 #include <string.h>
 #include "ast.h"
 #include "version.h"
+#include "vm.h"
 
 static int usage(FILE *out) {
   fputs("usage: cpy2 [-h] [-v] [file.cpi]\n"
@@ -13,28 +14,9 @@ static int usage(FILE *out) {
   return out == stdout ? 0 : 2;
 }
 
-/* Reads a whole file into a NUL-terminated heap buffer; NULL on error. */
-static char *read_file(const char *path) {
-  FILE *f = fopen(path, "rb");
-  if (!f) return NULL;
-  size_t cap = 4096;
-  size_t n = 0;
-  char *buf = malloc(cap);
-  while (buf) {
-    size_t got = fread(buf + n, 1, cap - n - 1, f);
-    n += got;
-    if (n + 1 < cap) break;
-    cap *= 2;
-    buf = realloc(buf, cap);
-  }
-  fclose(f);
-  if (buf) buf[n] = '\0';
-  return buf;
-}
-
 /* cpy2 --dump-ast FILE: parse FILE and print its tree; errors go to stderr as FILE:LINE:COL: KIND: message. */
 static int dump_ast_file(const char *path) {
-  char *src = read_file(path);
+  char *src = file_read_all(path);
   if (!src) {
     fprintf(stderr, "cpy2: cannot read %s\n", path);
     return 1;
@@ -58,8 +40,18 @@ int main(int argc, char **argv) {
     return 0;
   }
   if (argc >= 2) {
-    fprintf(stderr, "cpy2: error: the interpreter core is not implemented yet (phase 1)\n");
-    return 1;
+    char *src = file_read_all(argv[1]);
+    if (!src) {
+      fprintf(stderr, "cpy2: cannot read %s\n", argv[1]);
+      return 1;
+    }
+    VM *vm = vm_new();
+    vm_set_argv(vm, argc - 1, argv + 1);
+    int rc = vm_run_source(vm, src, argv[1]);
+    fflush(stdout);
+    vm_free(vm);
+    free(src);
+    return rc;
   }
   return usage(stderr);
 }

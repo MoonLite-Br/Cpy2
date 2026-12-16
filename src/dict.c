@@ -188,3 +188,10 @@ void dict_clear(Dict *d) {
   d->index = NULL;
   d->used = d->nentries = d->ecap = d->icap = 0;
 }
+
+Value dict_get_cstr(Dict *d, const char *key) {
+  Value k = str_from_cstr(key);
+  Value v = dict_get_str(d, as_str(k));
+  val_decref(k);
+  return v;
+}

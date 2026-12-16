@@ -1,0 +1,52 @@
+import os, sys, time
+base = "tmp_cpy_t19"
+os.makedirs(os.path.join(base, "a", "b"), exist_ok=True)
+path = os.path.join(base, "a", "b", "data.txt")
+with open(path, "w") as f:
+    print(f.name == path, f.mode, f.closed)
+    print(f.write("héllo\nsecond\n"))
+    f.writelines(["x\n", "y"])
+print(f.closed)
+try:
+    f.read()
+except ValueError as e:
+    print(e)
+with open(path) as g:
+    print(repr(g.readline()), repr(g.read(3)), repr(g.read()))
+print(open(path).readlines())
+for n, line in enumerate(open(path), 1):
+    print(n, line.rstrip())
+with open(path, "a") as f:
+    f.write("\nappended")
+print(open(path).read().splitlines()[-1], os.path.getsize(path))
+print(os.listdir(base), os.path.exists(path), os.path.isdir(base), os.path.isfile(base))
+print(os.path.basename(path), os.path.dirname(path), os.path.splitext("x/y.tar.gz"), os.path.split("/a/b/"))
+print(os.path.normpath("a/./b/../c//d"), os.path.isabs("/x"), os.path.isabs("x"))
+try:
+    open(os.path.join(base, "nope.txt"))
+except FileNotFoundError as e:
+    print(type(e).__name__, e.errno, "nope.txt" in str(e))
+try:
+    open(base)
+except IsADirectoryError as e:
+    print("dir", e.errno)
+try:
+    open(path, "x")
+except FileExistsError as e:
+    print("exists")
+try:
+    open(path, "rz")
+except ValueError as e:
+    print(e)
+try:
+    open(path).write("no")
+except OSError as e:
+    print(e)
+os.remove(path)
+os.rmdir(os.path.join(base, "a", "b"))
+os.rmdir(os.path.join(base, "a"))
+os.rmdir(base)
+print(os.path.exists(base), os.getenv("CPY_NO_SUCH_VAR", "dflt"), "PATH" in os.environ)
+t0 = time.perf_counter(); time.sleep(0.01)
+print(time.perf_counter() - t0 >= 0.01, time.time() > 1e9)
+sys.stdout.write("done\n")

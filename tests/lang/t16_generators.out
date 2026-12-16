@@ -1,0 +1,27 @@
+[0, 1, 2] []
+[0, 1, 1, 2, 3, 5, 8, 13, 21, 34]
+got A
+inner returned B
+1 2 10 20
+stop
+1
+cleanup
+caught boom
+1
+generator
+1
+ke 'x'
+30 ['0', '1']
+can't send non-None value to a just-started generator
+generator already executing
+start
+made
+2 [6]
+10 3 True
+[(0, 'x'), (0, 'y'), (1, 'x'), (1, 'y')]
+result ('result',)
+None
+7 None
+finalized
+after del
+finalized at exit

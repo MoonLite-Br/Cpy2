@@ -4,34 +4,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "buf.h"
 #include "vm.h"
-
-/* ---- growable byte buffer ---- */
-
-typedef struct Buf {
-  char *p;
-  size_t len, cap;
-} Buf;
-
-static void buf_add(Buf *b, const char *s, size_t n) {
-  if (b->len + n + 1 > b->cap) {
-    size_t cap = b->cap ? b->cap * 2 : 64;
-    while (cap < b->len + n + 1) cap *= 2;
-    b->p = xrealloc(b->p, cap);
-    b->cap = cap;
-  }
-  memcpy(b->p + b->len, s, n);
-  b->len += n;
-  b->p[b->len] = '\0';
-}
-
-static void buf_cstr(Buf *b, const char *s) { buf_add(b, s, strlen(s)); }
-
-static Value buf_to_str(Buf *b) {
-  Value v = str_new(b->p ? b->p : "", b->len);
-  free(b->p);
-  return v;
-}
 
 /* ---- floats ---- */
 
@@ -45,6 +19,39 @@ Value float_repr(double d) {
   for (; prec <= 17; prec++) {
     snprintf(buf, sizeof buf, "%.*e", prec - 1, d);
     if (strtod(buf, NULL) == d) break;
+    /* the correctly rounded digits may miss while a neighbouring digit string still round-trips
+     * (shortest repr, as in CPython): try last digit +1 and -1 */
+    {
+      char *e = strchr(buf, 'e');
+      int ex = atoi(e + 1);
+      unsigned long long m = 0;
+      for (const char *q = buf; q < e; q++) {
+        if (*q >= '0' && *q <= '9') m = m * 10 + (unsigned long long)(*q - '0');
+      }
+      bool neg = d < 0;
+      bool found = false;
+      for (int k = 0; k < 2 && !found; k++) {
+        unsigned long long mm = k == 0 ? m + 1 : m - 1;
+        char cand[64];
+        snprintf(cand, sizeof cand, "%llue%d", mm, ex - (prec - 1));
+        double v = strtod(cand, NULL);
+        if (neg ? -v == d : v == d) {
+          /* keep the digit count: rewrite mm as d.ddd e ex (mm may have carried to prec+1 digits) */
+          char ds[32];
+          snprintf(ds, sizeof ds, "%llu", mm);
+          size_t len = strlen(ds);
+          int ex2 = ex + (int)len - prec;
+          size_t pos = 0;
+          if (neg) buf[pos++] = '-';
+          buf[pos++] = ds[0];
+          if (len > 1) buf[pos++] = '.';
+          for (size_t i = 1; i < len; i++) buf[pos++] = ds[i];
+          snprintf(buf + pos, sizeof buf - pos, "e%d", ex2);
+          found = true;
+        }
+      }
+      if (found) break;
+    }
   }
   /* buf is d.ddddde[+-]XX; split into digits and exponent */
   char digits[32];
@@ -241,6 +248,10 @@ Value val_repr(VM *vm, Value v) {
           if (!found) r = str_format("<%s object>", i->cls->name->data);
           break;
         }
+        case K_ITER:
+          if (((Iter *)v.u.o)->next == gen_next) r = str_format("<generator object %s>", gen_name((Iter *)v.u.o));
+          else r = str_from_cstr("<iterator object>");
+          break;
         default: r = str_from_cstr("<object>"); break;
       }
   }
