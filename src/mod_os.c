@@ -284,7 +284,8 @@ static Value normalize(const char *path) {
   char **parts = xmalloc((n / 2 + 2) * sizeof *parts);
   size_t np = 0;
   char *copy = strdup(path);
-  for (char *tok = strtok(copy, "/"); tok; tok = strtok(NULL, "/")) {
+  char *save = NULL;
+  for (char *tok = strtok_r(copy, "/", &save); tok; tok = strtok_r(NULL, "/", &save)) {
     if (strcmp(tok, ".") == 0 || !*tok) continue;
     if (strcmp(tok, "..") == 0) {
       if (np && strcmp(parts[np - 1], "..") != 0) {
