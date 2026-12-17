@@ -1,0 +1,9 @@
+[0, 1, 2, 3, 4]
+timeout
+['x', 'KeyError']
+(['cancelled inside', 'seen outside'], True)
+['a in', 'a out', 'b in', 'b out']
+['set', 'woke']
+1275
+got boom
+KeyError 'k'

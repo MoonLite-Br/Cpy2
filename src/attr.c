@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "code.h"
+#include "types.h"
 #include "vm.h"
 
 /* ---- type queries ---- */
@@ -18,10 +19,10 @@ Class *class_of(VM *vm, Value v) {
   }
   switch (v.u.o->kind) {
     case K_STR: return vm->str_class;
-    case K_TUPLE: return vm->tuple_class;
-    case K_LIST: return vm->list_class;
-    case K_DICT: return vm->dict_class;
-    case K_SET: return vm->set_class;
+    case K_TUPLE: return ((Tuple *)v.u.o)->sub.cls ? ((Tuple *)v.u.o)->sub.cls : vm->tuple_class;
+    case K_LIST: return ((List *)v.u.o)->sub.cls ? ((List *)v.u.o)->sub.cls : vm->list_class;
+    case K_DICT: return ((Dict *)v.u.o)->sub.cls ? ((Dict *)v.u.o)->sub.cls : vm->dict_class;
+    case K_SET: return ((Dict *)v.u.o)->sub.cls ? ((Dict *)v.u.o)->sub.cls : vm->set_class;
     case K_RANGE: return vm->range_class;
     case K_SLICE: return vm->slice_class;
     case K_ITER: return ((Iter *)v.u.o)->cls ? ((Iter *)v.u.o)->cls : vm->iterator_class;
@@ -33,6 +34,9 @@ Class *class_of(VM *vm, Value v) {
     case K_CLASS: return vm->type_class;
     case K_INSTANCE: return ((Instance *)v.u.o)->cls;
     case K_MODULE: return vm->module_class;
+    case K_BIGINT: return vm->int_class;
+    case K_BYTES: return vm->bytes_class;
+    case K_BYTEARRAY: return vm->bytearray_class;
   }
   return vm->object_class;
 }
@@ -170,11 +174,8 @@ static Value attr_error(VM *vm, Value obj, Str *name) {
   return vm_raise(vm, EXC_AttributeError, "'%s' object has no attribute '%s'", val_type_name(vm, obj), name->data);
 }
 
-/* A function found on a class becomes a bound method when reached through an instance. */
-static Value bind_if_callable(Value self, Value attr) {
-  if (val_is_obj(attr, K_FUNC) || val_is_obj(attr, K_BUILTIN)) return bound_new(self, attr);
-  return val_incref(attr);
-}
+/* A property found on the class wins over the instance dict (it is a data descriptor). */
+static bool is_property(VM *vm, Value v) { return v.tag == V_OBJ && v.u.o->kind == K_INSTANCE && ((Instance *)v.u.o)->cls == vm->property_class; }
 
 static bool name_is(Str *name, const char *s) { return name->len == strlen(s) && memcmp(name->data, s, name->len) == 0; }
 
@@ -189,7 +190,7 @@ static Value super_getattr(VM *vm, Instance *proxy, Str *name) {
   for (i++; i < start->nmro; i++) {
     Value v = dict_get_str(start->mro[i]->dict, name);
     if (val_is_err(v)) continue;
-    return on_class ? val_incref(v) : bind_if_callable(self, v);
+    return descr_get(vm, v, on_class ? VAL_ERR : self, on_class ? (Class *)self.u.o : start);
   }
   return vm_raise(vm, EXC_AttributeError, "'super' object has no attribute '%s'", name->data);
 }
@@ -198,10 +199,12 @@ Value val_getattr(VM *vm, Value obj, Str *name) {
   if (val_is_obj(obj, K_INSTANCE)) {
     Instance *inst = (Instance *)obj.u.o;
     if (inst->cls == vm->super_class) return super_getattr(vm, inst, name);
+    Value cv = class_lookup(inst->cls, name);
+    if (!val_is_err(cv) && is_property(vm, cv)) return descr_get(vm, cv, obj, inst->cls);
     Value v = dict_get_str(inst->dict, name);
     if (!val_is_err(v)) return val_incref(v);
-    v = class_lookup(inst->cls, name);
-    if (!val_is_err(v)) return bind_if_callable(obj, v);
+    v = cv;
+    if (!val_is_err(v)) return descr_get(vm, v, obj, inst->cls);
     if (name_is(name, "__class__")) return val_incref(val_obj(inst->cls));
     Value ga = class_lookup(inst->cls, vm->names[N_getattr]);
     if (!val_is_err(ga)) return vm_call2(vm, ga, obj, val_obj(name));
@@ -210,7 +213,7 @@ Value val_getattr(VM *vm, Value obj, Str *name) {
   if (val_is_obj(obj, K_CLASS)) {
     Class *cls = (Class *)obj.u.o;
     Value v = class_lookup(cls, name);
-    if (!val_is_err(v)) return val_incref(v);
+    if (!val_is_err(v)) return descr_get(vm, v, VAL_ERR, cls);
     if (name_is(name, "__name__")) return val_incref(val_obj(cls->name));
     if (name_is(name, "__bases__")) return val_incref(val_obj(cls->bases));
     if (name_is(name, "__dict__")) return val_incref(val_obj(cls->dict));
@@ -233,6 +236,12 @@ Value val_getattr(VM *vm, Value obj, Str *name) {
     Value hv = ((Iter *)obj.u.o)->getattr(vm, (Iter *)obj.u.o, name);
     if (!val_is_err(hv) || !val_is_err(vm->exc)) return hv;
   }
+  if (val_is_obj(obj, K_SLICE)) {
+    Slice *sl = (Slice *)obj.u.o;
+    if (name_is(name, "start")) return val_incref(sl->start);
+    if (name_is(name, "stop")) return val_incref(sl->stop);
+    if (name_is(name, "step")) return val_incref(sl->step);
+  }
   if (val_is_obj(obj, K_FUNC) && name_is(name, "__name__")) return val_incref(val_obj(as_func(obj)->name));
   if (val_is_obj(obj, K_BUILTIN) && name_is(name, "__name__")) return str_from_cstr(((Builtin *)obj.u.o)->name);
   if (val_is_obj(obj, K_BOUND)) {
@@ -243,19 +252,37 @@ Value val_getattr(VM *vm, Value obj, Str *name) {
   }
   Class *cls = class_of(vm, obj);
   Value v = class_lookup(cls, name);
-  if (!val_is_err(v)) return bind_if_callable(obj, v);
+  Sub *sb = obj_sub(obj);
+  if (sb && sb->cls) {  /* instance of a user subclass of a builtin container: properties, then its own attributes */
+    if (!val_is_err(v) && is_property(vm, v)) return descr_get(vm, v, obj, cls);
+    if (sb->attrs) {
+      Value av = dict_get_str(sb->attrs, name);
+      if (!val_is_err(av)) return val_incref(av);
+    }
+    if (!val_is_err(v)) return descr_get(vm, v, obj, cls);
+  }
+  if (!val_is_err(v)) return descr_get(vm, v, obj, cls);
   if (name_is(name, "__class__")) return val_incref(val_obj(cls));
   return attr_error(vm, obj, name);
 }
 
 static Dict *writable_dict(Value obj) {
+  Sub *sb = obj_sub(obj);
+  if (sb && sb->cls) {
+    if (!sb->attrs) sb->attrs = (Dict *)dict_new().u.o;
+    return sb->attrs;
+  }
   if (val_is_obj(obj, K_INSTANCE)) return ((Instance *)obj.u.o)->dict;
   if (val_is_obj(obj, K_CLASS)) return ((Class *)obj.u.o)->dict;
   if (val_is_obj(obj, K_MODULE)) return ((ModuleObj *)obj.u.o)->dict;
   return NULL;
 }
 
-int val_setattr(VM *vm, Value obj, Str *name, Value v) {
+static int raw_setattr(VM *vm, Value obj, Str *name, Value v) {
+  if (val_is_obj(obj, K_INSTANCE) || (obj_sub(obj) && obj_sub(obj)->cls)) {
+    Value cv = class_lookup(class_of(vm, obj), name);
+    if (!val_is_err(cv) && is_property(vm, cv)) return descr_set(vm, cv, obj, v, false);
+  }
   Dict *d = writable_dict(obj);
   if (!d) {
     vm_raise(vm, EXC_AttributeError, "'%s' object has no attribute '%s' and no __dict__ for setting new attributes",
@@ -265,7 +292,11 @@ int val_setattr(VM *vm, Value obj, Str *name, Value v) {
   return dict_set_str(d, name, v);
 }
 
-int val_delattr(VM *vm, Value obj, Str *name) {
+static int raw_delattr(VM *vm, Value obj, Str *name) {
+  if (val_is_obj(obj, K_INSTANCE) || (obj_sub(obj) && obj_sub(obj)->cls)) {
+    Value cv = class_lookup(class_of(vm, obj), name);
+    if (!val_is_err(cv) && is_property(vm, cv)) return descr_set(vm, cv, obj, VAL_NONE, true);
+  }
   Dict *d = writable_dict(obj);
   if (!d) {
     attr_error(vm, obj, name);
@@ -277,4 +308,41 @@ int val_delattr(VM *vm, Value obj, Str *name) {
     return -1;
   }
   return r;
+}
+
+/* A user-defined __setattr__/__delattr__ (a Python function found on the class) takes over; object's own is the raw operation. */
+static Value user_hook(VM *vm, Value obj, int name_id) {
+  if (!val_is_obj(obj, K_INSTANCE) || ((Instance *)obj.u.o)->cls == vm->super_class) return VAL_ERR;
+  Value h = class_lookup(((Instance *)obj.u.o)->cls, vm->names[name_id]);
+  return val_is_obj(h, K_FUNC) ? h : VAL_ERR;
+}
+
+int val_setattr(VM *vm, Value obj, Str *name, Value v) {
+  Value h = user_hook(vm, obj, N_setattr_);
+  if (val_is_err(h)) return raw_setattr(vm, obj, name, v);
+  Value args[3] = {obj, val_obj(name), v};
+  Value r = vm_call(vm, h, args, 3, NULL, NULL, 0);
+  if (val_is_err(r)) return -1;
+  val_decref(r);
+  return 0;
+}
+
+int val_delattr(VM *vm, Value obj, Str *name) {
+  Value h = user_hook(vm, obj, N_delattr_);
+  if (val_is_err(h)) return raw_delattr(vm, obj, name);
+  Value args[2] = {obj, val_obj(name)};
+  Value r = vm_call(vm, h, args, 2, NULL, NULL, 0);
+  if (val_is_err(r)) return -1;
+  val_decref(r);
+  return 0;
+}
+
+int val_setattr_raw(VM *vm, Value obj, Str *name, Value v) { return raw_setattr(vm, obj, name, v); }
+int val_delattr_raw(VM *vm, Value obj, Str *name) { return raw_delattr(vm, obj, name); }
+
+Value sub_hook(VM *vm, Value obj, int name_id) {
+  Sub *s = obj_sub(obj);
+  if (!s || !s->cls) return VAL_ERR;
+  Value h = class_lookup(s->cls, vm->names[name_id]);
+  return val_is_obj(h, K_FUNC) ? h : VAL_ERR;
 }

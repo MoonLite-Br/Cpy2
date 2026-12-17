@@ -1,0 +1,64 @@
+b = b"hello \x00\xff'\"\n"
+print(b, len(b), b[0], b[-1], b[1:4], b[::-1])
+print(bytes(3), bytes([65, 66, 67]), bytes("héllo", "utf-8"), bytes(b"abc"))
+print(b"abc" + b"def", b"ab" * 3, 3 * b"x", b"a" < b"b", b"a" == b"a", b"a" == "a")
+print(b"abc" in b"xxabcxx", 98 in b"abc", 200 in b"abc")
+print(list(b"abc"), sum(b"abc"), sorted(b"cab"), tuple(b"hi"))
+print(b"a,b,,c".split(b","), b"  a  b ".split(), b"a,b,c".split(b",", 1), b"a,b,c".rsplit(b",", 1))
+print(b"abc".find(b"c"), b"abc".find(b"x"), b"abcabc".rfind(b"b"), b"abcabc".count(b"bc"), b"abc".index(b"b"))
+print(b"abc".startswith(b"ab"), b"abc".endswith((b"x", b"bc")), b"abc".replace(b"b", b"XX"))
+print(b"  x  ".strip(), b"xxaxx".strip(b"x"), b"abc".upper(), b"ABC".lower(), b"hello world".title(), b"hello".capitalize())
+print(b"-".join([b"a", b"b", b"c"]), b"abc".partition(b"b"), b"abc".rpartition(b"x"))
+print(b"ab".ljust(5, b"."), b"ab".rjust(5), b"ab".center(6, b"*"), b"-42".zfill(6))
+print(b"abc".isalpha(), b"123".isdigit(), b"a1".isalnum(), b" \t".isspace(), b"AB".isupper(), b"ab".islower())
+print(b"\x01\xab".hex(), b"\x01\xab\xcd".hex(":"), bytes.fromhex("de ad be ef"))
+print("héllo €".encode(), "héllo".encode("latin-1"), "abc".encode("ascii"), "a€".encode("ascii", "replace"))
+print(b"h\xc3\xa9llo".decode(), b"\xe9".decode("latin-1"), b"a\xffb".decode("utf-8", "replace"), b"a\xffb".decode("utf-8", "ignore"))
+for bad in (b"\xff", b"\xe2\x82", b"\xe2\x28\xa1"):
+    try:
+        bad.decode()
+    except UnicodeDecodeError as e:
+        print("UDE", e)
+try:
+    "€".encode("ascii")
+except UnicodeEncodeError as e:
+    print("UEE", e)
+try:
+    "x".encode("nope")
+except LookupError as e:
+    print("LE", e)
+b2 = b"a\nb\r\nc"
+print(b2.splitlines(), b2.splitlines(True))
+print(hash(b"abc") == hash(b"abc"), {b"k": 1}[b"k"], b"abc".removeprefix(b"a"), b"abc".removesuffix(b"c"))
+t = bytes.maketrans(b"abc", b"xyz")
+print(b"aabbcc".translate(t), b"aabbcc".translate(None, b"b"))
+ba = bytearray(b"hello")
+ba[0] = 72
+ba.append(33)
+ba.extend(b"??")
+ba += b"!"
+print(ba, len(ba), ba.pop(), ba.pop(0), ba)
+ba.insert(1, 69)
+ba.remove(63)
+ba.reverse()
+print(ba, ba.copy() == ba, bytes(ba), bytearray(b"x") == b"x")
+ba[1:3] = b"ABCD"
+print(ba)
+del ba[0]
+del ba[::2]
+print(ba)
+ba2 = bytearray(5)
+ba2[::2] = b"xyz"
+print(ba2, bytearray("hi", "utf-8"), bytearray([1, 2]), bytearray(b"ab").upper())
+ba2.clear()
+print(ba2, not ba2, bool(b""), bool(b"a"))
+for bad in (lambda: bytes(-1), lambda: bytes([256]), lambda: b"a" + "b", lambda: b"abc"[5], lambda: hash(bytearray()),
+            lambda: bytes("x"), lambda: bytes(1.5), lambda: b"a".join(["x"]), lambda: b"x".split(b""), lambda: bytes.fromhex("zz"), lambda: 300 in b"a"):
+    try:
+        bad()
+    except Exception as e:
+        print(type(e).__name__, e)
+print(isinstance(b"", bytes), isinstance(bytearray(), bytearray), type(b"").__name__, type(bytearray()).__name__)
+x, y = b"ab"
+print(x, y, str(b"q"), repr(bytearray(b"q")), b"it's", b'say "hi"', b"both '\"")
+print(f"{b'a'}", [b"a", bytearray(b"b")], {b"a": b"b"})

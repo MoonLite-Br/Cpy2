@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "bigint.h"
 #include "buf.h"
 #include "vm.h"
 
@@ -174,8 +175,14 @@ static Value repr_dict(VM *vm, Dict *d) {
 }
 
 static Value repr_set(VM *vm, Dict *d) {
-  if (d->used == 0) return str_from_cstr("set()");
+  const char *nm = d->sub.cls ? d->sub.cls->name->data : "set";
+  bool plain = strcmp(nm, "set") == 0;
+  if (d->used == 0) return str_format("%s()", nm);
   Buf b = {0};
+  if (!plain) {
+    buf_cstr(&b, nm);
+    buf_cstr(&b, "(");
+  }
   buf_cstr(&b, "{");
   bool first = true;
   for (size_t i = 0; i < d->nentries; i++) {
@@ -191,7 +198,7 @@ static Value repr_set(VM *vm, Dict *d) {
     buf_add(&b, as_str(k)->data, as_str(k)->len);
     val_decref(k);
   }
-  buf_cstr(&b, "}");
+  buf_cstr(&b, plain ? "}" : "})");
   return buf_to_str(&b);
 }
 
@@ -208,7 +215,12 @@ static Value user_str_method(VM *vm, Value v, NameId id, bool *found) {
   return r;
 }
 
-Value val_repr(VM *vm, Value v) {
+static Value repr_impl(VM *vm, Value v, bool use_hook);
+
+Value val_repr(VM *vm, Value v) { return repr_impl(vm, v, true); }
+Value val_repr_raw(VM *vm, Value v) { return repr_impl(vm, v, false); }
+
+static Value repr_impl(VM *vm, Value v, bool use_hook) {
   if (vm->depth > vm->max_depth - 20) return vm_raise(vm, EXC_RecursionError, "maximum recursion depth exceeded while getting the repr of an object");
   vm->depth++;
   Value r;
@@ -219,6 +231,18 @@ Value val_repr(VM *vm, Value v) {
     case V_FLOAT: r = float_repr(v.u.d); break;
     case V_ERR: r = str_from_cstr("<error>"); break;
     default:
+      {
+        Value rh = use_hook ? sub_hook(vm, v, N_repr) : VAL_ERR;
+        if (!val_is_err(rh)) {
+          r = vm_call1(vm, rh, v);
+          if (!val_is_err(r) && !val_is_str(r)) {
+            val_decref(r);
+            r = vm_raise(vm, EXC_TypeError, "__repr__ returned non-string");
+          }
+          vm->depth--;
+          return r;
+        }
+      }
       switch (v.u.o->kind) {
         case K_STR: {
           Buf b = {0};
@@ -226,6 +250,8 @@ Value val_repr(VM *vm, Value v) {
           r = buf_to_str(&b);
           break;
         }
+        case K_BIGINT: r = big_to_str(v, 10, "", false); break;
+        case K_BYTES: case K_BYTEARRAY: r = bytes_repr(as_bytes(v)); break;
         case K_TUPLE: r = repr_items(vm, as_tuple(v)->items, as_tuple(v)->n, "(", ")", true); break;
         case K_LIST: r = repr_items(vm, as_list(v)->items, as_list(v)->n, "[", "]", false); break;
         case K_DICT: r = repr_dict(vm, as_dict(v)); break;
@@ -265,6 +291,15 @@ Value val_str(VM *vm, Value v) {
     bool found;
     Value r = user_str_method(vm, v, N_str, &found);
     if (found) return r;
+  }
+  Value sh = sub_hook(vm, v, N_str);
+  if (!val_is_err(sh)) {
+    Value r = vm_call1(vm, sh, v);
+    if (!val_is_err(r) && !val_is_str(r)) {
+      val_decref(r);
+      return vm_raise(vm, EXC_TypeError, "__str__ returned non-string");
+    }
+    return r;
   }
   return val_repr(vm, v);
 }

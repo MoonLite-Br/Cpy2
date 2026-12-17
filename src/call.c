@@ -48,7 +48,7 @@ static Value type_error_args(VM *vm, const Func *fn, const char *fmt, ...) {
   va_start(ap, fmt);
   vsnprintf(msg, sizeof msg, fmt, ap);
   va_end(ap);
-  return vm_raise(vm, EXC_TypeError, "%s() %s", fn->name->data, msg);
+  return vm_raise(vm, EXC_TypeError, "%s() %s", fn->code->qualname->data, msg);
 }
 
 /* Joins names as 'a', 'b' and 'c' the way CPython words missing-argument errors. */
@@ -177,8 +177,27 @@ InvokeResult invoke(VM *vm, Value fn, Value *args, size_t n, Str **kwn, Value *k
       case K_FUNC: {
         Frame *f = frame_new_func(vm, as_func(fn), args, n, kwn, kwv, nkw);
         if (!f) return INV_ERROR;
-        if (f->code->flags & CO_GENERATOR) {
+        if (f->code->flags & (CO_GENERATOR | CO_COROUTINE)) {
           *out = gen_new(vm, f);
+          if (f->code->flags & CO_ASYNC_GEN) {
+            Value mod = import_name(vm, "_asyncgen", 0, VAL_NONE, NULL);
+            if (val_is_err(mod)) {
+              val_decref(*out);
+              return INV_ERROR;
+            }
+            Value ctor = val_getattr(vm, mod, vm->names[N_asyncgen_ctor]);
+            val_decref(mod);
+            if (val_is_err(ctor)) {
+              val_decref(*out);
+              return INV_ERROR;
+            }
+            Value gen = *out;
+            *out = vm_call(vm, ctor, &gen, 1, NULL, NULL, 0);
+            val_decref(ctor);
+            val_decref(gen);
+            return val_is_err(*out) ? INV_ERROR : INV_VALUE;
+          }
+          if (f->code->flags & CO_COROUTINE) ((Iter *)out->u.o)->cls = vm->coroutine_class;
           return INV_VALUE;
         }
         return push_frame(vm, f);
@@ -262,16 +281,62 @@ Value vm_call2(VM *vm, Value fn, Value a, Value b) {
 
 /* ---- classes ---- */
 
+/* Calls init(inst, *args); consumes inst on failure and returns it on success. */
+static Value run_init(VM *vm, Value inst, Value init, Value *args, size_t n, Str **kwn, Value *kwv, size_t nkw) {
+  Value local[9];
+  Value *buf = n + 1 <= 9 ? local : xmalloc((n + 1) * sizeof *buf);
+  buf[0] = inst;
+  for (size_t i = 0; i < n; i++) buf[i + 1] = args[i];
+  Value r = vm_call(vm, init, buf, n + 1, kwn, kwv, nkw);
+  if (buf != local) free(buf);
+  if (val_is_err(r)) {
+    val_decref(inst);
+    return VAL_ERR;
+  }
+  if (r.tag != V_NONE) {
+    val_decref(inst);
+    Value e = vm_raise(vm, EXC_TypeError, "__init__() should return None, not '%s'", val_type_name(vm, r));
+    val_decref(r);
+    return e;
+  }
+  return inst;
+}
+
+/* A user-defined __new__(cls, *args): the result gets __init__ only if it is an instance of cls. */
+static Value type_call_user_new(VM *vm, Class *cls, Value nw, Value *args, size_t n, Str **kwn, Value *kwv, size_t nkw) {
+  Value local[9];
+  Value *buf = n + 1 <= 9 ? local : xmalloc((n + 1) * sizeof *buf);
+  buf[0] = val_obj(cls);
+  for (size_t i = 0; i < n; i++) buf[i + 1] = args[i];
+  Value r = vm_call(vm, nw, buf, n + 1, kwn, kwv, nkw);
+  if (buf != local) free(buf);
+  if (val_is_err(r)) return r;
+  if (!val_isinstance(vm, r, cls)) return r;
+  Value init = class_lookup(cls, vm->names[N_init]);
+  if (val_is_err(init) || !val_is_obj(init, K_FUNC)) return r;
+  return run_init(vm, r, init, args, n, kwn, kwv, nkw);
+}
+
 Value type_call(VM *vm, Class *cls, Value *args, size_t n, Str **kwn, Value *kwv, size_t nkw) {
   Value nw = class_lookup(cls, vm->names[N_new]);
+  if (!val_is_err(nw) && val_is_obj(nw, K_FUNC)) return type_call_user_new(vm, cls, nw, args, n, kwn, kwv, nkw);
   if (!val_is_err(nw) && val_is_obj(nw, K_BUILTIN)) {
+    Value uinit = class_lookup(cls, vm->names[N_init]);
+    bool user_init = !val_is_err(uinit) && val_is_obj(uinit, K_FUNC);
     Value local[9];
     Value *buf = n + 1 <= 9 ? local : xmalloc((n + 1) * sizeof *buf);
     buf[0] = val_obj(cls);
-    for (size_t i = 0; i < n; i++) buf[i + 1] = args[i];
-    CallArgs ca = {buf, n + 1, kwv, kwn, nkw};
+    size_t nn = user_init ? 0 : n;  /* a user __init__ receives the arguments, the builtin __new__ gets none */
+    for (size_t i = 0; i < nn; i++) buf[i + 1] = args[i];
+    CallArgs ca = {buf, nn + 1, user_init ? NULL : kwv, user_init ? NULL : kwn, user_init ? 0 : nkw};
     Value r = ((Builtin *)nw.u.o)->fn(vm, &ca);
     if (buf != local) free(buf);
+    if (val_is_err(r)) return r;
+    Sub *s = r.tag == V_OBJ ? obj_sub(r) : NULL;
+    if (s && class_of(vm, r) != cls) {
+      s->cls = (Class *)val_incref(val_obj(cls)).u.o;
+    }
+    if (user_init) return run_init(vm, r, uinit, args, n, kwn, kwv, nkw);
     return r;
   }
   Value inst = instance_new(cls);

@@ -18,6 +18,15 @@ void types_num_init(VM *vm);
 void types_object_init(VM *vm);
 void types_gen_init(VM *vm);
 void types_io_init(VM *vm);
+void types_bytes_init(VM *vm);
+void types_descr_init(VM *vm);
+
+/* descriptors (descr.c): staticmethod, classmethod, property */
+enum { DESCR_STATIC, DESCR_CLASS, DESCR_PROPERTY };
+bool descr_is(VM *vm, Value v, int which);
+/* Result of reading `attr` (found on a class) through obj (VAL_ERR for access through the class itself). */
+Value descr_get(VM *vm, Value attr, Value obj, Class *cls);
+int descr_set(VM *vm, Value attr, Value obj, Value v, bool del);
 
 /* ---- files and errors ---- */
 Value vm_raise_oserror(VM *vm, int err, const char *filename);  /* raises the OSError subclass matching errno */
@@ -48,6 +57,7 @@ uint32_t u8_decode(const char *s, size_t len, size_t *i);
 /* seq helpers */
 int list_sort(VM *vm, List *l, Value key, bool reverse);
 Value set_combine(VM *vm, Value left, Value right, int op);  /* 0 union, 1 intersection, 2 difference, 3 symmetric difference */
+int dict_update_from(VM *vm, Dict *self, Value src);  /* dict.update(src) semantics; -1 on error */
 int check_args(VM *vm, const CallArgs *a, const char *name, size_t min, size_t max);  /* counts exclude self */
 
 /* argument helpers for native functions */

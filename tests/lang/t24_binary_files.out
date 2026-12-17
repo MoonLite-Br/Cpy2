@@ -1,0 +1,8 @@
+7 3 wb
+b'\x00\x01\xff' b'abc\n' b'xyz1\n2\n' b''
+[b'\x00\x01\xffabc\n', b'xyz1\n', b'2\n']
+[7, 5, 2] 14
+17 b'end' b'\x00\x01\xff'
+TypeError a bytes-like object is required, not 'str'
+TypeError write() argument must be str, not bytes
+ValueError binary mode doesn't take an encoding argument

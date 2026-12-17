@@ -16,6 +16,7 @@
   X(GeneratorExit, BaseException) \
   X(SystemExit, BaseException) \
   X(StopIteration, Exception) \
+  X(StopAsyncIteration, Exception) \
   X(ArithmeticError, Exception) \
   X(ZeroDivisionError, ArithmeticError) \
   X(OverflowError, ArithmeticError) \
@@ -34,6 +35,7 @@
   X(FileNotFoundError, OSError) \
   X(FileExistsError, OSError) \
   X(PermissionError, OSError) \
+  X(TimeoutError, OSError) \
   X(IsADirectoryError, OSError) \
   X(NotADirectoryError, OSError) \
   X(RuntimeError, Exception) \
@@ -43,7 +45,9 @@
   X(IndentationError, SyntaxError) \
   X(TypeError, Exception) \
   X(ValueError, Exception) \
-  X(UnicodeError, ValueError)
+  X(UnicodeError, ValueError) \
+  X(UnicodeDecodeError, UnicodeError) \
+  X(UnicodeEncodeError, UnicodeError)
 
 /* Interned special-method and attribute names. */
 #define NAME_LIST(X) \
@@ -53,10 +57,11 @@
   X(bool, "__bool__") X(name, "__name__") X(class_, "__class__") X(args, "args") X(main, "__main__") \
   X(neg, "__neg__") X(pos, "__pos__") X(invert, "__invert__") X(getattr, "__getattr__") \
   X(enter, "__enter__") X(exit, "__exit__") X(builtins, "__builtins__") X(doc, "__doc__") \
-  X(self_, "self") X(build_class, "__build_class__") X(module, "__module__") X(qualname, "__qualname__") \
+  X(self_, "self") X(build_class, "__build_class__") X(module, "__module__") X(qualname, "__qualname__") X(await, "__await__") X(aenter, "__aenter__") X(aexit, "__aexit__") X(aiter, "__aiter__") X(anext, "__anext__") X(asyncgen_ctor, "_AsyncGen") X(value, "value") \
   X(new, "__new__") X(dict_, "__dict__") X(cause, "__cause__") X(context, "__context__") X(suppress_context, "__suppress_context__") \
   X(traceback, "__traceback__") \
-  X(self_attr, "__self__") X(thisclass, "__thisclass__")
+  X(self_attr, "__self__") X(thisclass, "__thisclass__") \
+  X(setattr_, "__setattr__") X(delattr_, "__delattr__") X(missing, "__missing__")
 
 typedef enum NameId {
 #define X(id, text) N_##id,
@@ -114,7 +119,7 @@ struct VM {
   Class *type_class;
   Class *int_class, *float_class, *bool_class, *str_class, *list_class, *tuple_class, *dict_class;
   Class *set_class, *none_class, *range_class, *slice_class, *function_class, *builtin_class;
-  Class *file_class, *method_class, *cell_class, *code_class, *module_class, *iterator_class, *super_class, *generator_class;
+  Class *file_class, *method_class, *cell_class, *code_class, *module_class, *iterator_class, *super_class, *generator_class, *bytes_class, *bytearray_class, *staticmethod_class, *classmethod_class, *property_class, *frozenset_class, *coroutine_class, *asyncgen_wrapped_class;
   Class *exc_class[EXC_COUNT];
   Str *names[N_COUNT];
   Str *binop_names[13];   /* __add__ ... indexed by BinOp */
@@ -122,6 +127,7 @@ struct VM {
   Str *ibinop_names[13];  /* __iadd__ ... */
   Str *cmp_names[6];      /* __eq__ __ne__ __lt__ __le__ __gt__ __ge__ indexed by CmpOp (C_EQ..C_GE) */
   Value not_implemented;
+  Value ellipsis;
   const char *argv0;
 };
 
@@ -155,6 +161,7 @@ Value vm_run_code(VM *vm, Code *code, Dict *globals, Dict *locals);
 Class *class_of(VM *vm, Value v);                 /* borrowed */
 int val_truthy(VM *vm, Value v);                  /* 0/1, -1 on error */
 Value val_repr(VM *vm, Value v);
+Value val_repr_raw(VM *vm, Value v);  /* skips a user __repr__ on a container subclass */
 Value val_str(VM *vm, Value v);
 Value float_repr(double d);
 int val_eq(VM *vm, Value a, Value b);             /* 0/1, -1 on error */
@@ -166,6 +173,32 @@ Value val_getattr(VM *vm, Value obj, Str *name);
 int val_setattr(VM *vm, Value obj, Str *name, Value v);
 int val_delattr(VM *vm, Value obj, Str *name);
 Value val_getitem(VM *vm, Value obj, Value key);
+/* The *_raw variants skip user overrides on tuple/list/dict/set subclasses (what the native dunder methods call). */
+Value val_getitem_raw(VM *vm, Value obj, Value key);
+int val_setitem_raw(VM *vm, Value obj, Value key, Value v);
+int val_delitem_raw(VM *vm, Value obj, Value key);
+int val_contains_raw(VM *vm, Value container, Value item);
+Value val_iter_raw(VM *vm, Value v);
+int64_t val_len_raw(VM *vm, Value v);
+/* A Python function defined on a builtin-container subclass under the given NAME_LIST id, else VAL_ERR. */
+Value sub_hook(VM *vm, Value obj, int name_id);
+/* bytes and bytearray (bytes.c) */
+struct Buf;
+int64_t bytes_hash(Bytes *b);
+int bytes_cmp(const Bytes *a, const Bytes *b);
+Value bytes_repr(const Bytes *b);
+Value bytes_concat(Value a, Value b);
+Value bytes_repeat(VM *vm, Value a, int64_t n);
+void bytes_iadd(Value a, Value b);  /* bytearray += bytes-like, in place */
+Value bytes_getitem(VM *vm, Value obj, Value key);
+int bytes_setitem(VM *vm, Value obj, Value key, Value v);
+int bytes_delitem(VM *vm, Value obj, Value key);
+int bytes_contains(VM *vm, Value c, Value item);
+Value bytes_iter(Value v);
+/* Appends the bytes of a bytes-like object or an iterable of ints to out; -1 with an exception on failure. */
+int bytes_collect(VM *vm, Value src, struct Buf *out);
+int val_setattr_raw(VM *vm, Value obj, Str *name, Value v);  /* skips a user __setattr__ */
+int val_delattr_raw(VM *vm, Value obj, Str *name);
 int val_setitem(VM *vm, Value obj, Value key, Value v);
 int val_delitem(VM *vm, Value obj, Value key);
 int val_contains(VM *vm, Value container, Value item);  /* 0/1, -1 on error */

@@ -1,0 +1,43 @@
+b'hello \x00\xff\'"\n' 11 104 10 b'ell' b'\n"\'\xff\x00 olleh'
+b'\x00\x00\x00' b'ABC' b'h\xc3\xa9llo' b'abc'
+b'abcdef' b'ababab' b'xxx' True True False
+True True False
+[97, 98, 99] 294 [97, 98, 99] (104, 105)
+[b'a', b'b', b'', b'c'] [b'a', b'b'] [b'a', b'b,c'] [b'a,b', b'c']
+2 -1 4 2 1
+True True b'aXXc'
+b'x' b'a' b'ABC' b'abc' b'Hello World' b'Hello'
+b'a-b-c' (b'a', b'b', b'c') (b'', b'', b'abc')
+b'ab...' b'   ab' b'**ab**' b'-00042'
+True True True True True True
+01ab 01:ab:cd b'\xde\xad\xbe\xef'
+b'h\xc3\xa9llo \xe2\x82\xac' b'h\xe9llo' b'abc' b'a?'
+héllo é a�b ab
+UDE 'utf-8' codec can't decode byte 0xff in position 0: invalid start byte
+UDE 'utf-8' codec can't decode bytes in position 0-1: unexpected end of data
+UDE 'utf-8' codec can't decode byte 0xe2 in position 0: invalid continuation byte
+UEE 'ascii' codec can't encode character '\u20ac' in position 0: ordinal not in range(128)
+LE unknown encoding: nope
+[b'a', b'b', b'c'] [b'a\n', b'b\r\n', b'c']
+True 1 b'bc' b'ab'
+b'xxyyzz' b'aacc'
+bytearray(b'ello!??') 9 33 72 bytearray(b'ello!??')
+bytearray(b'?!ollEe') True b'?!ollEe' True
+bytearray(b'?ABCDllEe')
+bytearray(b'BDle')
+bytearray(b'x\x00y\x00z') bytearray(b'hi') bytearray(b'\x01\x02') bytearray(b'AB')
+bytearray(b'') True False True
+ValueError negative count
+ValueError bytes must be in range(0, 256)
+TypeError can't concat str to bytes
+IndexError index out of range
+TypeError unhashable type: 'bytearray'
+TypeError string argument without an encoding
+TypeError cannot convert 'float' object to bytes
+TypeError sequence item 0: expected a bytes-like object, str found
+ValueError empty separator
+ValueError non-hexadecimal number found in fromhex() arg at position 0
+ValueError byte must be in range(0, 256)
+True True bytes bytearray
+97 98 b'q' bytearray(b'q') b"it's" b'say "hi"' b'both \'"'
+b'a' [b'a', bytearray(b'b')] {b'a': b'b'}

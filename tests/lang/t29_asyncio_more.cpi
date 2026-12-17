@@ -1,0 +1,117 @@
+import asyncio
+
+async def producer(q, n):
+    for i in range(n):
+        await q.put(i)
+        await asyncio.sleep(0)
+    await q.put(None)
+
+async def consumer(q):
+    got = []
+    while True:
+        item = await q.get()
+        if item is None:
+            return got
+        got.append(item)
+
+async def queue_demo():
+    q = asyncio.Queue(maxsize=2)
+    p = asyncio.create_task(producer(q, 5))
+    got = await consumer(q)
+    await p
+    return got
+
+print(asyncio.run(queue_demo()))
+
+async def slow():
+    await asyncio.sleep(5)
+    return "late"
+
+async def timeout_demo():
+    try:
+        await asyncio.wait_for(slow(), 0.01)
+    except asyncio.TimeoutError:
+        return "timeout"
+    return "no"
+
+print(asyncio.run(timeout_demo()))
+
+async def bad():
+    raise KeyError("k")
+
+async def gather_exc():
+    r = await asyncio.gather(asyncio.sleep(0, "x"), bad(), return_exceptions=True)
+    return [type(x).__name__ if isinstance(x, BaseException) else x for x in r]
+
+print(asyncio.run(gather_exc()))
+
+async def cancel_demo():
+    async def victim():
+        try:
+            await asyncio.sleep(10)
+        except asyncio.CancelledError:
+            log.append("cancelled inside")
+            raise
+    log = []
+    t = asyncio.create_task(victim())
+    await asyncio.sleep(0)
+    t.cancel()
+    try:
+        await t
+    except asyncio.CancelledError:
+        log.append("seen outside")
+    return log, t.cancelled()
+
+print(asyncio.run(cancel_demo()))
+
+async def lock_demo():
+    lock = asyncio.Lock()
+    order = []
+    async def w(name):
+        await lock.acquire()
+        order.append(name + " in")
+        await asyncio.sleep(0.001)
+        order.append(name + " out")
+        lock.release()
+    await asyncio.gather(w("a"), w("b"))
+    return order
+
+print(asyncio.run(lock_demo()))
+
+async def event_demo():
+    ev = asyncio.Event()
+    out = []
+    async def waiter():
+        await ev.wait()
+        out.append("woke")
+    t = asyncio.create_task(waiter())
+    await asyncio.sleep(0)
+    out.append("set")
+    ev.set()
+    await t
+    return out
+
+print(asyncio.run(event_demo()))
+
+async def nested():
+    async def inner(n):
+        if n == 0:
+            return 0
+        return n + await inner(n - 1)
+    return await inner(50)
+
+print(asyncio.run(nested()))
+
+async def exc_prop():
+    async def f():
+        raise ValueError("boom")
+    try:
+        await f()
+    except ValueError as e:
+        return "got " + str(e)
+
+print(asyncio.run(exc_prop()))
+try:
+    asyncio.run(bad())
+except KeyError as e:
+    print("KeyError", e)

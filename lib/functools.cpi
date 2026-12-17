@@ -1,0 +1,130 @@
+"""functools - higher-order functions written in Cpy."""
+
+_MISSING = object()
+
+
+def reduce(function, iterable, initial=_MISSING):
+    it = iter(iterable)
+    if initial is _MISSING:
+        try:
+            value = next(it)
+        except StopIteration:
+            raise TypeError("reduce() of empty iterable with no initial value")
+    else:
+        value = initial
+    for x in it:
+        value = function(value, x)
+    return value
+
+
+class partial:
+    def __init__(self, func, *args, **kwargs):
+        self.func = func
+        self.args = args
+        self.keywords = kwargs
+
+    def __call__(self, *args, **kwargs):
+        kw = dict(self.keywords)
+        kw.update(kwargs)
+        return self.func(*self.args, *args, **kw)
+
+    def __repr__(self):
+        return "functools.partial(" + repr(self.func) + ")"
+
+
+def cmp_to_key(mycmp):
+    class K:
+        def __init__(self, obj):
+            self.obj = obj
+
+        def __lt__(self, other):
+            return mycmp(self.obj, other.obj) < 0
+
+        def __gt__(self, other):
+            return mycmp(self.obj, other.obj) > 0
+
+        def __eq__(self, other):
+            return mycmp(self.obj, other.obj) == 0
+
+        def __le__(self, other):
+            return mycmp(self.obj, other.obj) <= 0
+
+        def __ge__(self, other):
+            return mycmp(self.obj, other.obj) >= 0
+
+    return K
+
+
+class _CacheInfo(tuple):
+    pass
+
+
+class _LruWrapper:
+    def __init__(self, func, maxsize):
+        self.__wrapped__ = func
+        self.__name__ = func.__name__
+        self._maxsize = maxsize
+        self._cache = {}
+        self._hits = 0
+        self._misses = 0
+
+    def __call__(self, *args, **kwargs):
+        key = (args, tuple(sorted(kwargs.items()))) if kwargs else args
+        cache = self._cache
+        if key in cache:
+            self._hits += 1
+            value = cache.pop(key)
+            cache[key] = value
+            return value
+        self._misses += 1
+        value = self.__wrapped__(*args, **kwargs)
+        cache[key] = value
+        if self._maxsize is not None and len(cache) > self._maxsize:
+            del cache[next(iter(cache))]
+        return value
+
+    def cache_info(self):
+        return _make_info(self._hits, self._misses, self._maxsize, len(self._cache))
+
+    def cache_clear(self):
+        self._cache.clear()
+        self._hits = 0
+        self._misses = 0
+
+
+def _make_info(hits, misses, maxsize, currsize):
+    from collections import namedtuple
+    return namedtuple("CacheInfo", "hits misses maxsize currsize")(hits, misses, maxsize, currsize)
+
+
+def lru_cache(maxsize=128, typed=False):
+    if callable(maxsize):
+        return _LruWrapper(maxsize, 128)
+
+    def decorate(func):
+        return _LruWrapper(func, maxsize)
+
+    return decorate
+
+
+def cache(func):
+    return _LruWrapper(func, None)
+
+
+def wraps(wrapped):
+    def decorate(wrapper):
+        return wrapper
+
+    return decorate
+
+
+def total_ordering(cls):
+    d = cls.__dict__
+    if "__lt__" in d:
+        if "__gt__" not in d:
+            cls.__gt__ = lambda a, b: not (a < b) and a != b
+        if "__le__" not in d:
+            cls.__le__ = lambda a, b: a < b or a == b
+        if "__ge__" not in d:
+            cls.__ge__ = lambda a, b: not (a < b)
+    return cls

@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "bigint.h"
 #include "code.h"
 #include "opcode.h"
 #include "scope.h"
@@ -48,6 +49,7 @@ typedef struct Unit {
   int depth, maxdepth;
   int line;
   long none_const;
+  char *qual;  /* qualified name of the function or class compiled in this unit; NULL for the module */
 } Unit;
 
 typedef struct Compiler {
@@ -69,6 +71,17 @@ static void cfail(Compiler *c, int line, const char *msg) {
 
 /* ---- unit management ---- */
 
+/* __qualname__ of something named `name` defined inside the current unit. */
+static char *make_qual(const Compiler *c, const char *name) {
+  const Unit *o = c->unit;
+  const char *mid = "";
+  if (o && o->qual) mid = o->scope->kind == SC_FUNCTION ? ".<locals>." : ".";
+  size_t n = strlen(name) + strlen(mid) + (o && o->qual ? strlen(o->qual) : 0) + 1;
+  char *q = xmalloc(n);
+  snprintf(q, n, "%s%s%s", o && o->qual ? o->qual : "", mid, name);
+  return q;
+}
+
 static Unit *unit_new(Compiler *c, Scope *scope) {
   Unit *u = xcalloc(sizeof *u);
   u->parent = c->unit;
@@ -89,6 +102,7 @@ static void fblock_free(FBlock *f) {
 
 static void unit_free(Compiler *c, Unit *u) {
   c->unit = u->parent;
+  free(u->qual);
   val_decref(u->consts);
   val_decref(u->const_idx);
   val_decref(u->names);
@@ -105,15 +119,17 @@ static int stack_effect(Opcode op, uint32_t arg) {
   switch (op) {
     case OP_YIELD_VALUE: case OP_SEND:
     case OP_NOP: case OP_SWAP: case OP_DELETE_FAST: case OP_DELETE_NAME: case OP_DELETE_GLOBAL: case OP_DELETE_DEREF:
-    case OP_LOAD_ATTR: case OP_UNARY_OP: case OP_LIST_TO_TUPLE: case OP_GET_ITER: case OP_JUMP: case OP_CHECK_EXC_MATCH:
+    case OP_LOAD_ATTR: case OP_UNARY_OP: case OP_LIST_TO_TUPLE: case OP_GET_ITER: case OP_GET_AWAITABLE: case OP_GET_AITER: case OP_END_ASYNC_FOR: case OP_JUMP: case OP_CHECK_EXC_MATCH:
       return 0;
     case OP_POP_TOP: case OP_STORE_FAST: case OP_STORE_NAME: case OP_STORE_GLOBAL: case OP_STORE_DEREF:
     case OP_DELETE_ATTR: case OP_BINARY_OP: case OP_INPLACE_OP: case OP_COMPARE_OP: case OP_BINARY_SUBSCR:
     case OP_LIST_APPEND: case OP_SET_ADD: case OP_LIST_EXTEND: case OP_SET_UPDATE: case OP_DICT_UPDATE:
     case OP_POP_JUMP_IF_FALSE: case OP_POP_JUMP_IF_TRUE: case OP_JUMP_IF_FALSE_OR_POP: case OP_JUMP_IF_TRUE_OR_POP:
-    case OP_RETURN_VALUE: case OP_RERAISE: case OP_POP_EXCEPT: case OP_WITH_EXIT:
+    case OP_RETURN_VALUE: case OP_RERAISE: case OP_POP_EXCEPT:
     case OP_IMPORT_NAME: case OP_IMPORT_STAR:
       return -1;
+    case OP_WITH_EXIT: return arg ? 0 : -1;
+    case OP_GET_ANEXT:
     case OP_COPY: case OP_LOAD_CONST: case OP_LOAD_FAST: case OP_LOAD_NAME: case OP_LOAD_GLOBAL: case OP_LOAD_DEREF:
     case OP_IMPORT_FROM: case OP_BEFORE_WITH: case OP_WITH_EXCEPT_START:
     case OP_LOAD_CLOSURE: case OP_LOAD_METHOD: case OP_FOR_ITER: case OP_PUSH_EXC_INFO: case OP_LOAD_BUILD_CLASS:
@@ -256,12 +272,9 @@ static void compile_function_value(Compiler *c, const Node *node, const Params *
                                    const Node *expr_body, const char *name);
 
 static void compile_const_int(Compiler *c, const Node *n) {
-  if (n->u.num.big) {
-    cfail(c, n->line, "integer literal too large (big integers arrive in a later phase)");
-    return;
-  }
-  Value v = val_int(n->u.num.i);
+  Value v = n->u.num.big ? big_from_digits(n->u.num.big, strlen(n->u.num.big), 10, false) : val_int(n->u.num.i);
   emit_const(c, v, true);
+  val_decref(v);
 }
 
 static void compile_fstring(Compiler *c, const Node *n) {
@@ -384,6 +397,8 @@ static void compile_compare(Compiler *c, const Node *n) {
   free(cleanup);
 }
 
+static void emit_await(Compiler *c);
+
 static void compile_comprehension(Compiler *c, const Node *n) {
   const CompInfo *ci = &n->u.comp;
   Scope *cs = symtable_scope(c->st, n);
@@ -397,16 +412,25 @@ static void compile_comprehension(Compiler *c, const Node *n) {
   size_t ngens = ci->ngens;
   uint32_t *loops = xmalloc(ngens * sizeof *loops);
   size_t *exits = xmalloc(ngens * sizeof *exits);
+  int *depths = xmalloc(ngens * sizeof *depths);
+  uint32_t *aends = xmalloc(ngens * sizeof *aends);
   for (size_t g = 0; g < ngens; g++) {
     const Comprehension *cg = &ci->gens[g];
     if (g == 0) {
       emit(c, OP_LOAD_FAST, 0);
     } else {
       compile_expr(c, cg->iter);
-      emit(c, OP_GET_ITER, 0);
+      emit(c, cg->is_async ? OP_GET_AITER : OP_GET_ITER, 0);
     }
     loops[g] = here(c);
-    exits[g] = emit_jump(c, OP_FOR_ITER);
+    depths[g] = c->unit->depth;
+    if (cg->is_async) {
+      emit(c, OP_GET_ANEXT, 0);
+      emit_await(c);
+      aends[g] = here(c);
+    } else {
+      exits[g] = emit_jump(c, OP_FOR_ITER);
+    }
     compile_store(c, cg->target);
     for (size_t k = 0; k < cg->ifs.n; k++) {
       compile_expr(c, cg->ifs.v[k]);
@@ -427,13 +451,24 @@ static void compile_comprehension(Compiler *c, const Node *n) {
   }
   for (size_t g = ngens; g-- > 0;) {
     emit(c, OP_JUMP, loops[g]);
-    patch(c, exits[g]);
-    c->unit->depth -= 1;  /* the exhausted iterator is popped by FOR_ITER */
+    if (ci->gens[g].is_async) {  /* StopAsyncIteration from __anext__() ends this level */
+      uint32_t handler = here(c);
+      c->unit->depth = depths[g] + 1;
+      add_exc_entry(c, loops[g], aends[g], handler, depths[g]);
+      exits[g] = emit_jump(c, OP_END_ASYNC_FOR);
+      patch(c, exits[g]);
+      c->unit->depth = depths[g] - 1;
+    } else {
+      patch(c, exits[g]);
+      c->unit->depth -= 1;  /* the exhausted iterator is popped by FOR_ITER */
+    }
   }
   if (is_gen) emit_none(c);
   emit(c, OP_RETURN_VALUE, 0);
   free(loops);
   free(exits);
+  free(depths);
+  free(aends);
   (void)outer;
   /* finish below by the caller of finish_code */
 }
@@ -458,9 +493,10 @@ static void compile_comp_expr(Compiler *c, const Node *n) {
   const CompInfo *ci = &n->u.comp;
   Scope *cs = symtable_scope(c->st, n);
   Unit *outer = c->unit;
+  bool cs_async = cs->is_async;  /* list/set/dict comprehension inside an async def: runs as a coroutine that is awaited at once */
   compile_comprehension(c, n);
   Unit *inner = c->unit;
-  Value code = finish_code(c, inner, NULL, CO_FUNCTION | (n->kind == E_GENEXP ? CO_GENERATOR : 0),
+  Value code = finish_code(c, inner, NULL, CO_FUNCTION | (n->kind == E_GENEXP ? CO_GENERATOR : cs_async ? CO_COROUTINE : 0),
                           n->kind == E_GENEXP ? "<genexpr>" : "<comprehension>", n->line);
   ((Code *)code.u.o)->argcount = 1;
   unit_free(c, inner);
@@ -475,8 +511,9 @@ static void compile_comp_expr(Compiler *c, const Node *n) {
   emit(c, OP_LOAD_CONST, k);
   emit(c, OP_MAKE_FUNCTION, flags);
   compile_expr(c, ci->gens[0].iter);
-  emit(c, OP_GET_ITER, 0);
+  emit(c, ci->gens[0].is_async ? OP_GET_AITER : OP_GET_ITER, 0);
   emit(c, OP_CALL, 1);
+  if (cs_async) emit_await(c);
 }
 
 static void compile_unary_or_binary(Compiler *c, const Node *n) {
@@ -488,6 +525,18 @@ static void compile_unary_or_binary(Compiler *c, const Node *n) {
     compile_expr(c, n->u.binary.right);
     emit(c, OP_BINARY_OP, (uint32_t)n->u.binary.op);
   }
+}
+
+/* [awaitable] -> [result]: drives the awaitable like `yield from`. */
+static void emit_await(Compiler *c) {
+  emit(c, OP_GET_AWAITABLE, 0);
+  emit_none(c);
+  uint32_t top = here(c);
+  size_t send = emit_jump(c, OP_SEND);
+  emit(c, OP_YIELD_VALUE, 0);
+  emit(c, OP_JUMP, top);
+  patch(c, send);
+  c->unit->depth -= 1;
 }
 
 static void compile_expr(Compiler *c, const Node *n) {
@@ -562,15 +611,26 @@ static void compile_expr(Compiler *c, const Node *n) {
       name_op(c, n->u.walrus.name, NA_STORE);
       break;
     case E_STARRED: cfail(c, n->line, "can't use starred expression here"); break;
-    case E_ELLIPSIS: cfail(c, n->line, "Ellipsis is not supported yet"); break;
+    case E_ELLIPSIS: emit_const(c, c->vm->ellipsis, false); break;
     case E_IMAG: cfail(c, n->line, "complex numbers are not supported yet"); break;
-    case E_BYTES: cfail(c, n->line, "bytes literals are not supported yet"); break;
+    case E_BYTES: {
+      Value v = bytes_new(n->u.str.data, n->u.str.len, false);
+      emit_const(c, v, true);
+      val_decref(v);
+      break;
+    }
     case E_YIELD:
+      if (c->unit->scope->is_async) name_op(c, "_AsyncGenWrapped", NA_LOAD);  /* async generator: tag the value as a real yield */
       if (n->u.child) compile_expr(c, n->u.child);
       else emit_none(c);
+      if (c->unit->scope->is_async) emit(c, OP_CALL, 1);
       emit(c, OP_YIELD_VALUE, 0);
       break;
     case E_YIELD_FROM: {
+      if (c->unit->scope->is_async) {
+        cfail(c, n->line, "'yield from' inside async function");
+        break;
+      }
       compile_expr(c, n->u.child);
       emit(c, OP_GET_ITER, 0);
       emit_none(c);
@@ -582,7 +642,14 @@ static void compile_expr(Compiler *c, const Node *n) {
       c->unit->depth -= 1;  /* iterator and sent value collapse into the result */
       break;
     }
-    case E_AWAIT: cfail(c, n->line, "async/await is not supported yet"); break;
+    case E_AWAIT:
+      if (!c->unit->scope->is_async) {
+        cfail(c, n->line, "'await' outside async function");
+        break;
+      }
+      compile_expr(c, n->u.child);
+      emit_await(c);
+      break;
     default: cfail(c, n->line, "internal error: unexpected expression node"); break;
   }
 }
@@ -858,7 +925,43 @@ static void compile_while(Compiler *c, const Node *n) {
   pop_fblock(c);
 }
 
+static void compile_async_for(Compiler *c, const Node *n) {
+  if (!c->unit->scope->is_async) {
+    cfail(c, n->line, "'async for' outside async function");
+    return;
+  }
+  int base = c->unit->depth;
+  compile_expr(c, n->u.for_.iter);
+  emit(c, OP_GET_AITER, 0);
+  uint32_t top = here(c);
+  uint32_t start = top;
+  emit(c, OP_GET_ANEXT, 0);
+  emit_await(c);
+  uint32_t end = here(c);
+  size_t idx = c->unit->nfb;
+  FBlock *f = push_fblock(c, FB_FOR);
+  f->continue_target = top;
+  compile_store(c, n->u.for_.target);
+  compile_stmts(c, n->u.for_.body);
+  emit(c, OP_JUMP, top);
+  /* StopAsyncIteration raised while awaiting __anext__() ends the loop */
+  uint32_t handler = here(c);
+  c->unit->depth = base + 2;
+  add_exc_entry(c, start, end, handler, base + 1);
+  size_t to_else = emit_jump(c, OP_END_ASYNC_FOR);
+  c->unit->depth = base;
+  patch(c, to_else);
+  compile_stmts(c, n->u.for_.orelse);
+  f = &c->unit->fb[idx];
+  patch_breaks(c, f);
+  pop_fblock(c);
+}
+
 static void compile_for(Compiler *c, const Node *n) {
+  if (n->u.for_.is_async) {
+    compile_async_for(c, n);
+    return;
+  }
   compile_expr(c, n->u.for_.iter);
   emit(c, OP_GET_ITER, 0);
   uint32_t top = here(c);
@@ -980,7 +1083,10 @@ static void compile_with_items(Compiler *c, const Node *n, size_t item) {
   int base = c->unit->depth;
   compile_expr(c, wi->context);
   set_line(c, n);
-  emit(c, OP_BEFORE_WITH, 0);  /* [exit enter_result] */
+  bool is_async = n->u.with.is_async;
+  if (is_async && !c->unit->scope->is_async) cfail(c, n->line, "'async with' outside async function");
+  emit(c, OP_BEFORE_WITH, is_async ? 1 : 0);  /* [exit enter_result] */
+  if (is_async) emit_await(c);
   if (wi->vars) compile_store(c, wi->vars);
   else emit(c, OP_POP_TOP, 0);
   size_t idx = c->unit->nfb;
@@ -988,7 +1094,11 @@ static void compile_with_items(Compiler *c, const Node *n, size_t item) {
   compile_with_items(c, n, item + 1);
   FBlock *f = &c->unit->fb[idx];
   close_range(f, here(c));
-  emit(c, OP_WITH_EXIT, 0);
+  emit(c, OP_WITH_EXIT, is_async ? 1 : 0);
+  if (is_async) {
+    emit_await(c);
+    emit(c, OP_POP_TOP, 0);
+  }
   size_t to_end = emit_jump(c, OP_JUMP);
   uint32_t handler = here(c);
   c->unit->depth = base + 2;  /* [exit exc] */
@@ -998,6 +1108,7 @@ static void compile_with_items(Compiler *c, const Node *n, size_t item) {
   emit(c, OP_PUSH_EXC_INFO, 0);  /* [exit prev exc] */
   uint32_t call_start = here(c);
   emit(c, OP_WITH_EXCEPT_START, 0);
+  if (is_async) emit_await(c);
   size_t swallow = emit_jump(c, OP_POP_JUMP_IF_TRUE);
   uint32_t call_end = here(c);
   emit(c, OP_RERAISE_FINALLY, 0);
@@ -1216,8 +1327,7 @@ static void compile_stmt(Compiler *c, const Node *n) {
     case S_CLASSDEF: compile_classdef(c, n); break;
     case S_IMPORT: case S_IMPORTFROM: compile_import(c, n); break;
     case S_WITH:
-      if (n->u.with.is_async) cfail(c, n->line, "async with is not supported yet");
-      else compile_with_items(c, n, 0);
+      compile_with_items(c, n, 0);
       break;
     case S_MATCH: cfail(c, n->line, "'match' is not supported yet"); break;
     default: cfail(c, n->line, "internal error: unexpected statement node"); break;
@@ -1278,6 +1388,7 @@ static Value finish_code(Compiler *c, Unit *u, const Params *params, uint32_t fl
   co->stacksize = (size_t)u->maxdepth + 4;
   co->flags = flags;
   co->name = (Str *)str_from_cstr(name).u.o;
+  co->qualname = (Str *)str_from_cstr(u->qual ? u->qual : name).u.o;
   co->filename = (Str *)val_incref(c->filename_str).u.o;
   co->firstline = firstline;
   return val_obj(co);
@@ -1317,7 +1428,9 @@ static void compile_function_value(Compiler *c, const Node *node, const Params *
     mf |= 8;
   }
   Unit *outer = c->unit;
+  char *qual = make_qual(c, name);
   Unit *u = unit_new(c, fs);
+  u->qual = qual;
   u->line = node->line;
   if (body) {
     compile_stmts(c, *body);
@@ -1327,7 +1440,8 @@ static void compile_function_value(Compiler *c, const Node *node, const Params *
     compile_expr(c, expr_body);
     emit(c, OP_RETURN_VALUE, 0);
   }
-  Value code = finish_code(c, u, params, CO_FUNCTION | (fs->is_generator ? CO_GENERATOR : 0), name, node->line);
+  uint32_t kind = fs->is_async ? (fs->is_generator ? CO_GENERATOR | CO_ASYNC_GEN : CO_COROUTINE) : fs->is_generator ? CO_GENERATOR : 0;
+  Value code = finish_code(c, u, params, CO_FUNCTION | kind, name, node->line);
   unit_free(c, u);
   c->unit = outer;
   uint32_t k = add_const(c, code, false);
@@ -1337,10 +1451,6 @@ static void compile_function_value(Compiler *c, const Node *node, const Params *
 }
 
 static void compile_funcdef(Compiler *c, const Node *n) {
-  if (n->u.funcdef.is_async) {
-    cfail(c, n->line, "async functions are not supported yet");
-    return;
-  }
   for (size_t i = 0; i < n->u.funcdef.decorators.n; i++) compile_expr(c, n->u.funcdef.decorators.v[i]);
   compile_function_value(c, n, &n->u.funcdef.params, &n->u.funcdef.body, NULL, n->u.funcdef.name);
   for (size_t i = 0; i < n->u.funcdef.decorators.n; i++) emit(c, OP_CALL, 1);
@@ -1357,7 +1467,9 @@ static void compile_classdef(Compiler *c, const Node *n) {
     mf |= 8;
   }
   Unit *outer = c->unit;
+  char *qual = make_qual(c, n->u.classdef.name);
   Unit *u = unit_new(c, cs);
+  u->qual = qual;
   u->line = n->line;
   name_op(c, "__name__", NA_LOAD);
   name_op(c, "__module__", NA_STORE);

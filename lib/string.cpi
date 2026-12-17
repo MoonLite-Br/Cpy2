@@ -1,0 +1,71 @@
+"""string - constants and Template."""
+
+ascii_lowercase = "abcdefghijklmnopqrstuvwxyz"
+ascii_uppercase = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+ascii_letters = ascii_lowercase + ascii_uppercase
+digits = "0123456789"
+hexdigits = "0123456789abcdefABCDEF"
+octdigits = "01234567"
+punctuation = "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~"
+whitespace = " \t\n\r\x0b\x0c"
+printable = digits + ascii_letters + punctuation + whitespace
+
+
+def capwords(s, sep=None):
+    return (sep or " ").join(w.capitalize() for w in s.split(sep))
+
+
+class Template:
+    def __init__(self, template):
+        self.template = template
+
+    def _sub(self, mapping, safe):
+        s = self.template
+        out = []
+        i = 0
+        n = len(s)
+        while i < n:
+            c = s[i]
+            if c != "$":
+                out.append(c)
+                i += 1
+                continue
+            i += 1
+            if i < n and s[i] == "$":
+                out.append("$")
+                i += 1
+                continue
+            if i < n and s[i] == "{":
+                j = s.find("}", i)
+                if j < 0:
+                    raise ValueError("Invalid placeholder in string")
+                name = s[i + 1:j]
+                i = j + 1
+            else:
+                j = i
+                while j < n and (s[j].isalnum() or s[j] == "_"):
+                    j += 1
+                name = s[i:j]
+                if not name:
+                    if safe:
+                        out.append("$")
+                        continue
+                    raise ValueError("Invalid placeholder in string")
+                i = j
+            if name in mapping:
+                out.append(str(mapping[name]))
+            elif safe:
+                out.append("${" + name + "}")
+            else:
+                raise KeyError(name)
+        return "".join(out)
+
+    def substitute(self, mapping=None, **kwargs):
+        m = dict(mapping or {})
+        m.update(kwargs)
+        return self._sub(m, False)
+
+    def safe_substitute(self, mapping=None, **kwargs):
+        m = dict(mapping or {})
+        m.update(kwargs)
+        return self._sub(m, True)

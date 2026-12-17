@@ -55,7 +55,8 @@ print(asyncio.run(bg_main()))
 async def uses_cancel():
     t = asyncio.create_task(worker("x", 1))
     ok = t.cancel()
-    return (ok, t.done, t.cancelled)
+    await asyncio.sleep(0)
+    return (ok, t.done(), t.cancelled())
 
 print(asyncio.run(uses_cancel()))
 

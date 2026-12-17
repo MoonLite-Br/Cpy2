@@ -74,10 +74,21 @@ VM *vm_new(void) {
   vm->iterator_class = make_class(vm, "iterator", obj);
   vm->super_class = make_class(vm, "super", obj);
   vm->generator_class = make_class(vm, "generator", obj);
+  vm->coroutine_class = make_class(vm, "coroutine", obj);
+  vm->asyncgen_wrapped_class = make_class(vm, "_AsyncGenWrapped", obj);
   vm->file_class = make_class(vm, "TextIOWrapper", obj);
+  vm->bytes_class = make_class(vm, "bytes", obj);
+  vm->bytearray_class = make_class(vm, "bytearray", obj);
+  vm->staticmethod_class = make_class(vm, "staticmethod", obj);
+  vm->classmethod_class = make_class(vm, "classmethod", obj);
+  vm->property_class = make_class(vm, "property", obj);
+  vm->frozenset_class = make_class(vm, "frozenset", obj);
   Class *nit = make_class(vm, "NotImplementedType", obj);
   vm->not_implemented = instance_new(nit);
   val_decref(val_obj(nit));
+  Class *eit = make_class(vm, "ellipsis", obj);
+  vm->ellipsis = instance_new(eit);
+  val_decref(val_obj(eit));
 
   int idx = 0;
 #define X(en, ep)                                                                              \
@@ -94,10 +105,12 @@ VM *vm_new(void) {
 
   Class *classes[] = {vm->object_class, vm->type_class, vm->int_class, vm->bool_class, vm->float_class,
                       vm->str_class, vm->list_class, vm->tuple_class, vm->dict_class, vm->set_class,
-                      vm->range_class, vm->slice_class, vm->super_class};
+                      vm->range_class, vm->slice_class, vm->super_class, vm->bytes_class, vm->bytearray_class,
+                      vm->staticmethod_class, vm->classmethod_class, vm->property_class, vm->frozenset_class, vm->asyncgen_wrapped_class};
   for (size_t i = 0; i < sizeof classes / sizeof *classes; i++) define_builtin_name(vm, classes[i]->name->data, val_obj(classes[i]));
   for (int i = 0; i < EXC_COUNT; i++) define_builtin_name(vm, vm->exc_class[i]->name->data, val_obj(vm->exc_class[i]));
   define_builtin_name(vm, "NotImplemented", vm->not_implemented);
+  define_builtin_name(vm, "Ellipsis", vm->ellipsis);
   types_init(vm);
   builtins_init(vm);
   return vm;
@@ -838,7 +851,7 @@ Value vm_run(VM *vm, Frame *entry) {
           n = as_list(seq)->n;
         } else {
           if (!(seq.tag == V_OBJ && (seq.u.o->kind == K_STR || seq.u.o->kind == K_DICT || seq.u.o->kind == K_SET ||
-                                       seq.u.o->kind == K_RANGE || seq.u.o->kind == K_ITER || seq.u.o->kind == K_INSTANCE))) {
+                                       seq.u.o->kind == K_RANGE || seq.u.o->kind == K_BYTES || seq.u.o->kind == K_BYTEARRAY || seq.u.o->kind == K_ITER || seq.u.o->kind == K_INSTANCE))) {
             vm_raise(vm, EXC_TypeError, "cannot unpack non-iterable %s object", val_type_name(vm, seq));
             FAIL();
           }
@@ -887,6 +900,66 @@ Value vm_run(VM *vm, Frame *entry) {
         val_decref(seq);
         val_decref(tmp);
         break;
+      }
+      case OP_GET_AWAITABLE: {
+        Value x = TOP();
+        if (x.tag == V_OBJ && x.u.o->kind == K_ITER && ((Iter *)x.u.o)->cls == vm->coroutine_class) break;
+        Value aw = x.tag == V_OBJ && x.u.o->kind == K_INSTANCE ? class_lookup(((Instance *)x.u.o)->cls, vm->names[N_await]) : VAL_ERR;
+        if (val_is_err(aw)) {
+          vm_raise(vm, EXC_TypeError, "object %s can't be used in 'await' expression", val_type_name(vm, x));
+          FAIL();
+        }
+        Value r = vm_call1(vm, aw, x);
+        if (val_is_err(r)) FAIL();
+        Value it = val_iter(vm, r);
+        val_decref(r);
+        if (val_is_err(it)) FAIL();
+        val_set(&sp[-1], it);
+        break;
+      }
+      case OP_GET_AITER: {
+        Value x = TOP();
+        Class *cls = class_of(vm, x);
+        if (val_is_err(class_lookup(cls, vm->names[N_aiter]))) {
+          vm_raise(vm, EXC_TypeError, "'async for' requires an object with __aiter__ method, got %s", cls->name->data);
+          FAIL();
+        }
+        SAVE();
+        Value m = val_getattr(vm, x, vm->names[N_aiter]);
+        if (val_is_err(m)) FAIL();
+        Value it = vm_call(vm, m, NULL, 0, NULL, NULL, 0);
+        val_decref(m);
+        if (val_is_err(it)) FAIL();
+        val_set(&sp[-1], it);
+        break;
+      }
+      case OP_GET_ANEXT: {
+        Value x = TOP();
+        Class *cls = class_of(vm, x);
+        if (val_is_err(class_lookup(cls, vm->names[N_anext]))) {
+          vm_raise(vm, EXC_TypeError, "'async for' requires an iterator with __anext__ method, got %s", cls->name->data);
+          FAIL();
+        }
+        SAVE();
+        Value m = val_getattr(vm, x, vm->names[N_anext]);
+        if (val_is_err(m)) FAIL();
+        Value aw = vm_call(vm, m, NULL, 0, NULL, NULL, 0);
+        val_decref(m);
+        if (val_is_err(aw)) FAIL();
+        PUSH(aw);
+        break;
+      }
+      case OP_END_ASYNC_FOR: {  /* [aiter exc]: StopAsyncIteration ends the loop, anything else propagates */
+        Value exc = TOP();
+        if (val_isinstance(vm, exc, vm->exc_class[EXC_StopAsyncIteration])) {
+          val_decref(POP());
+          val_decref(POP());
+          pc = arg;
+          break;
+        }
+        Value e = POP();
+        set_pending(vm, e);
+        FAIL();
       }
       case OP_GET_ITER: {
         Value it = val_iter(vm, TOP());
@@ -1122,17 +1195,20 @@ Value vm_run(VM *vm, Frame *entry) {
       case OP_BEFORE_WITH: {
         Value mgr = TOP();
         Class *cls = class_of(vm, mgr);
-        bool has_enter = !val_is_err(class_lookup(cls, vm->names[N_enter]));
-        bool has_exit = !val_is_err(class_lookup(cls, vm->names[N_exit]));
+        Str *n_enter = vm->names[arg ? N_aenter : N_enter], *n_exit = vm->names[arg ? N_aexit : N_exit];
+        bool has_enter = !val_is_err(class_lookup(cls, n_enter));
+        bool has_exit = !val_is_err(class_lookup(cls, n_exit));
         if (!has_enter || !has_exit) {
-          vm_raise(vm, EXC_TypeError, "'%s' object does not support the context manager protocol%s", cls->name->data,
-                   has_enter ? " (missed __exit__ method)" : (has_exit ? " (missed __enter__ method)" : ""));
+          vm_raise(vm, EXC_TypeError, "'%s' object does not support the %scontext manager protocol%s", cls->name->data,
+                   arg ? "asynchronous " : "",
+                   has_enter ? (arg ? " (missed __aexit__ method)" : " (missed __exit__ method)")
+                             : (has_exit ? (arg ? " (missed __aenter__ method)" : " (missed __enter__ method)") : ""));
           FAIL();
         }
         SAVE();
-        Value enter = val_getattr(vm, mgr, vm->names[N_enter]);
+        Value enter = val_getattr(vm, mgr, n_enter);
         if (val_is_err(enter)) FAIL();
-        Value exitf = val_getattr(vm, mgr, vm->names[N_exit]);
+        Value exitf = val_getattr(vm, mgr, n_exit);
         if (val_is_err(exitf)) {
           val_decref(enter);
           FAIL();
@@ -1154,7 +1230,8 @@ Value vm_run(VM *vm, Frame *entry) {
         Value r = vm_call(vm, exitf, args, 3, NULL, NULL, 0);
         val_decref(exitf);
         if (val_is_err(r)) FAIL();
-        val_decref(r);
+        if (arg) PUSH(r);
+        else val_decref(r);
         break;
       }
       case OP_WITH_EXCEPT_START: {
@@ -1268,12 +1345,38 @@ void vm_set_argv(VM *vm, int argc, char **argv) {
   for (int i = 0; i < argc; i++) list_append(as_list(vm->argv_list), str_from_cstr(argv[i]));
 }
 
+/* Adds $CPY2PATH entries, then the standard library directory <exe dir>/../lib to sys.path. */
+static void add_library_paths(VM *vm) {
+  const char *env = getenv("CPY2PATH");
+  while (env && *env) {
+    const char *end = strchr(env, ':');
+    size_t n = end ? (size_t)(end - env) : strlen(env);
+    if (n) list_append(as_list(vm->path_list), str_new(env, n));
+    env = end ? end + 1 : NULL;
+  }
+  char exe[4096];
+  ssize_t len = readlink("/proc/self/exe", exe, sizeof exe - 1);
+  if (len > 0) {
+    exe[len] = 0;
+  } else {
+    return;
+  }
+  for (int up = 0; up < 2; up++) {  /* strip "/cpy2", then "/bin" */
+    char *slash = strrchr(exe, '/');
+    if (!slash) return;
+    *slash = 0;
+  }
+  strncat(exe, "/lib", sizeof exe - strlen(exe) - 1);
+  list_append(as_list(vm->path_list), str_from_cstr(exe));
+}
+
 int vm_run_source(VM *vm, const char *src, const char *filename) {
   {  /* the script's directory is searched first, as in CPython */
     const char *slash = strrchr(filename, '/');
     Value dir = slash ? str_new(filename, (size_t)(slash - filename)) : str_from_cstr("");
     list_append(as_list(vm->path_list), dir);
   }
+  add_library_paths(vm);
   Arena *arena = arena_new();
   Module mod;
   ParseError perr;

@@ -1,0 +1,12 @@
+x 1
+x 3
+else
+after break 2
+enter
+in val
+exit None
+enter
+exit KeyError
+enter
+exit ValueError
+propagated

@@ -19,7 +19,8 @@ enum {
   CO_GENERATOR = 1 << 2,
   CO_COROUTINE = 1 << 3,
   CO_FUNCTION = 1 << 4,  /* fast locals; otherwise names live in a dict (module and class bodies) */
-  CO_CLASS = 1 << 5
+  CO_CLASS = 1 << 5,
+  CO_ASYNC_GEN = 1 << 6  /* async def containing yield: wrapped by _asyncgen._AsyncGen when called */
 };
 
 /* Slot layout of a frame: [ locals | cell variables | free variables ]. */
@@ -43,6 +44,7 @@ typedef struct Code {
   size_t stacksize;
   uint32_t flags;
   Str *name;
+  Str *qualname;  /* dotted name, e.g. "Outer.method" or "f.<locals>.g" */
   Str *filename;
   int firstline;
 } Code;

@@ -1,0 +1,8 @@
+[1, 2, 3] 3 True frozenset() frozenset
+True True 1
+[1, 2, 3, 9] frozenset set
+True True False True False
+True True [1, 2, 3] True
+{frozenset({1}): 'a'} True False
+F({1}) True
+AE

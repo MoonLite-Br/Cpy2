@@ -1,0 +1,47 @@
+import asyncio
+async def agen(n):
+    for i in range(n):
+        await asyncio.sleep(0)
+        yield i * i
+async def echo():
+    got = yield 1
+    print("got", got)
+    yield 2
+async def fin():
+    try:
+        yield 1
+        yield 2
+    finally:
+        print("cleanup")
+async def main():
+    print([x async for x in agen(4)] if False else "skip")
+    async for v in agen(4):
+        print(v)
+    g = echo()
+    print(await g.__anext__())
+    print(await g.asend("hi"))
+    try:
+        await g.__anext__()
+    except StopAsyncIteration:
+        print("stop")
+    h = fin()
+    async for v in h:
+        print(v)
+    print(type(agen(1)).__name__)
+asyncio.run(main())
+
+async def agen2():
+    yield 1
+    yield 2
+async def main3():
+    print([x async for x in agen2()])
+    print([await asyncio.sleep(0, x) for x in range(3)])
+asyncio.run(main3())
+async def m2():
+    d = {k: v async for k, v in pairs()}
+    s = {x async for x in agen2() if x > 1}
+    print(d, s, [(a, b) async for a in agen2() async for b in agen2()])
+async def pairs():
+    yield 1, "a"
+    yield 2, "b"
+asyncio.run(m2())

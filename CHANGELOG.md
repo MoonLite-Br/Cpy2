@@ -1,14 +1,18 @@
 # Changelog
 
+## 2.0.0-dev.5
+
+- Bytes/bigint and expanded core (descr, types_bytes, …)
+- NDK-safe `strtok_r`; OPARG_MAX (not POSIX ARG_MAX)
+- Deb + dynamic binary CI assets
+
 ## 2.0.0-dev.4
 
-- Latest tree refresh (OPARG_MAX naming; core VM/modules)
-- NDK-safe path split (`strtok_r`); portable check target
-- Deb + dynamic binary CI assets (linux x86_64/arm64, termux arm64)
+- Tree refresh; ~117 tests; packaging workflows
 
 ## 2.0.0-dev.3
 
-- Interpreter core online; ~115 tests; CPY2_OP_ARG_MAX / deb recipes
+- Interpreter core online; deb recipes
 
 ## 2.0.0-dev
 

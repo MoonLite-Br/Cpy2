@@ -7,3 +7,5 @@ print(random.uniform(1, 2), random.gauss(0, 1), random.gauss(0, 1), random.getra
 print(random.choices("abc", k=5), random.choices([1, 2, 3], weights=[1, 0, 5], k=6))
 random.seed(0); print(random.random(), random.randint(0, 10**9))
 random.seed(2**40+5); print(random.random())
+random.seed(5)
+print(random.getrandbits(100), random.getrandbits(64), random.getrandbits(200), random.getrandbits(33))

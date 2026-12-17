@@ -2,14 +2,7 @@ t100_ffi
 t100_hash_vectors
 t101_sqlite3
 t103_complex
-t10_language
-t11_sets_collections
-t12_iterators
 t13_net
-t14_async
-t15_vm_semantics
-t90_cpy_specific
-t91_bigint
 t91_re
 t92_re_basic
 t93_hash_zlib

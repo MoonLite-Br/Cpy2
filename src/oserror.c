@@ -13,6 +13,7 @@ Value vm_raise_oserror(VM *vm, int err, const char *filename) {
     case EACCES: case EPERM: cls = vm->exc_class[EXC_PermissionError]; break;
     case EISDIR: cls = vm->exc_class[EXC_IsADirectoryError]; break;
     case ENOTDIR: cls = vm->exc_class[EXC_NotADirectoryError]; break;
+    case ETIMEDOUT: cls = vm->exc_class[EXC_TimeoutError]; break;
     default: cls = vm->exc_class[EXC_OSError]; break;
   }
   Value args[3] = {val_int(err), str_from_cstr(strerror(err)), VAL_NONE};

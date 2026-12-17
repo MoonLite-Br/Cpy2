@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "bigint.h"
 #include "buf.h"
 #include "types.h"
 
@@ -251,6 +252,28 @@ static Value format_float(VM *vm, double v, const Spec *sp) {
   return buf_to_str(&out);
 }
 
+static Value format_int_text(VM *vm, bool neg, const char *digits, size_t n, int base, const Spec *sp);
+
+static Value format_big(VM *vm, Value v, const Spec *sp) {
+  char type = sp->type;
+  if (type && strchr("eEfFgG%", type)) {
+    double d;
+    if (big_to_double(vm, v, &d) < 0) return VAL_ERR;
+    return format_float(vm, d, sp);
+  }
+  if (type == 'c') return vm_raise(vm, EXC_OverflowError, "%%c arg not in range(0x110000)%s", "");
+  if (type && !strchr("dxXobn", type)) {
+    return vm_raise(vm, EXC_ValueError, "Unknown format code '%c' for object of type 'int'", type);
+  }
+  int base = type == 'x' || type == 'X' ? 16 : (type == 'o' ? 8 : (type == 'b' ? 2 : 10));
+  bool neg;
+  size_t n;
+  char *digits = big_digits(v, base, type == 'X', &neg, &n);
+  Value r = format_int_text(vm, neg, digits, n, base, sp);
+  free(digits);
+  return r;
+}
+
 static Value format_int(VM *vm, int64_t v, const Spec *sp) {
   char type = sp->type;
   if (type && strchr("eEfFgG%", type)) return format_float(vm, (double)v, sp);
@@ -268,6 +291,12 @@ static Value format_int(VM *vm, int64_t v, const Spec *sp) {
   uint64_t mag = v < 0 ? (uint64_t)0 - (uint64_t)v : (uint64_t)v;
   char digits[72];
   size_t n = digits_to_base(mag, base, type == 'X', digits);
+  return format_int_text(vm, v < 0, digits, n, base, sp);
+}
+
+static Value format_int_text(VM *vm, bool neg, const char *digits, size_t n, int base, const Spec *sp) {
+  (void)vm;
+  char type = sp->type;
   Buf grouped = {0};
   const char *body = digits;
   size_t blen = n;
@@ -278,7 +307,7 @@ static Value format_int(VM *vm, int64_t v, const Spec *sp) {
   }
   char prefix[8];
   size_t pl = 0;
-  if (v < 0) prefix[pl++] = '-';
+  if (neg) prefix[pl++] = '-';
   else if (sp->sign == '+') prefix[pl++] = '+';
   else if (sp->sign == ' ') prefix[pl++] = ' ';
   if (sp->alt && base != 10) {
@@ -321,6 +350,9 @@ Value val_format(VM *vm, Value v, Str *spec) {
   if (parse_spec(vm, spec, &sp) < 0) return VAL_ERR;
   switch (v.tag) {
     case V_INT: return format_int(vm, v.u.i, &sp);
+    case V_OBJ:
+      if (val_is_obj(v, K_BIGINT)) return format_big(vm, v, &sp);
+      break;
     case V_BOOL:
       if (!sp.type) {
         Value s = val_str(vm, v);
@@ -478,21 +510,32 @@ Value str_percent(VM *vm, Str *fmt, Value args) {
     int status = 0;
     switch (conv) {
       case 'd': case 'i': case 'u': case 'x': case 'X': case 'o': {
-        int64_t v;
-        if (pct_int_arg(vm, arg, conv, &v) < 0) {
-          status = -1;
-          break;
+        int64_t v = 0;
+        int base = conv == 'x' || conv == 'X' ? 16 : (conv == 'o' ? 8 : 10);
+        char small[72];
+        char *heap = NULL;
+        const char *digits = small;
+        bool vneg;
+        if (val_is_obj(arg, K_BIGINT)) {
+          size_t dl;
+          heap = big_digits(arg, base, conv == 'X', &vneg, &dl);
+          digits = heap;
+        } else {
+          if (pct_int_arg(vm, arg, conv, &v) < 0) {
+            status = -1;
+            break;
+          }
+          uint64_t mag = v < 0 ? (uint64_t)0 - (uint64_t)v : (uint64_t)v;
+          digits_to_base(mag, base, conv == 'X', small);
+          vneg = v < 0;
         }
         numeric = true;
-        int base = conv == 'x' || conv == 'X' ? 16 : (conv == 'o' ? 8 : 10);
-        uint64_t mag = v < 0 ? (uint64_t)0 - (uint64_t)v : (uint64_t)v;
-        char digits[72];
-        digits_to_base(mag, base, conv == 'X', digits);
         size_t pl = 0;
-        if (v < 0) prefix[pl++] = '-';
+        if (vneg) prefix[pl++] = '-';
         else if (plus) prefix[pl++] = '+';
         else if (space) prefix[pl++] = ' ';
         buf_cstr(&body, digits);
+        free(heap);
         if (prec >= 0) {
           while ((int)body.len < prec) {
             memmove(body.p + 1, body.p, body.len + 1);

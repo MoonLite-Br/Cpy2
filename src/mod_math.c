@@ -2,6 +2,7 @@
 #include <math.h>
 #include <string.h>
 
+#include "bigint.h"
 #include "types.h"
 #include "vm_internal.h"
 
@@ -116,17 +117,18 @@ static Value m_hypot(VM *vm, const CallArgs *a) {
   return val_float(r);
 }
 
-/* floor/ceil/trunc return ints; floats that do not fit raise OverflowError until big ints exist */
+/* floor/ceil/trunc return ints of any size */
 static Value to_int(VM *vm, double r) {
   if (isnan(r)) return vm_raise(vm, EXC_ValueError, "cannot convert float NaN to integer");
   if (isinf(r)) return vm_raise(vm, EXC_OverflowError, "cannot convert float infinity to integer");
-  if (fabs(r) >= 9.2233720368547758e18) return vm_raise(vm, EXC_OverflowError, "integer too large (arbitrary-precision integers arrive in a later phase)");
+  if (fabs(r) >= 9.2233720368547758e18) return big_from_double(r);
   return val_int((int64_t)r);
 }
 
 static Value rounding(VM *vm, const CallArgs *a, const char *name, double (*fn)(double)) {
   if (args_count(vm, a, name, 1, 1) < 0) return VAL_ERR;
   if (a->pos[0].tag == V_INT || a->pos[0].tag == V_BOOL) return val_int(a->pos[0].u.i);
+  if (val_is_obj(a->pos[0], K_BIGINT)) return val_incref(a->pos[0]);
   double x;
   if (val_as_double(vm, a->pos[0], &x) < 0) return VAL_ERR;
   return to_int(vm, fn(x));
@@ -169,87 +171,150 @@ static Value m_isclose(VM *vm, const CallArgs *a) {
 
 /* ---- integer functions ---- */
 
-static int int_arg(VM *vm, Value v, int64_t *out) { return val_as_index(vm, v, out); }
+/* An int argument (any size); TypeError for anything else. */
+static int int_value(VM *vm, Value v) {
+  if (val_is_intlike(v)) return 0;
+  vm_raise(vm, EXC_TypeError, "'%s' object cannot be interpreted as an integer", val_type_name(vm, v));
+  return -1;
+}
 
-static uint64_t gcd_u(uint64_t a, uint64_t b) {
-  while (b) {
-    uint64_t t = a % b;
+static bool is_zero(Value v) { return v.tag != V_OBJ && v.u.i == 0; }
+
+/* gcd of two ints of any size (non-negative result); steals nothing. */
+static Value gcd_values(VM *vm, Value x, Value y) {
+  Value a = big_abs(x), b = big_abs(y);
+  while (!is_zero(b)) {
+    Value r = val_binop(vm, B_MOD, a, b, false);
+    val_decref(a);
     a = b;
-    b = t;
+    b = r;
   }
+  val_decref(b);
   return a;
 }
 
 static Value m_gcd(VM *vm, const CallArgs *a) {
-  uint64_t g = 0;
+  Value g = val_int(0);
   for (size_t i = 0; i < a->npos; i++) {
-    int64_t x;
-    if (int_arg(vm, a->pos[i], &x) < 0) return VAL_ERR;
-    g = gcd_u(g, x < 0 ? (uint64_t)0 - (uint64_t)x : (uint64_t)x);
+    if (int_value(vm, a->pos[i]) < 0) {
+      val_decref(g);
+      return VAL_ERR;
+    }
+    Value n = gcd_values(vm, g, a->pos[i]);
+    val_decref(g);
+    g = n;
   }
-  return val_int((int64_t)g);
+  return g;
 }
 
 static Value m_lcm(VM *vm, const CallArgs *a) {
-  int64_t l = 1;
+  Value l = val_int(1);
   for (size_t i = 0; i < a->npos; i++) {
-    int64_t x;
-    if (int_arg(vm, a->pos[i], &x) < 0) return VAL_ERR;
-    if (x == 0) return val_int(0);
-    uint64_t ax = x < 0 ? (uint64_t)0 - (uint64_t)x : (uint64_t)x;
-    uint64_t g = gcd_u((uint64_t)l, ax);
-    int64_t t;
-    if (__builtin_mul_overflow(l / (int64_t)g, (int64_t)ax, &t)) return vm_raise(vm, EXC_OverflowError, "integer overflow");
-    l = t;
+    if (int_value(vm, a->pos[i]) < 0) {
+      val_decref(l);
+      return VAL_ERR;
+    }
+    if (is_zero(a->pos[i])) {
+      val_decref(l);
+      return val_int(0);
+    }
+    Value g = gcd_values(vm, l, a->pos[i]);
+    Value q = val_binop(vm, B_FLOORDIV, l, g, false);
+    Value ab = big_abs(a->pos[i]);
+    Value n = val_binop(vm, B_MUL, q, ab, false);
+    val_decref(g);
+    val_decref(q);
+    val_decref(ab);
+    val_decref(l);
+    l = n;
   }
-  return val_int(l);
+  return l;
+}
+
+/* A non-negative count that must fit int64 (the work is proportional to it). */
+static int count_arg(VM *vm, Value v, const char *what, int64_t *out) {
+  if (int_value(vm, v) < 0) return -1;
+  if (val_is_obj(v, K_BIGINT)) {
+    if (as_big(v)->neg) vm_raise(vm, EXC_ValueError, "%s", what);
+    else vm_raise(vm, EXC_OverflowError, "argument is too large");
+    return -1;
+  }
+  *out = v.u.i;
+  if (*out < 0) {
+    vm_raise(vm, EXC_ValueError, "%s", what);
+    return -1;
+  }
+  return 0;
 }
 
 static Value m_factorial(VM *vm, const CallArgs *a) {
   if (args_count(vm, a, "factorial", 1, 1) < 0) return VAL_ERR;
   int64_t n;
   if (a->pos[0].tag == V_FLOAT) return vm_raise(vm, EXC_TypeError, "'float' object cannot be interpreted as an integer");
-  if (int_arg(vm, a->pos[0], &n) < 0) return VAL_ERR;
-  if (n < 0) return vm_raise(vm, EXC_ValueError, "factorial() not defined for negative values%s", "");
-  int64_t r = 1;
+  if (count_arg(vm, a->pos[0], "factorial() not defined for negative values", &n) < 0) return VAL_ERR;
+  Value r = val_int(1);
   for (int64_t i = 2; i <= n; i++) {
-    if (__builtin_mul_overflow(r, i, &r)) return vm_raise(vm, EXC_OverflowError, "integer overflow (arbitrary-precision integers arrive in a later phase)");
+    Value m = val_binop(vm, B_MUL, r, val_int(i), false);
+    val_decref(r);
+    r = m;
   }
-  return val_int(r);
+  return r;
 }
 
 static Value m_isqrt(VM *vm, const CallArgs *a) {
   if (args_count(vm, a, "isqrt", 1, 1) < 0) return VAL_ERR;
-  int64_t n;
-  if (int_arg(vm, a->pos[0], &n) < 0) return VAL_ERR;
-  if (n < 0) return vm_raise(vm, EXC_ValueError, "isqrt() argument must be nonnegative%s", "");
-  uint64_t r = (uint64_t)sqrt((double)n);
-  while (r * r > (uint64_t)n) r--;
-  while ((r + 1) * (r + 1) <= (uint64_t)n) r++;
-  return val_int((int64_t)r);
+  Value n = a->pos[0];
+  if (int_value(vm, n) < 0) return VAL_ERR;
+  if ((n.tag != V_OBJ && n.u.i < 0) || (val_is_obj(n, K_BIGINT) && as_big(n)->neg)) {
+    return vm_raise(vm, EXC_ValueError, "isqrt() argument must be nonnegative%s", "");
+  }
+  if (n.tag != V_OBJ) {
+    uint64_t r = (uint64_t)sqrt((double)n.u.i);
+    while (r * r > (uint64_t)n.u.i) r--;
+    while ((r + 1) * (r + 1) <= (uint64_t)n.u.i) r++;
+    return val_int((int64_t)r);
+  }
+  /* Newton iteration from an over-estimate: x = 2^ceil(bits/2) */
+  Value x = val_binop(vm, B_LSHIFT, val_int(1), val_int((big_bit_length(n) + 1) / 2), false);
+  for (;;) {
+    Value q = val_binop(vm, B_FLOORDIV, n, x, false);
+    Value sum = val_binop(vm, B_ADD, x, q, false);
+    Value y = val_binop(vm, B_RSHIFT, sum, val_int(1), false);
+    val_decref(q);
+    val_decref(sum);
+    if (big_cmp(y, x) >= 0) {
+      val_decref(y);
+      return x;
+    }
+    val_decref(x);
+    x = y;
+  }
 }
 
 static Value comb_perm(VM *vm, const CallArgs *a, bool perm) {
   const char *name = perm ? "perm" : "comb";
   if (args_count(vm, a, name, perm ? 1 : 2, 2) < 0) return VAL_ERR;
   int64_t n, k;
-  if (int_arg(vm, a->pos[0], &n) < 0) return VAL_ERR;
+  if (count_arg(vm, a->pos[0], "n must be a non-negative integer", &n) < 0) return VAL_ERR;
   if (a->npos == 2) {
-    if (int_arg(vm, a->pos[1], &k) < 0) return VAL_ERR;
+    if (count_arg(vm, a->pos[1], "k must be a non-negative integer", &k) < 0) return VAL_ERR;
   } else {
     k = n;
   }
-  if (n < 0) return vm_raise(vm, EXC_ValueError, "n must be a non-negative integer%s", "");
-  if (k < 0) return vm_raise(vm, EXC_ValueError, "k must be a non-negative integer%s", "");
   if (k > n) return val_int(0);
   if (!perm && k > n - k) k = n - k;
-  int64_t r = 1;
+  Value r = val_int(1);
   for (int64_t i = 1; i <= k; i++) {
-    int64_t f = perm ? n - k + i : n - k + i;
-    if (__builtin_mul_overflow(r, f, &r)) return vm_raise(vm, EXC_OverflowError, "integer overflow (arbitrary-precision integers arrive in a later phase)");
-    if (!perm) r /= i;
+    Value m = val_binop(vm, B_MUL, r, val_int(n - k + i), false);
+    val_decref(r);
+    r = m;
+    if (!perm) {
+      Value d = val_binop(vm, B_FLOORDIV, r, val_int(i), false);
+      val_decref(r);
+      r = d;
+    }
   }
-  return val_int(r);
+  return r;
 }
 static Value m_comb(VM *vm, const CallArgs *a) { return comb_perm(vm, a, false); }
 static Value m_perm(VM *vm, const CallArgs *a) { return comb_perm(vm, a, true); }

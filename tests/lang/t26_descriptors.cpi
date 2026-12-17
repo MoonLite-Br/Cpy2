@@ -1,0 +1,50 @@
+class Circle:
+    count = 0
+    def __init__(self, r):
+        self._r = r
+    @property
+    def radius(self):
+        return self._r
+    @radius.setter
+    def radius(self, v):
+        if v < 0:
+            raise ValueError("negative")
+        self._r = v
+    @radius.deleter
+    def radius(self):
+        print("del")
+        del self._r
+    @property
+    def area(self):
+        return 3 * self._r ** 2
+    @staticmethod
+    def unit():
+        return Circle(1)
+    @classmethod
+    def make(cls, r):
+        return cls(r * 2)
+class Sub(Circle):
+    pass
+c = Circle(2)
+c.radius = 5
+print(c.radius, c.area, Circle.unit().radius, Circle.make(3).radius, Sub.make(1).__class__.__name__, c.unit().radius, c.make(1).radius)
+try:
+    c.radius = -1
+except ValueError as e:
+    print("error:", e)
+try:
+    c.area = 1
+except AttributeError as e:
+    print(e)
+del c.radius
+try:
+    del c.area
+except AttributeError as e:
+    print(e)
+print(type(Circle.radius).__name__, isinstance(Circle.radius, property), Circle.unit.__name__, Circle.make.__self__ is Circle)
+p = property(lambda s: 42)
+class D:
+    v = p
+    f = staticmethod(lambda x: x + 1)
+    g = classmethod(lambda cls, x: (cls.__name__, x))
+print(D().v, D.f(1), D().f(2), D.g(3), D().g(4))

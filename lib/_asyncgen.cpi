@@ -1,0 +1,78 @@
+"""_asyncgen - support for async generators (the interpreter wraps every async generator in _AsyncGen)."""
+
+
+class _Step:
+    """The awaitable returned by __anext__/asend/athrow: drives the generator to its next real yield."""
+
+    def __init__(self, agen, throw, value):
+        self._agen = agen
+        self._throw = throw
+        self._value = value
+
+    def __await__(self):
+        agen = self._agen
+        gen = agen._gen
+        if agen._done:
+            raise StopAsyncIteration
+        try:
+            if self._throw:
+                y = gen.throw(self._value)
+            else:
+                y = gen.send(self._value)
+        except StopIteration:
+            agen._done = True
+            raise StopAsyncIteration
+        except BaseException:
+            agen._done = True
+            raise
+        while True:
+            if isinstance(y, _AsyncGenWrapped):
+                return y.value
+            try:
+                sent = yield y
+            except BaseException as e:
+                try:
+                    y = gen.throw(e)
+                except StopIteration:
+                    agen._done = True
+                    raise StopAsyncIteration
+                except BaseException:
+                    agen._done = True
+                    raise
+            else:
+                try:
+                    y = gen.send(sent)
+                except StopIteration:
+                    agen._done = True
+                    raise StopAsyncIteration
+                except BaseException:
+                    agen._done = True
+                    raise
+
+
+class _AsyncGen:
+    def __init__(self, gen):
+        self._gen = gen
+        self._done = False
+
+    def __aiter__(self):
+        return self
+
+    def __anext__(self):
+        return _Step(self, False, None)
+
+    def asend(self, value):
+        return _Step(self, False, value)
+
+    def athrow(self, exc, value=None, tb=None):
+        if isinstance(exc, type):
+            exc = exc() if value is None else exc(value)
+        return _Step(self, True, exc)
+
+    async def aclose(self):
+        if not self._done:
+            self._done = True
+            self._gen.close()
+
+
+_AsyncGen.__name__ = "async_generator"

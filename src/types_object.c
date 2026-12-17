@@ -17,6 +17,8 @@ static Value o_init(VM *vm, const CallArgs *a) {
 
 static Value o_repr(VM *vm, const CallArgs *a) {
   if (a->npos < 1) return vm_raise(vm, EXC_TypeError, "__repr__() takes exactly one argument");
+  if (val_is_obj(a->pos[0], K_INSTANCE) && a->pos[0].u.o == vm->ellipsis.u.o) return str_from_cstr("Ellipsis");
+  if (val_is_obj(a->pos[0], K_INSTANCE) && a->pos[0].u.o == vm->not_implemented.u.o) return str_from_cstr("NotImplemented");
   return str_format("<%s object>", val_type_name(vm, a->pos[0]));
 }
 
@@ -203,9 +205,24 @@ static Value super_new_fn(VM *vm, const CallArgs *a) {
   return proxy;
 }
 
+static Value o_setattr(VM *vm, const CallArgs *a) {
+  if (a->npos != 3) return vm_raise(vm, EXC_TypeError, "__setattr__ expected 2 arguments, got %zu", a->npos ? a->npos - 1 : 0);
+  Str *name = arg_str(vm, a->pos[1], "attribute name");
+  if (!name) return VAL_ERR;
+  return val_setattr_raw(vm, a->pos[0], name, a->pos[2]) < 0 ? VAL_ERR : VAL_NONE;
+}
+
+static Value o_delattr(VM *vm, const CallArgs *a) {
+  if (a->npos != 2) return vm_raise(vm, EXC_TypeError, "__delattr__ expected 1 argument, got %zu", a->npos ? a->npos - 1 : 0);
+  Str *name = arg_str(vm, a->pos[1], "attribute name");
+  if (!name) return VAL_ERR;
+  return val_delattr_raw(vm, a->pos[0], name) < 0 ? VAL_ERR : VAL_NONE;
+}
+
 void types_object_init(VM *vm) {
   static const MethodDef object_defs[] = {{"__init__", o_init}, {"__repr__", o_repr}, {"__str__", o_str},
-                                          {"__eq__", o_eq},     {"__ne__", o_ne},     {"__hash__", o_hash}};
+                                          {"__eq__", o_eq},     {"__ne__", o_ne},     {"__hash__", o_hash},
+                                          {"__setattr__", o_setattr}, {"__delattr__", o_delattr}};
   static const MethodDef type_defs[] = {{"__new__", type_new_fn}};
   static const MethodDef exc_defs[] = {{"__init__", e_init}, {"__str__", e_str}, {"__repr__", e_repr}};
   static const MethodDef super_defs[] = {{"__new__", super_new_fn}};

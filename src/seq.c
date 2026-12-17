@@ -95,10 +95,35 @@ static int64_t range_len(const Range *r) {
   return r->start > r->stop ? (r->start - r->stop - r->step - 1) / (-r->step) : 0;
 }
 
+/* Result of a user __len__ (m already looked up). */
+static int64_t len_from_method(VM *vm, Value m, Value v) {
+  Value r = vm_call1(vm, m, v);
+  if (val_is_err(r)) return -1;
+  if (r.tag != V_INT && r.tag != V_BOOL) {
+    vm_raise(vm, EXC_TypeError, "'%s' object cannot be interpreted as an integer", val_type_name(vm, r));
+    val_decref(r);
+    return -1;
+  }
+  int64_t n = r.u.i;
+  val_decref(r);
+  if (n < 0) {
+    vm_raise(vm, EXC_ValueError, "__len__() should return >= 0");
+    return -1;
+  }
+  return n;
+}
+
 int64_t val_len(VM *vm, Value v) {
+  Value h = sub_hook(vm, v, N_len);
+  if (!val_is_err(h)) return len_from_method(vm, h, v);
+  return val_len_raw(vm, v);
+}
+
+int64_t val_len_raw(VM *vm, Value v) {
   if (v.tag == V_OBJ) {
     switch (v.u.o->kind) {
       case K_STR: return (int64_t)as_str(v)->nchars;
+      case K_BYTES: case K_BYTEARRAY: return (int64_t)as_bytes(v)->len;
       case K_TUPLE: return (int64_t)as_tuple(v)->n;
       case K_LIST: return (int64_t)as_list(v)->n;
       case K_DICT: case K_SET: return (int64_t)as_dict(v)->used;
@@ -106,20 +131,7 @@ int64_t val_len(VM *vm, Value v) {
       case K_INSTANCE: {
         Value m = class_lookup(((Instance *)v.u.o)->cls, vm->names[N_len]);
         if (val_is_err(m)) break;
-        Value r = vm_call1(vm, m, v);
-        if (val_is_err(r)) return -1;
-        if (r.tag != V_INT && r.tag != V_BOOL) {
-          val_decref(r);
-          vm_raise(vm, EXC_TypeError, "'%s' object cannot be interpreted as an integer", val_type_name(vm, r));
-          return -1;
-        }
-        int64_t n = r.u.i;
-        val_decref(r);
-        if (n < 0) {
-          vm_raise(vm, EXC_ValueError, "__len__() should return >= 0");
-          return -1;
-        }
-        return n;
+        return len_from_method(vm, m, v);
       }
       default: break;
     }
@@ -139,6 +151,16 @@ static Value key_error(VM *vm, Value key) {
 static bool is_int(Value v) { return v.tag == V_INT || v.tag == V_BOOL; }
 
 Value val_getitem(VM *vm, Value obj, Value key) {
+  Value h = sub_hook(vm, obj, N_getitem);
+  if (!val_is_err(h)) return vm_call2(vm, h, obj, key);
+  return val_getitem_raw(vm, obj, key);
+}
+
+Value val_getitem_raw(VM *vm, Value obj, Value key) {
+  if (val_is_obj(key, K_BIGINT) && obj.tag == V_OBJ && (obj.u.o->kind == K_LIST || obj.u.o->kind == K_TUPLE || obj.u.o->kind == K_STR ||
+                                                        obj.u.o->kind == K_BYTES || obj.u.o->kind == K_BYTEARRAY || obj.u.o->kind == K_RANGE)) {
+    return vm_raise(vm, EXC_IndexError, "cannot fit 'int' into an index-sized integer");
+  }
   if (obj.tag == V_OBJ) {
     switch (obj.u.o->kind) {
       case K_LIST: case K_TUPLE: {
@@ -197,10 +219,13 @@ Value val_getitem(VM *vm, Value obj, Value key) {
         }
         return vm_raise(vm, EXC_TypeError, "string indices must be integers, not '%s'", val_type_name(vm, key));
       }
+      case K_BYTES: case K_BYTEARRAY: return bytes_getitem(vm, obj, key);
       case K_DICT: {
         Value v = dict_get(vm, as_dict(obj), key);
         if (!val_is_err(v)) return val_incref(v);
         if (!val_is_err(vm->exc)) return VAL_ERR;  /* unhashable key or failing __eq__ */
+        Value miss = sub_hook(vm, obj, N_missing);
+        if (!val_is_err(miss)) return vm_call2(vm, miss, obj, key);
         return key_error(vm, key);
       }
       case K_RANGE: {
@@ -266,6 +291,16 @@ static int list_set_slice(VM *vm, List *l, const Slice *sl, Value v) {
 }
 
 int val_setitem(VM *vm, Value obj, Value key, Value v) {
+  Value h = sub_hook(vm, obj, N_setitem);
+  if (val_is_err(h)) return val_setitem_raw(vm, obj, key, v);
+  Value args[3] = {obj, key, v};
+  Value r = vm_call(vm, h, args, 3, NULL, NULL, 0);
+  if (val_is_err(r)) return -1;
+  val_decref(r);
+  return 0;
+}
+
+int val_setitem_raw(VM *vm, Value obj, Value key, Value v) {
   if (obj.tag == V_OBJ) {
     switch (obj.u.o->kind) {
       case K_LIST: {
@@ -284,6 +319,7 @@ int val_setitem(VM *vm, Value obj, Value key, Value v) {
         vm_raise(vm, EXC_TypeError, "list indices must be integers or slices, not %s", val_type_name(vm, key));
         return -1;
       }
+      case K_BYTEARRAY: return bytes_setitem(vm, obj, key, v);
       case K_DICT: return dict_set(vm, as_dict(obj), key, v);
       case K_INSTANCE: {
         Value m = class_lookup(((Instance *)obj.u.o)->cls, vm->names[N_setitem]);
@@ -302,8 +338,18 @@ int val_setitem(VM *vm, Value obj, Value key, Value v) {
 }
 
 int val_delitem(VM *vm, Value obj, Value key) {
+  Value h = sub_hook(vm, obj, N_delitem);
+  if (val_is_err(h)) return val_delitem_raw(vm, obj, key);
+  Value r = vm_call2(vm, h, obj, key);
+  if (val_is_err(r)) return -1;
+  val_decref(r);
+  return 0;
+}
+
+int val_delitem_raw(VM *vm, Value obj, Value key) {
   if (obj.tag == V_OBJ) {
     switch (obj.u.o->kind) {
+      case K_BYTEARRAY: return bytes_delitem(vm, obj, key);
       case K_LIST: {
         List *l = as_list(obj);
         int64_t n = (int64_t)l->n;
@@ -424,10 +470,17 @@ Value range_iter_new(const Range *r) {
 }
 
 Value val_iter(VM *vm, Value v) {
+  Value h = sub_hook(vm, v, N_iter);
+  if (!val_is_err(h)) return vm_call1(vm, h, v);
+  return val_iter_raw(vm, v);
+}
+
+Value val_iter_raw(VM *vm, Value v) {
   if (v.tag == V_OBJ) {
     switch (v.u.o->kind) {
       case K_LIST: case K_TUPLE: return iter_new(seq_next, v, VAL_NONE);
       case K_STR: return iter_new(str_next, v, VAL_NONE);
+      case K_BYTES: case K_BYTEARRAY: return bytes_iter(v);
       case K_RANGE: return range_iter_new((Range *)v.u.o);
       case K_DICT: case K_SET: return dict_iter_new(v, 0);
       case K_ITER: return val_incref(v);
@@ -468,6 +521,16 @@ Value val_next(VM *vm, Value it) {
 /* ---- membership ---- */
 
 int val_contains(VM *vm, Value c, Value item) {
+  Value h = sub_hook(vm, c, N_contains);
+  if (val_is_err(h)) return val_contains_raw(vm, c, item);
+  Value r = vm_call2(vm, h, c, item);
+  if (val_is_err(r)) return -1;
+  int t = val_truthy(vm, r);
+  val_decref(r);
+  return t;
+}
+
+int val_contains_raw(VM *vm, Value c, Value item) {
   if (c.tag == V_OBJ) {
     switch (c.u.o->kind) {
       case K_STR: {
@@ -483,6 +546,7 @@ int val_contains(VM *vm, Value c, Value item) {
         }
         return 0;
       }
+      case K_BYTES: case K_BYTEARRAY: return bytes_contains(vm, c, item);
       case K_LIST: case K_TUPLE: {
         bool is_list = c.u.o->kind == K_LIST;
         for (size_t i = 0; i < (is_list ? as_list(c)->n : as_tuple(c)->n); i++) {

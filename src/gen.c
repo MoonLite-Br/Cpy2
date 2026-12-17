@@ -373,7 +373,34 @@ static Value g_close(VM *vm, const CallArgs *a) {
   return gen_close(vm, g);
 }
 
+static Value it_next(VM *vm, const CallArgs *a) {
+  if (a->npos != 1 || !val_is_obj(a->pos[0], K_ITER)) return vm_raise(vm, EXC_TypeError, "descriptor '__next__' requires an iterator");
+  Value v = val_next(vm, a->pos[0]);
+  if (val_is_err(v) && val_is_err(vm->exc)) return VAL_ERR;
+  if (val_is_err(v)) return vm_raise_stop_iteration(vm);
+  return v;
+}
+
+static Value it_iter(VM *vm, const CallArgs *a) {
+  if (a->npos != 1) return vm_raise(vm, EXC_TypeError, "__iter__() takes no arguments");
+  return val_incref(a->pos[0]);
+}
+
+/* _AsyncGenWrapped(v): marks a value yielded by an async generator, as opposed to a suspension of an await. */
+static Value wrapped_new(VM *vm, const CallArgs *a) {
+  if (a->npos != 2) return vm_raise(vm, EXC_TypeError, "_AsyncGenWrapped expected 1 argument");
+  Value inst = instance_new(vm->asyncgen_wrapped_class);
+  dict_set_str(((Instance *)inst.u.o)->dict, vm->names[N_value], a->pos[1]);
+  return inst;
+}
+
 void types_gen_init(VM *vm) {
+  static const MethodDef wdefs[] = {{"__new__", wrapped_new}};
+  register_methods(vm, vm->asyncgen_wrapped_class, wdefs, 1);
+  static const MethodDef idefs[] = {{"__next__", it_next}, {"__iter__", it_iter}};
+  static const MethodDef cdefs[] = {{"send", g_send}, {"throw", g_throw}, {"close", g_close}, {"__await__", it_iter}};
+  register_methods(vm, vm->coroutine_class, cdefs, sizeof cdefs / sizeof *cdefs);
+  register_methods(vm, vm->iterator_class, idefs, sizeof idefs / sizeof *idefs);
   static const MethodDef defs[] = {{"__next__", g_next}, {"__iter__", g_iter}, {"send", g_send},
                                    {"throw", g_throw},   {"close", g_close}};
   register_methods(vm, vm->generator_class, defs, sizeof defs / sizeof *defs);

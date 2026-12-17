@@ -4,6 +4,7 @@
 
 #include "buf.h"
 #include "types.h"
+#include "vm_internal.h"
 
 #define SELF_KIND(var, kind_, tname, mname) \
   if (a->npos < 1 || !val_is_obj(a->pos[0], kind_)) \
@@ -250,24 +251,33 @@ static Value l_clear(VM *vm, const CallArgs *a) {
   return none();
 }
 
+/* __new__ called with a user subclass: the fresh container remembers its class. */
+static Value tag_subclass(VM *vm, const CallArgs *a, Value r) {
+  Sub *sb = val_is_err(r) ? NULL : obj_sub(r);
+  if (sb && a->npos >= 1 && val_is_obj(a->pos[0], K_CLASS) && class_of(vm, r) != (Class *)a->pos[0].u.o && !sb->cls) {
+    sb->cls = (Class *)val_incref(a->pos[0]).u.o;
+  }
+  return r;
+}
+
 static Value list_new_fn(VM *vm, const CallArgs *a) {
   if (check_args(vm, a, "list", 0, 1) < 0) return VAL_ERR;
-  if (a->npos == 1) return list_new(0);
-  return list_from_iterable(vm, a->pos[1]);
+  if (a->npos == 1) return tag_subclass(vm, a, list_new(0));
+  return tag_subclass(vm, a, list_from_iterable(vm, a->pos[1]));
 }
 
 /* ---- tuple ---- */
 
 static Value tuple_new_fn(VM *vm, const CallArgs *a) {
   if (check_args(vm, a, "tuple", 0, 1) < 0) return VAL_ERR;
-  if (a->npos == 1) return tuple_new(0);
-  if (val_is_obj(a->pos[1], K_TUPLE)) return val_incref(a->pos[1]);
+  if (a->npos == 1) return tag_subclass(vm, a, tuple_new(0));
+  if (val_is_obj(a->pos[1], K_TUPLE) && class_of(vm, a->pos[1]) == (Class *)a->pos[0].u.o) return val_incref(a->pos[1]);
   Value l = list_from_iterable(vm, a->pos[1]);
   if (val_is_err(l)) return l;
   Value t = tuple_new(as_list(l)->n);
   for (size_t i = 0; i < as_list(l)->n; i++) as_tuple(t)->items[i] = val_incref(as_list(l)->items[i]);
   val_decref(l);
-  return t;
+  return tag_subclass(vm, a, t);
 }
 
 static Value t_index(VM *vm, const CallArgs *a) {
@@ -356,7 +366,7 @@ static Value d_setdefault(VM *vm, const CallArgs *a) {
   return val_incref(d);
 }
 
-static int dict_update_from(VM *vm, Dict *self, Value src) {
+int dict_update_from(VM *vm, Dict *self, Value src) {
   if (val_is_obj(src, K_DICT)) {
     Dict *s = as_dict(src);
     for (size_t i = 0; i < s->nentries; i++) {
@@ -367,20 +377,20 @@ static int dict_update_from(VM *vm, Dict *self, Value src) {
   }
   Value it = val_iter(vm, src);
   if (val_is_err(it)) return -1;
-  for (;;) {
+  for (size_t idx = 0;; idx++) {
     Value pair = val_next(vm, it);
     if (val_is_err(pair)) break;
     Value seq = list_from_iterable(vm, pair);
     if (val_is_err(seq)) {
       vm_clear_error(vm);
-      vm_raise(vm, EXC_TypeError, "cannot convert dictionary update sequence element to a sequence");
+      vm_raise(vm, EXC_TypeError, "cannot convert dictionary update sequence element #%zu to a sequence", idx);
       val_decref(pair);
       val_decref(it);
       return -1;
     }
     val_decref(pair);
     if (as_list(seq)->n != 2) {
-      vm_raise(vm, EXC_ValueError, "dictionary update sequence element has length %zu; 2 is required", as_list(seq)->n);
+      vm_raise(vm, EXC_ValueError, "dictionary update sequence element #%zu has length %zu; 2 is required", idx, as_list(seq)->n);
       val_decref(seq);
       val_decref(it);
       return -1;
@@ -448,19 +458,21 @@ static Value d_clear(VM *vm, const CallArgs *a) {
   return none();
 }
 
-static Value d_fromkeys(VM *vm, const CallArgs *a) {
-  if (a->npos < 1 || a->npos > 2) return vm_raise(vm, EXC_TypeError, "fromkeys expected 1 or 2 arguments");
-  Value out = dict_new();
-  Value it = val_iter(vm, a->pos[0]);
+static Value d_fromkeys(VM *vm, const CallArgs *a) {  /* registered as a classmethod: pos[0] is the class */
+  if (a->npos < 2 || a->npos > 3) return vm_raise(vm, EXC_TypeError, "fromkeys expected 1 or 2 arguments");
+  Class *cls = val_is_obj(a->pos[0], K_CLASS) ? (Class *)a->pos[0].u.o : vm->dict_class;
+  Value out = cls == vm->dict_class ? dict_new() : type_call(vm, cls, NULL, 0, NULL, NULL, 0);
+  if (val_is_err(out)) return out;
+  Value it = val_iter(vm, a->pos[1]);
   if (val_is_err(it)) {
     val_decref(out);
     return VAL_ERR;
   }
-  Value v = a->npos == 2 ? a->pos[1] : VAL_NONE;
+  Value v = a->npos == 3 ? a->pos[2] : VAL_NONE;
   for (;;) {
     Value k = val_next(vm, it);
     if (val_is_err(k)) break;
-    int rc = dict_set(vm, as_dict(out), k, v);
+    int rc = val_setitem(vm, out, k, v);
     val_decref(k);
     if (rc < 0) {
       val_decref(it);
@@ -489,7 +501,7 @@ static Value dict_new_fn(VM *vm, const CallArgs *a) {
       return VAL_ERR;
     }
   }
-  return out;
+  return tag_subclass(vm, a, out);
 }
 
 /* ---- set ---- */
@@ -560,6 +572,7 @@ static Value s_copy(VM *vm, const CallArgs *a) {
     val_decref(out);
     return VAL_ERR;
   }
+  if (val_isinstance(vm, selfv, vm->frozenset_class)) as_dict(out)->sub.cls = (Class *)val_incref(val_obj(vm->frozenset_class)).u.o;
   return out;
 }
 
@@ -606,6 +619,7 @@ Value set_combine(VM *vm, Value left, Value right, int op) {
     val_decref(out);
     return VAL_ERR;
   }
+  if (val_isinstance(vm, left, vm->frozenset_class)) as_dict(out)->sub.cls = (Class *)val_incref(val_obj(class_of(vm, left))).u.o;
   return out;
 }
 
@@ -672,6 +686,18 @@ static Value set_new_fn(VM *vm, const CallArgs *a) {
     val_decref(out);
     return VAL_ERR;
   }
+  return tag_subclass(vm, a, out);
+}
+
+static Value frozenset_new_fn(VM *vm, const CallArgs *a) {
+  if (check_args(vm, a, "frozenset", 0, 1) < 0) return VAL_ERR;
+  Value out = set_new();
+  if (a->npos == 2 && set_add_all(vm, as_dict(out), a->pos[1]) < 0) {
+    val_decref(out);
+    return VAL_ERR;
+  }
+  Class *cls = val_is_obj(a->pos[0], K_CLASS) ? (Class *)a->pos[0].u.o : vm->frozenset_class;
+  as_dict(out)->sub.cls = (Class *)val_incref(val_obj(cls)).u.o;
   return out;
 }
 
@@ -715,30 +741,134 @@ static Value r_index(VM *vm, const CallArgs *a) {
   return val_int((a->pos[1].u.i - r->start) / r->step);
 }
 
+/* ---- dunders shared by the builtin containers, so that subclasses can delegate with super() ---- */
+
+#define SELF_ANY(selfv) \
+  if (a->npos < 1 || a->pos[0].tag != V_OBJ) return vm_raise(vm, EXC_TypeError, "descriptor requires a container object"); \
+  Value selfv = a->pos[0]
+
+static Value c_getitem(VM *vm, const CallArgs *a) {
+  SELF_ANY(s);
+  if (check_args(vm, a, "__getitem__", 1, 1) < 0) return VAL_ERR;
+  return val_getitem_raw(vm, s, a->pos[1]);
+}
+
+static Value c_setitem(VM *vm, const CallArgs *a) {
+  SELF_ANY(s);
+  if (check_args(vm, a, "__setitem__", 2, 2) < 0) return VAL_ERR;
+  return val_setitem_raw(vm, s, a->pos[1], a->pos[2]) < 0 ? VAL_ERR : none();
+}
+
+static Value c_delitem(VM *vm, const CallArgs *a) {
+  SELF_ANY(s);
+  if (check_args(vm, a, "__delitem__", 1, 1) < 0) return VAL_ERR;
+  return val_delitem_raw(vm, s, a->pos[1]) < 0 ? VAL_ERR : none();
+}
+
+static Value c_len(VM *vm, const CallArgs *a) {
+  SELF_ANY(s);
+  int64_t n = val_len_raw(vm, s);
+  return n < 0 ? VAL_ERR : val_int(n);
+}
+
+static Value c_contains(VM *vm, const CallArgs *a) {
+  SELF_ANY(s);
+  if (check_args(vm, a, "__contains__", 1, 1) < 0) return VAL_ERR;
+  int r = val_contains_raw(vm, s, a->pos[1]);
+  return r < 0 ? VAL_ERR : val_bool(r);
+}
+
+static Value c_iter(VM *vm, const CallArgs *a) {
+  SELF_ANY(s);
+  return val_iter_raw(vm, s);
+}
+
+static Value c_repr(VM *vm, const CallArgs *a) {
+  SELF_ANY(s);
+  return val_repr_raw(vm, s);
+}
+
+static Value l_init(VM *vm, const CallArgs *a) {
+  SELF_LIST("__init__");
+  if (check_args(vm, a, "list", 0, 1) < 0) return VAL_ERR;
+  if (a->npos == 2) {
+    Value tmp = list_from_iterable(vm, a->pos[1]);  /* built first: the source may be the list itself */
+    if (val_is_err(tmp)) return tmp;
+    for (size_t i = 0; i < self->n; i++) val_decref(self->items[i]);
+    self->n = 0;
+    int rc = list_extend(vm, self, tmp);
+    val_decref(tmp);
+    if (rc < 0) return VAL_ERR;
+  }
+  return none();
+}
+
+static Value d_init(VM *vm, const CallArgs *a) {
+  Value selfv;
+  SELF_KIND(selfv, K_DICT, "dict", "__init__");
+  if (check_args(vm, a, "dict", 0, 1) < 0) return VAL_ERR;
+  if (a->npos == 2 && dict_update_from(vm, as_dict(selfv), a->pos[1]) < 0) return VAL_ERR;
+  for (size_t i = 0; i < a->nkw; i++) {
+    if (dict_set(vm, as_dict(selfv), val_obj(a->kwn[i]), a->kwv[i]) < 0) return VAL_ERR;
+  }
+  return none();
+}
+
+static Value s_init(VM *vm, const CallArgs *a) {
+  Value selfv;
+  SELF_KIND(selfv, K_SET, "set", "__init__");
+  if (check_args(vm, a, "set", 0, 1) < 0) return VAL_ERR;
+  if (a->npos == 2 && set_add_all(vm, as_dict(selfv), a->pos[1]) < 0) return VAL_ERR;
+  return none();
+}
+
+#define CONTAINER_DUNDERS \
+  {"__getitem__", c_getitem}, {"__len__", c_len}, {"__contains__", c_contains}, {"__iter__", c_iter}, {"__repr__", c_repr}
+
 void types_seq_init(VM *vm) {
   static const MethodDef list_defs[] = {
       {"append", l_append}, {"extend", l_extend}, {"insert", l_insert}, {"pop", l_pop},   {"remove", l_remove},
       {"index", l_index},   {"count", l_count},   {"sort", l_sort},     {"reverse", l_reverse},
-      {"copy", l_copy},     {"clear", l_clear},   {"__new__", list_new_fn},
+      {"copy", l_copy},     {"clear", l_clear},   {"__new__", list_new_fn}, {"__init__", l_init},
+      {"__setitem__", c_setitem}, {"__delitem__", c_delitem}, CONTAINER_DUNDERS,
   };
-  static const MethodDef tuple_defs[] = {{"index", t_index}, {"count", t_count}, {"__new__", tuple_new_fn}};
+  static const MethodDef tuple_defs[] = {{"index", t_index}, {"count", t_count}, {"__new__", tuple_new_fn}, CONTAINER_DUNDERS};
   static const MethodDef dict_defs[] = {
       {"get", d_get},       {"pop", d_pop},       {"popitem", d_popitem}, {"setdefault", d_setdefault},
       {"update", d_update}, {"keys", d_keys},     {"values", d_values},   {"items", d_items},
-      {"copy", d_copy},     {"clear", d_clear},   {"fromkeys", d_fromkeys}, {"__new__", dict_new_fn},
+      {"copy", d_copy},     {"clear", d_clear},   {"fromkeys", d_fromkeys}, {"__new__", dict_new_fn}, {"__init__", d_init},
+      {"__setitem__", c_setitem}, {"__delitem__", c_delitem}, CONTAINER_DUNDERS,
   };
   static const MethodDef set_defs[] = {
       {"add", s_add},           {"remove", s_remove},         {"discard", s_discard},     {"pop", s_pop},
       {"clear", s_clear},       {"copy", s_copy},             {"update", s_update},       {"union", s_union},
       {"intersection", s_intersection}, {"difference", s_difference}, {"symmetric_difference", s_symdiff},
-      {"issubset", s_issubset}, {"issuperset", s_issuperset}, {"isdisjoint", s_isdisjoint}, {"__new__", set_new_fn},
+      {"issubset", s_issubset}, {"issuperset", s_issuperset}, {"isdisjoint", s_isdisjoint}, {"__new__", set_new_fn}, {"__init__", s_init},
+      {"__len__", c_len}, {"__contains__", c_contains}, {"__iter__", c_iter}, {"__repr__", c_repr},
   };
   static const MethodDef range_defs[] = {{"index", r_index}, {"__new__", range_new_fn}};
   static const MethodDef slice_defs[] = {{"__new__", slice_new_fn}};
   register_methods(vm, vm->list_class, list_defs, sizeof list_defs / sizeof *list_defs);
   register_methods(vm, vm->tuple_class, tuple_defs, sizeof tuple_defs / sizeof *tuple_defs);
   register_methods(vm, vm->dict_class, dict_defs, sizeof dict_defs / sizeof *dict_defs);
+  {  /* dict.fromkeys is a classmethod */
+    Value kn = str_from_cstr("fromkeys"), fn = str_from_cstr("__func__");
+    Value fk = dict_get_str(vm->dict_class->dict, as_str(kn));
+    Value cm = instance_new(vm->classmethod_class);
+    dict_set_str(((Instance *)cm.u.o)->dict, as_str(fn), fk);
+    dict_set_str(vm->dict_class->dict, as_str(kn), cm);
+    val_decref(cm);
+    val_decref(kn);
+    val_decref(fn);
+  }
   register_methods(vm, vm->set_class, set_defs, sizeof set_defs / sizeof *set_defs);
+  static const MethodDef frozenset_defs[] = {
+      {"copy", s_copy},         {"union", s_union},           {"intersection", s_intersection},
+      {"difference", s_difference}, {"symmetric_difference", s_symdiff}, {"issubset", s_issubset},
+      {"issuperset", s_issuperset}, {"isdisjoint", s_isdisjoint}, {"__new__", frozenset_new_fn},
+      {"__len__", c_len},       {"__contains__", c_contains}, {"__iter__", c_iter}, {"__repr__", c_repr},
+  };
+  register_methods(vm, vm->frozenset_class, frozenset_defs, sizeof frozenset_defs / sizeof *frozenset_defs);
   register_methods(vm, vm->range_class, range_defs, sizeof range_defs / sizeof *range_defs);
   register_methods(vm, vm->slice_class, slice_defs, sizeof slice_defs / sizeof *slice_defs);
 }

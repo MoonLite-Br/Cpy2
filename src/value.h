@@ -49,7 +49,10 @@ typedef enum ObjKind {
   K_CODE,
   K_CLASS,
   K_INSTANCE,
-  K_MODULE
+  K_MODULE,
+  K_BYTES,
+  K_BYTEARRAY,
+  K_BIGINT
 } ObjKind;
 
 struct Obj {
@@ -117,14 +120,22 @@ typedef struct Str {
   char data[];
 } Str;
 
+/* Set when a Python class derives from tuple/list/dict/set (or for frozenset): the real class and the instance attributes. */
+typedef struct Sub {
+  struct Class *cls;
+  struct Dict *attrs;
+} Sub;
+
 typedef struct Tuple {
   GcObj gc;
+  Sub sub;
   size_t n;
   Value items[];
 } Tuple;
 
 typedef struct List {
   GcObj gc;
+  Sub sub;
   size_t n;
   size_t cap;
   Value *items;
@@ -139,6 +150,7 @@ typedef struct DictEntry {
 /* Insertion-ordered hash table; also backs K_SET (values unused). */
 typedef struct Dict {
   GcObj gc;
+  Sub sub;
   size_t used;      /* live entries */
   size_t nentries;  /* entries in use, including deleted ones */
   size_t ecap;      /* capacity of entries */
@@ -229,8 +241,37 @@ int64_t str_hash(Str *s);
 bool str_eq(const Str *a, const Str *b);
 int str_cmp(const Str *a, const Str *b);
 
+/* ---- bytes and bytearray (one layout; data is always NUL-terminated and heap-allocated) ---- */
+
+typedef struct Bytes {
+  Obj base;
+  size_t len;
+  size_t cap;
+  int64_t hash;     /* bytes only; valid when hashed != 0 */
+  uint8_t hashed;
+  unsigned char *data;
+} Bytes;
+
+static inline bool val_is_bytes_like(Value v) {
+  return v.tag == V_OBJ && (v.u.o->kind == K_BYTES || v.u.o->kind == K_BYTEARRAY);
+}
+static inline Bytes *as_bytes(Value v) { return (Bytes *)v.u.o; }
+Value bytes_new(const void *data, size_t len, bool mutable_);  /* data may be NULL for zero fill */
+
+/* ---- big integers: only values outside the int64 range (see bigint.c) ---- */
+
+typedef struct BigInt {
+  Obj base;
+  bool neg;
+  size_t n;        /* limbs in d, no leading zero limb */
+  uint32_t d[];    /* magnitude, little-endian */
+} BigInt;
+
+static inline BigInt *as_big(Value v) { return (BigInt *)v.u.o; }
+
 /* ---- tuples and lists ---- */
 
+Sub *obj_sub(Value v);  /* the subclass slot of a tuple/list/dict/set, else NULL */
 Value tuple_new(size_t n);  /* items zero-initialised to None: fill with tuple_set_item */
 static inline Tuple *as_tuple(Value v) { return (Tuple *)v.u.o; }
 Value list_new(size_t capacity);

@@ -2,7 +2,7 @@
 
 A small scripting language with Python-inspired syntax, written in C11. Source files end in `.cpi`.
 
-> **Status: pre-alpha (2.0.0-dev.4).** VM and core modules are in-tree; `make check` is the gate.
+> **Status: pre-alpha (2.0.0-dev.5).** VM and core modules in-tree; `make check` is the gate.
 > Mature 1.x line: [Cpy](https://github.com/MoonLite-Br/Cpy).
 
 ## Build and test

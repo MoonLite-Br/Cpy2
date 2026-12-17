@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "bigint.h"
 #include "buf.h"
 #include "types.h"
 #include "unicode.h"
@@ -44,6 +45,7 @@ Value int_from_str(VM *vm, Str *s, int base) {
   }
   if (b == 0) b = 10;
   if (p >= end) return bad_literal(vm, what, s);
+  const char *start = p;
   uint64_t acc = 0;
   bool prev_us = true, overflow = false;
   for (; p < end; p++) {
@@ -60,7 +62,14 @@ Value int_from_str(VM *vm, Str *s, int base) {
   }
   if (prev_us) return bad_literal(vm, what, s);
   if (overflow || acc > (neg ? (uint64_t)INT64_MAX + 1 : (uint64_t)INT64_MAX)) {
-    return vm_raise(vm, EXC_OverflowError, "integer too large (arbitrary-precision integers arrive in a later phase)");
+    char *digits = xmalloc((size_t)(end - start) + 1);
+    size_t k = 0;
+    for (const char *q = start; q < end; q++) {
+      if (*q != '_') digits[k++] = *q;
+    }
+    Value big = big_from_digits(digits, k, b, neg);
+    free(digits);
+    return big;
   }
   return val_int(neg ? (int64_t)(0 - acc) : (int64_t)acc);
 }
@@ -105,11 +114,12 @@ static Value int_new_fn(VM *vm, const CallArgs *a) {
     if (base != 0 && (base < 2 || base > 36)) return vm_raise(vm, EXC_ValueError, "int() base must be >= 2 and <= 36, or 0");
   }
   if (x.tag == V_INT || x.tag == V_BOOL) return val_int(x.u.i);
+  if (val_is_obj(x, K_BIGINT)) return val_incref(x);
   if (x.tag == V_FLOAT) {
     if (isnan(x.u.d)) return vm_raise(vm, EXC_ValueError, "cannot convert float NaN to integer");
     if (isinf(x.u.d)) return vm_raise(vm, EXC_OverflowError, "cannot convert float infinity to integer");
     if (x.u.d >= 9.2233720368547758e18 || x.u.d <= -9.2233720368547758e18) {
-      return vm_raise(vm, EXC_OverflowError, "integer too large (arbitrary-precision integers arrive in a later phase)");
+      return big_from_double(x.u.d);
     }
     return val_int((int64_t)x.u.d);
   }
@@ -123,6 +133,7 @@ static Value int_new_fn(VM *vm, const CallArgs *a) {
 
 static Value i_bit_length(VM *vm, const CallArgs *a) {
   (void)vm;
+  if (val_is_obj(a->pos[0], K_BIGINT)) return val_int(big_bit_length(a->pos[0]));
   int64_t v = a->pos[0].u.i;
   uint64_t m = v < 0 ? (uint64_t)0 - (uint64_t)v : (uint64_t)v;
   int64_t n = 0;
@@ -140,6 +151,10 @@ static Value float_new_fn(VM *vm, const CallArgs *a) {
   Value x = a->pos[1];
   if (x.tag == V_FLOAT) return x;
   if (x.tag == V_INT || x.tag == V_BOOL) return val_float((double)x.u.i);
+  if (val_is_obj(x, K_BIGINT)) {
+    double d;
+    return big_to_double(vm, x, &d) < 0 ? VAL_ERR : val_float(d);
+  }
   if (val_is_str(x)) return float_from_str(vm, as_str(x));
   if (val_is_obj(x, K_INSTANCE)) {
     Value m = class_lookup_cstr(((Instance *)x.u.o)->cls, "__float__");

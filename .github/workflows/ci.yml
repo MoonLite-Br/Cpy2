@@ -51,7 +51,6 @@ jobs:
           mv cpy2-linux-arm64/cpy2 cpy2-linux-arm64.bin
           mv cpy2-termux-arm64/cpy2 cpy2-termux-arm64.bin
           ls -la *.bin
-          ldd cpy2-linux-x86_64.bin || true
       - uses: softprops/action-gh-release@v2
         with:
           files: |

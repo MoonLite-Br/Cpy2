@@ -97,12 +97,38 @@ static void free_code(Code *c) {
   release_tuple(c->cellnames);
   release_tuple(c->freenames);
   val_decref(val_obj(c->name));
+  val_decref(val_obj(c->qualname));
   val_decref(val_obj(c->filename));
+}
+
+Sub *obj_sub(Value v) {
+  if (v.tag != V_OBJ) return NULL;
+  switch (v.u.o->kind) {
+    case K_TUPLE: return &((Tuple *)v.u.o)->sub;
+    case K_LIST: return &((List *)v.u.o)->sub;
+    case K_DICT: case K_SET: return &((Dict *)v.u.o)->sub;
+    default: return NULL;
+  }
+}
+
+static void release_sub(Sub *s) {
+  if (s->cls) val_decref(val_obj(s->cls));
+  if (s->attrs) val_decref(val_obj(s->attrs));
 }
 
 void obj_free(Obj *o) {
   if (o->gc_tracked) gc_untrack((GcObj *)o);
+  {
+    Sub *s = obj_sub((Value){V_OBJ, {.o = o}});
+    if (s) release_sub(s);
+  }
   switch (o->kind) {
+    case K_BIGINT:
+      break;
+    case K_BYTES:
+    case K_BYTEARRAY:
+      free(((Bytes *)o)->data);
+      break;
     case K_STR:
     case K_RANGE:
     case K_BUILTIN:

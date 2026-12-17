@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "bigint.h"
 #include "types.h"
 #include "vm.h"
 
@@ -14,6 +15,7 @@ static bool is_number(Value v) { return v.tag == V_BOOL || v.tag == V_INT || v.t
 static double as_double(Value v) { return v.tag == V_FLOAT ? v.u.d : (double)v.u.i; }
 
 int val_as_double(VM *vm, Value v, double *out) {
+  if (val_is_obj(v, K_BIGINT)) return big_to_double(vm, v, out);
   if (!is_number(v)) {
     vm_raise(vm, EXC_TypeError, "must be real number, not %s", val_type_name(vm, v));
     return -1;
@@ -26,6 +28,10 @@ int val_as_index(VM *vm, Value v, int64_t *out) {
   if (v.tag == V_INT || v.tag == V_BOOL) {
     *out = v.u.i;
     return 0;
+  }
+  if (val_is_obj(v, K_BIGINT)) {
+    vm_raise(vm, EXC_OverflowError, "cannot fit 'int' into an index-sized integer");
+    return -1;
   }
   vm_raise(vm, EXC_TypeError, "'%s' object cannot be interpreted as an integer", val_type_name(vm, v));
   return -1;
@@ -54,8 +60,24 @@ int val_truthy(VM *vm, Value v) {
     case V_ERR: return -1;
     default: break;
   }
+  {
+    Value bh = sub_hook(vm, v, N_bool);
+    if (!val_is_err(bh)) {
+      Value r = vm_call1(vm, bh, v);
+      if (val_is_err(r)) return -1;
+      int t = r.tag == V_BOOL ? (int)r.u.i : 1;
+      val_decref(r);
+      return t;
+    }
+    Value lh = sub_hook(vm, v, N_len);
+    if (!val_is_err(lh)) {
+      int64_t n = val_len(vm, v);
+      return n < 0 ? -1 : n != 0;
+    }
+  }
   switch (v.u.o->kind) {
     case K_STR: return as_str(v)->len != 0;
+    case K_BYTES: case K_BYTEARRAY: return as_bytes(v)->len != 0;
     case K_TUPLE: return as_tuple(v)->n != 0;
     case K_LIST: return as_list(v)->n != 0;
     case K_DICT: case K_SET: return as_dict(v)->used != 0;
@@ -139,6 +161,17 @@ static bool dict_equal(VM *vm, Dict *a, Dict *b, bool *err) {
 
 /* Result of an equality/ordering test: 0/1, -1 error, or -2 when the types do not support the operation. */
 static int compare_builtin(VM *vm, Value a, Value b, CmpOp op) {
+  if (val_is_obj(a, K_BIGINT) || val_is_obj(b, K_BIGINT)) {
+    bool fa = a.tag == V_FLOAT, fb = b.tag == V_FLOAT;
+    if ((val_is_intlike(a) || fa) && (val_is_intlike(b) || fb)) {
+      int c;
+      if (fa) c = -big_cmp_double(b, a.u.d);
+      else if (fb) c = big_cmp_double(a, b.u.d);
+      else c = big_cmp(a, b);
+      if (c == 2 || c == -2) return op == C_NE ? 1 : 0;  /* NaN */
+      return cmp_result(c, op);
+    }
+  }
   if (is_number(a) && is_number(b)) {
     if ((a.tag == V_FLOAT && isnan(a.u.d)) || (b.tag == V_FLOAT && isnan(b.u.d))) return op == C_NE ? 1 : 0;
     return cmp_result(num_cmp(a, b), op);
@@ -151,6 +184,7 @@ static int compare_builtin(VM *vm, Value a, Value b, CmpOp op) {
   if (a.tag != V_OBJ || b.tag != V_OBJ) return op == C_EQ ? 0 : (op == C_NE ? 1 : -2);
   ObjKind ka = a.u.o->kind, kb = b.u.o->kind;
   if (ka == K_STR && kb == K_STR) return cmp_result(str_cmp(as_str(a), as_str(b)), op);
+  if (val_is_bytes_like(a) && val_is_bytes_like(b)) return cmp_result(bytes_cmp(as_bytes(a), as_bytes(b)), op);
   if (ka == K_TUPLE && kb == K_TUPLE) {
     return seq_compare(vm, as_tuple(a)->items, as_tuple(a)->n, as_tuple(b)->items, as_tuple(b)->n, op);
   }
@@ -158,7 +192,21 @@ static int compare_builtin(VM *vm, Value a, Value b, CmpOp op) {
     return seq_compare(vm, as_list(a)->items, as_list(a)->n, as_list(b)->items, as_list(b)->n, op);
   }
   if ((ka == K_DICT && kb == K_DICT) || (ka == K_SET && kb == K_SET)) {
-    if (op != C_EQ && op != C_NE) return -2;
+    if (op != C_EQ && op != C_NE) {
+      if (ka != K_SET) return -2;
+      Dict *x = as_dict(a), *y = as_dict(b);
+      bool lt = op == C_LT || op == C_LE;
+      Dict *small = lt ? x : y, *big = lt ? y : x;  /* small must be contained in big */
+      if (small->used > big->used || (small->used == big->used && (op == C_LT || op == C_GT))) return 0;
+      bool err = false;
+      for (size_t i = 0; i < small->nentries; i++) {
+        DictEntry *e = &small->entries[i];
+        if (e->key.tag == V_ERR) continue;
+        if (!dict_find(vm, big, e->key, e->hash, &err)) return err ? -1 : 0;
+        if (err) return -1;
+      }
+      return 1;
+    }
     bool err;
     bool eq = dict_equal(vm, as_dict(a), as_dict(b), &err);
     if (err) return -1;
@@ -206,6 +254,26 @@ Value val_compare(VM *vm, Value a, Value b, CmpOp op) {
     if (r < 0) return VAL_ERR;
     return val_bool(op == C_IN ? r != 0 : r == 0);
   }
+  if (obj_sub(a) || obj_sub(b)) {  /* a user-defined comparison on a tuple/list/dict/set subclass wins */
+    Sub *sa = obj_sub(a), *sb = obj_sub(b);
+    static const CmpOp refl[] = {C_EQ, C_NE, C_GT, C_GE, C_LT, C_LE};
+    if (op <= C_GE && sa && sa->cls) {
+      Value m = class_lookup(sa->cls, vm->cmp_names[op]);
+      if (val_is_obj(m, K_FUNC)) {
+        Value res = vm_call2(vm, m, a, b);
+        if (val_is_err(res) || res.tag != V_OBJ || res.u.o != vm->not_implemented.u.o) return res;
+        val_decref(res);
+      }
+    }
+    if (op <= C_GE && sb && sb->cls) {
+      Value m = class_lookup(sb->cls, vm->cmp_names[refl[op]]);
+      if (val_is_obj(m, K_FUNC)) {
+        Value res = vm_call2(vm, m, b, a);
+        if (val_is_err(res) || res.tag != V_OBJ || res.u.o != vm->not_implemented.u.o) return res;
+        val_decref(res);
+      }
+    }
+  }
   int r = compare_builtin(vm, a, b, op);
   if (r == -1) return VAL_ERR;
   if (r >= 0) return val_bool(r != 0);
@@ -248,12 +316,28 @@ static int64_t hash_double(double d) {
     int64_t i = (int64_t)d;
     return i == -1 ? -2 : i;
   }
+  if (isfinite(d) && d == floor(d)) {  /* an integral float equals the int of the same value */
+    Value big = big_from_double(d);
+    int64_t h = val_is_obj(big, K_BIGINT) ? big_hash(big) : big.u.i;
+    val_decref(big);
+    return h;
+  }
   if (isnan(d)) return 0;
   if (isinf(d)) return d > 0 ? 314159 : -314159;
   int64_t bits;
   memcpy(&bits, &d, sizeof bits);
   int64_t h = bits ^ (bits >> 32);
   return h == -1 ? -2 : h;
+}
+
+static int hash_from_method(VM *vm, Value m, Value v, int64_t *out) {
+  Value r = vm_call1(vm, m, v);
+  if (val_is_err(r)) return -1;
+  bool ok = r.tag == V_INT || r.tag == V_BOOL;
+  if (ok) *out = r.u.i == -1 ? -2 : r.u.i;
+  else vm_raise(vm, EXC_TypeError, "__hash__ method should return an integer");
+  val_decref(r);
+  return ok ? 0 : -1;
 }
 
 int val_hash(VM *vm, Value v, int64_t *out) {
@@ -268,7 +352,18 @@ int val_hash(VM *vm, Value v, int64_t *out) {
     case K_STR:
       *out = str_hash(as_str(v));
       return 0;
+    case K_BIGINT:
+      *out = big_hash(v);
+      return 0;
+    case K_BYTES:
+      *out = bytes_hash(as_bytes(v));
+      return 0;
+    case K_BYTEARRAY:
+      vm_raise(vm, EXC_TypeError, "unhashable type: 'bytearray'");
+      return -1;
     case K_TUPLE: {
+      Value hk = sub_hook(vm, v, N_hash);
+      if (!val_is_err(hk)) return hash_from_method(vm, hk, v, out);
       uint64_t h = 0x345678;
       for (size_t i = 0; i < as_tuple(v)->n; i++) {
         int64_t eh;
@@ -283,9 +378,25 @@ int val_hash(VM *vm, Value v, int64_t *out) {
       *out = (r->start * 31 + r->stop) * 31 + r->step;
       return 0;
     }
-    case K_LIST: case K_DICT: case K_SET:
+    case K_LIST: case K_DICT: case K_SET: {
+      Value hk = sub_hook(vm, v, N_hash);
+      if (!val_is_err(hk)) return hash_from_method(vm, hk, v, out);
+      if (v.u.o->kind == K_SET && val_isinstance(vm, v, vm->frozenset_class)) {  /* order-independent */
+        uint64_t h = 0x9e3779b97f4a7c15ULL;
+        Dict *d = as_dict(v);
+        for (size_t i = 0; i < d->nentries; i++) {
+          if (d->entries[i].key.tag == V_ERR) continue;
+          uint64_t x = (uint64_t)d->entries[i].hash;
+          x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
+          x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
+          h ^= x ^ (x >> 31);
+        }
+        *out = (int64_t)h == -1 ? -2 : (int64_t)h;
+        return 0;
+      }
       vm_raise(vm, EXC_TypeError, "unhashable type: '%s'", val_type_name(vm, v));
       return -1;
+    }
     case K_INSTANCE: {
       Class *cls = ((Instance *)v.u.o)->cls;
       Value h = class_lookup(cls, vm->names[N_hash]);
@@ -333,10 +444,10 @@ static Value int_pow(VM *vm, int64_t base, int64_t exp) {
   int64_t e = exp;
   while (e > 0) {
     if (e & 1) {
-      if (__builtin_mul_overflow(result, b, &result)) return vm_raise(vm, EXC_OverflowError, "integer overflow");
+      if (__builtin_mul_overflow(result, b, &result)) return big_binop(vm, B_POW, val_int(base), val_int(exp));
     }
     e >>= 1;
-    if (e > 0 && __builtin_mul_overflow(b, b, &b)) return vm_raise(vm, EXC_OverflowError, "integer overflow");
+    if (e > 0 && __builtin_mul_overflow(b, b, &b)) return big_binop(vm, B_POW, val_int(base), val_int(exp));
   }
   return val_int(result);
 }
@@ -345,20 +456,20 @@ static Value int_binop(VM *vm, BinOp op, int64_t x, int64_t y) {
   int64_t r;
   switch (op) {
     case B_ADD:
-      if (__builtin_add_overflow(x, y, &r)) return vm_raise(vm, EXC_OverflowError, "integer overflow");
+      if (__builtin_add_overflow(x, y, &r)) return big_binop(vm, B_ADD, val_int(x), val_int(y));
       return val_int(r);
     case B_SUB:
-      if (__builtin_sub_overflow(x, y, &r)) return vm_raise(vm, EXC_OverflowError, "integer overflow");
+      if (__builtin_sub_overflow(x, y, &r)) return big_binop(vm, B_SUB, val_int(x), val_int(y));
       return val_int(r);
     case B_MUL:
-      if (__builtin_mul_overflow(x, y, &r)) return vm_raise(vm, EXC_OverflowError, "integer overflow");
+      if (__builtin_mul_overflow(x, y, &r)) return big_binop(vm, B_MUL, val_int(x), val_int(y));
       return val_int(r);
     case B_DIV:
       if (y == 0) return zero_div(vm, "division by zero");
       return val_float((double)x / (double)y);
     case B_FLOORDIV: {
       if (y == 0) return zero_div(vm, "integer division or modulo by zero");
-      if (x == INT64_MIN && y == -1) return vm_raise(vm, EXC_OverflowError, "integer overflow");
+      if (x == INT64_MIN && y == -1) return big_binop(vm, B_FLOORDIV, val_int(x), val_int(y));
       int64_t q = x / y;
       if ((x % y != 0) && ((x < 0) != (y < 0))) q--;
       return val_int(q);
@@ -374,7 +485,7 @@ static Value int_binop(VM *vm, BinOp op, int64_t x, int64_t y) {
     case B_LSHIFT:
       if (y < 0) return vm_raise(vm, EXC_ValueError, "negative shift count");
       if (x == 0) return val_int(0);
-      if (y >= 63 || ((x << y) >> y) != x) return vm_raise(vm, EXC_OverflowError, "integer overflow");
+      if (y >= 63 || ((x << y) >> y) != x) return big_binop(vm, B_LSHIFT, val_int(x), val_int(y));
       return val_int(x << y);
     case B_RSHIFT:
       if (y < 0) return vm_raise(vm, EXC_ValueError, "negative shift count");
@@ -476,6 +587,30 @@ static Value concat_seq(Value a, Value b) {
 /* Returns V_ERR with *handled = false when no built-in rule applies. */
 static Value builtin_binop(VM *vm, BinOp op, Value a, Value b, bool *handled) {
   *handled = true;
+  if (val_is_obj(a, K_BIGINT) || val_is_obj(b, K_BIGINT)) {
+    if (val_is_intlike(a) && val_is_intlike(b)) {
+      if (op == B_MATMUL) {
+        *handled = false;
+        return VAL_ERR;
+      }
+      return big_binop(vm, op, a, b);
+    }
+    if ((a.tag == V_FLOAT || b.tag == V_FLOAT) && (val_is_intlike(a) || val_is_intlike(b))) {
+      if (op == B_LSHIFT || op == B_RSHIFT || op == B_BITOR || op == B_BITXOR || op == B_BITAND || op == B_MATMUL) {
+        *handled = false;
+        return VAL_ERR;
+      }
+      double x, y;
+      if (val_as_double(vm, a, &x) < 0 || val_as_double(vm, b, &y) < 0) return VAL_ERR;
+      return float_binop(vm, op, x, y);
+    }
+    if (op == B_MUL && (a.tag == V_OBJ || b.tag == V_OBJ) && !(val_is_obj(a, K_INSTANCE) || val_is_obj(b, K_INSTANCE))) {
+      Value other = val_is_obj(a, K_BIGINT) ? b : a;
+      if (val_is_obj(other, K_STR) || val_is_obj(other, K_LIST) || val_is_obj(other, K_TUPLE) || val_is_bytes_like(other)) {
+        return vm_raise(vm, EXC_OverflowError, "cannot fit 'int' into an index-sized integer");
+      }
+    }
+  }
   if (is_number(a) && is_number(b)) {
     if (a.tag != V_FLOAT && b.tag != V_FLOAT) return int_binop(vm, op, a.u.i, b.u.i);
     if (op == B_LSHIFT || op == B_RSHIFT || op == B_BITOR || op == B_BITXOR || op == B_BITAND || op == B_MATMUL) {
@@ -483,6 +618,14 @@ static Value builtin_binop(VM *vm, BinOp op, Value a, Value b, bool *handled) {
       return VAL_ERR;
     }
     return float_binop(vm, op, as_double(a), as_double(b));
+  }
+  if (op == B_ADD && (val_is_bytes_like(a) || val_is_bytes_like(b))) {
+    if (val_is_bytes_like(a) && val_is_bytes_like(b)) return bytes_concat(a, b);
+    if (val_is_bytes_like(a)) return vm_raise(vm, EXC_TypeError, "can't concat %s to %s", val_type_name(vm, b), val_type_name(vm, a));
+  }
+  if (op == B_MUL && ((val_is_bytes_like(a) && (b.tag == V_INT || b.tag == V_BOOL)) ||
+                      (val_is_bytes_like(b) && (a.tag == V_INT || a.tag == V_BOOL)))) {
+    return val_is_bytes_like(a) ? bytes_repeat(vm, a, b.u.i) : bytes_repeat(vm, b, a.u.i);
   }
   if (a.tag == V_OBJ && b.tag == V_OBJ && a.u.o->kind == b.u.o->kind && op == B_ADD &&
       (a.u.o->kind == K_STR || a.u.o->kind == K_LIST || a.u.o->kind == K_TUPLE)) {
@@ -499,6 +642,14 @@ static Value builtin_binop(VM *vm, BinOp op, Value a, Value b, bool *handled) {
     }
   }
   if (op == B_MOD && val_is_str(a)) return str_percent(vm, as_str(a), b);
+  if (op == B_BITOR && a.tag == V_OBJ && b.tag == V_OBJ && a.u.o->kind == K_DICT && b.u.o->kind == K_DICT) {
+    Value out = dict_new();
+    if (dict_update_from(vm, as_dict(out), a) < 0 || dict_update_from(vm, as_dict(out), b) < 0) {
+      val_decref(out);
+      return VAL_ERR;
+    }
+    return out;
+  }
   if (a.tag == V_OBJ && b.tag == V_OBJ && a.u.o->kind == K_SET && b.u.o->kind == K_SET) {
     switch (op) {
       case B_BITOR: return set_combine(vm, a, b, 0);
@@ -533,6 +684,14 @@ Value val_binop(VM *vm, BinOp op, Value a, Value b, bool inplace) {
     }
     return val_incref(a);
   }
+  if (inplace && val_is_obj(a, K_BYTEARRAY) && op == B_ADD && val_is_bytes_like(b)) {
+    bytes_iadd(a, b);
+    return val_incref(a);
+  }
+  if (inplace && op == B_BITOR && val_is_obj(a, K_DICT)) {
+    if (dict_update_from(vm, as_dict(a), b) < 0) return VAL_ERR;
+    return val_incref(a);
+  }
   Value r = builtin_binop(vm, op, a, b, &handled);
   if (handled) return r;
   bool found;
@@ -547,6 +706,11 @@ Value val_binop(VM *vm, BinOp op, Value a, Value b, bool inplace) {
   r = call_special(vm, b, vm->rbinop_names[op], &a, 1, &found);
   if (found && (val_is_err(r) || r.tag != V_OBJ || r.u.o != vm->not_implemented.u.o)) return r;
   if (found) val_decref(r);
+  if (op == B_ADD && a.tag == V_OBJ && (a.u.o->kind == K_STR || a.u.o->kind == K_LIST || a.u.o->kind == K_TUPLE) &&
+      !(b.tag == V_OBJ && b.u.o->kind == K_INSTANCE)) {
+    return vm_raise(vm, EXC_TypeError, "can only concatenate %s (not \"%s\") to %s", val_type_name(vm, a), val_type_name(vm, b),
+                    val_type_name(vm, a));
+  }
   return vm_raise(vm, EXC_TypeError, "unsupported operand type(s) for %s: '%s' and '%s'", binop_symbols[op],
                   val_type_name(vm, a), val_type_name(vm, b));
 }
@@ -556,10 +720,17 @@ Value val_unop(VM *vm, UnOp op, Value a) {
     int t = val_truthy(vm, a);
     return t < 0 ? VAL_ERR : val_bool(t == 0);
   }
+  if (val_is_obj(a, K_BIGINT)) {
+    switch (op) {
+      case U_NEG: return big_neg(a);
+      case U_POS: return val_incref(a);
+      default: return big_invert(a);
+    }
+  }
   if (a.tag == V_INT || a.tag == V_BOOL) {
     switch (op) {
       case U_NEG:
-        if (a.u.i == INT64_MIN) return vm_raise(vm, EXC_OverflowError, "integer overflow");
+        if (a.u.i == INT64_MIN) return big_neg(a);
         return val_int(-a.u.i);
       case U_POS: return val_int(a.u.i);
       default: return val_int(~a.u.i);

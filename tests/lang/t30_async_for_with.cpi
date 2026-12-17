@@ -1,0 +1,33 @@
+import asyncio
+class Cnt:
+    def __init__(self, n): self.n = n; self.i = 0
+    def __aiter__(self): return self
+    async def __anext__(self):
+        await asyncio.sleep(0)
+        if self.i >= self.n: raise StopAsyncIteration
+        self.i += 1
+        return self.i
+class CM:
+    async def __aenter__(self):
+        print("enter"); return "val"
+    async def __aexit__(self, t, v, tb):
+        print("exit", t.__name__ if t else None); return t is KeyError
+async def main():
+    async for x in Cnt(3):
+        if x == 2: continue
+        print("x", x)
+    else:
+        print("else")
+    async for x in Cnt(5):
+        if x == 2: break
+    print("after break", x)
+    async with CM() as v:
+        print("in", v)
+    async with CM():
+        raise KeyError("swallowed")
+    try:
+        async with CM():
+            raise ValueError("no")
+    except ValueError: print("propagated")
+    async for _ in Cnt(1): pass
+asyncio.run(main())

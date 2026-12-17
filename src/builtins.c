@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "bigint.h"
 #include "buf.h"
 #include "types.h"
 #include "vm_internal.h"
@@ -138,9 +139,10 @@ static Value b_abs(VM *vm, const CallArgs *a) {
   if (args_count(vm, a, "abs", 1, 1) < 0) return VAL_ERR;
   Value x = a->pos[0];
   if (x.tag == V_INT || x.tag == V_BOOL) {
-    if (x.u.i == INT64_MIN) return vm_raise(vm, EXC_OverflowError, "integer overflow");
+    if (x.u.i == INT64_MIN) return big_abs(x);
     return val_int(x.u.i < 0 ? -x.u.i : x.u.i);
   }
+  if (val_is_obj(x, K_BIGINT)) return big_abs(x);
   if (x.tag == V_FLOAT) return val_float(fabs(x.u.d));
   if (val_is_obj(x, K_INSTANCE)) {
     Value m = class_lookup_cstr(((Instance *)x.u.o)->cls, "__abs__");
@@ -168,9 +170,10 @@ static Value b_pow(VM *vm, const CallArgs *a) {
   if (args_count(vm, a, "pow", 2, 3) < 0) return VAL_ERR;
   if (a->npos == 2) return val_binop(vm, B_POW, a->pos[0], a->pos[1], false);
   Value b = a->pos[0], e = a->pos[1], m = a->pos[2];
-  if ((b.tag != V_INT && b.tag != V_BOOL) || (e.tag != V_INT && e.tag != V_BOOL) || (m.tag != V_INT && m.tag != V_BOOL)) {
+  if (!val_is_intlike(b) || !val_is_intlike(e) || !val_is_intlike(m)) {
     return vm_raise(vm, EXC_TypeError, "pow() 3rd argument not allowed unless all arguments are integers");
   }
+  if (val_is_obj(b, K_BIGINT) || val_is_obj(e, K_BIGINT) || val_is_obj(m, K_BIGINT) || m.u.i == INT64_MIN) return big_powmod(vm, b, e, m);
   if (e.u.i < 0) return vm_raise(vm, EXC_ValueError, "pow() 2nd argument cannot be negative when 3rd argument specified");
   if (m.u.i == 0) return vm_raise(vm, EXC_ValueError, "pow() 3rd argument cannot be 0");
   i128 mod = m.u.i, result = 1, base = b.u.i % mod;
@@ -200,6 +203,24 @@ static Value b_round(VM *vm, const CallArgs *a) {
     if (twice > p || (twice == p && (q & 1))) q += x.u.i < 0 ? -1 : 1;
     return val_int(q * p);
   }
+  if (val_is_obj(x, K_BIGINT)) {
+    if (!has_nd || nd >= 0) return val_incref(x);
+    Value p = val_binop(vm, B_POW, val_int(10), val_int(-nd), false);
+    Value q = val_binop(vm, B_FLOORDIV, x, p, false);
+    Value qp = val_binop(vm, B_MUL, q, p, false);
+    Value r = val_binop(vm, B_SUB, x, qp, false);
+    Value twice = val_binop(vm, B_MUL, r, val_int(2), false);
+    int c = big_cmp(twice, p);
+    Value odd = val_binop(vm, B_BITAND, q, val_int(1), false);
+    if (c > 0 || (c == 0 && odd.u.i == 1)) val_set(&q, val_binop(vm, B_ADD, q, val_int(1), false));
+    Value out = val_binop(vm, B_MUL, q, p, false);
+    val_decref(p);
+    val_decref(qp);
+    val_decref(r);
+    val_decref(twice);
+    val_decref(q);
+    return out;
+  }
   if (x.tag != V_FLOAT) {
     if (val_is_obj(x, K_INSTANCE)) {
       Value m = class_lookup_cstr(((Instance *)x.u.o)->cls, "__round__");
@@ -212,7 +233,7 @@ static Value b_round(VM *vm, const CallArgs *a) {
     if (isnan(d)) return vm_raise(vm, EXC_ValueError, "cannot convert float NaN to integer");
     if (isinf(d)) return vm_raise(vm, EXC_OverflowError, "cannot convert float infinity to integer");
     double r = nearbyint(d);
-    if (fabs(r) >= 9.2233720368547758e18) return vm_raise(vm, EXC_OverflowError, "integer too large (arbitrary-precision integers arrive in a later phase)");
+    if (fabs(r) >= 9.2233720368547758e18) return big_from_double(r);
     return val_int((int64_t)r);
   }
   if (!isfinite(d)) return val_float(d);
@@ -385,18 +406,21 @@ static Value b_all(VM *vm, const CallArgs *a) { return b_any_all(vm, a, true); }
 
 static Value b_hex(VM *vm, const CallArgs *a) {
   if (args_count(vm, a, "hex", 1, 1) < 0) return VAL_ERR;
+  if (val_is_obj(a->pos[0], K_BIGINT)) return big_to_str(a->pos[0], 16, "0x", false);
   int64_t v;
   if (val_as_index(vm, a->pos[0], &v) < 0) return VAL_ERR;
   return int_to_base(vm, v, 16, "0x", false);
 }
 static Value b_bin(VM *vm, const CallArgs *a) {
   if (args_count(vm, a, "bin", 1, 1) < 0) return VAL_ERR;
+  if (val_is_obj(a->pos[0], K_BIGINT)) return big_to_str(a->pos[0], 2, "0b", false);
   int64_t v;
   if (val_as_index(vm, a->pos[0], &v) < 0) return VAL_ERR;
   return int_to_base(vm, v, 2, "0b", false);
 }
 static Value b_oct(VM *vm, const CallArgs *a) {
   if (args_count(vm, a, "oct", 1, 1) < 0) return VAL_ERR;
+  if (val_is_obj(a->pos[0], K_BIGINT)) return big_to_str(a->pos[0], 8, "0o", false);
   int64_t v;
   if (val_as_index(vm, a->pos[0], &v) < 0) return VAL_ERR;
   return int_to_base(vm, v, 8, "0o", false);
@@ -555,8 +579,35 @@ static Value b_delattr(VM *vm, const CallArgs *a) {
 
 /* ---- iteration ---- */
 
+/* iter(callable, sentinel): calls callable() until it returns the sentinel. */
+static Value call_iter_next(VM *vm, Iter *it) {
+  if (it->pos) return VAL_ERR;
+  Value v = vm_call0(vm, it->src);
+  if (val_is_err(v)) return v;
+  int eq = val_eq(vm, v, it->aux);
+  if (eq < 0) {
+    val_decref(v);
+    return VAL_ERR;
+  }
+  if (eq) {
+    val_decref(v);
+    it->pos = 1;
+    return VAL_ERR;
+  }
+  return v;
+}
+
 static Value b_iter(VM *vm, const CallArgs *a) {
-  if (args_count(vm, a, "iter", 1, 1) < 0) return VAL_ERR;
+  if (args_count(vm, a, "iter", 1, 2) < 0) return VAL_ERR;
+  if (a->npos == 2) {
+    {
+      Value cb = b_callable(vm, &(CallArgs){a->pos, 1, NULL, NULL, 0});
+      if (!cb.u.i) return vm_raise(vm, EXC_TypeError, "iter(v, w): v must be callable");
+    }
+    Value it = iter_new(call_iter_next, a->pos[0], a->pos[1]);
+    ((Iter *)it.u.o)->pos = 0;
+    return it;
+  }
   return val_iter(vm, a->pos[0]);
 }
 
@@ -766,6 +817,8 @@ void types_init(VM *vm) {
   types_num_init(vm);
   types_gen_init(vm);
   types_io_init(vm);
+  types_bytes_init(vm);
+  types_descr_init(vm);
 }
 
 void builtins_init(VM *vm) {

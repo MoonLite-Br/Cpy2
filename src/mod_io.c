@@ -10,7 +10,7 @@
 typedef struct File {
   Iter it;
   FILE *fp;
-  bool readable, writable, closed, owned;  /* owned: fclose() on close; the std streams are only flushed */
+  bool readable, writable, closed, owned, binary;  /* owned: fclose() on close; the std streams are only flushed */
   Str *name;
   Str *mode;
 } File;
@@ -24,13 +24,23 @@ static void file_fin(Iter *it) {
 
 static Value file_readline(VM *vm, File *f, int64_t limit);
 
+/* Turns the collected bytes into a str (text mode) or bytes (binary mode), releasing the buffer. */
+static Value file_result(const File *f, Buf *b) {
+  if (!f->binary) return buf_to_str(b);
+  Value v = bytes_new(b->p ? b->p : "", b->len, false);
+  buf_free(b);
+  return v;
+}
+
+static bool result_empty(Value v) { return val_is_str(v) ? as_str(v)->len == 0 : as_bytes(v)->len == 0; }
+
 static Value file_next(VM *vm, Iter *it) {
   File *f = (File *)it;
   if (f->closed) return vm_raise(vm, EXC_ValueError, "I/O operation on closed file.%s", "");
   if (!f->readable) return vm_raise(vm, EXC_OSError, "not readable%s", "");
   Value line = file_readline(vm, f, -1);
   if (val_is_err(line)) return line;
-  if (as_str(line)->len == 0) {
+  if (result_empty(line)) {
     val_decref(line);
     return VAL_ERR;  /* exhausted */
   }
@@ -43,7 +53,7 @@ static Value file_getattr(VM *vm, Iter *it, Str *name) {
   if (strcmp(name->data, "closed") == 0) return val_bool(f->closed);
   if (strcmp(name->data, "name") == 0) return val_incref(val_obj(f->name));
   if (strcmp(name->data, "mode") == 0) return val_incref(val_obj(f->mode));
-  if (strcmp(name->data, "encoding") == 0) return str_from_cstr("utf-8");
+  if (strcmp(name->data, "encoding") == 0 && !f->binary) return str_from_cstr("utf-8");
   return VAL_ERR;
 }
 
@@ -114,13 +124,18 @@ Value builtin_open(VM *vm, const CallArgs *a) {
     }
   }
   if (nr + nw + na + nx != 1 || plus > 1 || text > 1 || bin > 1 || (text && bin)) return vm_raise(vm, EXC_ValueError, "invalid mode: '%s'", mode);
-  if (bin) return vm_raise(vm, EXC_ValueError, "binary mode is not supported yet (bytes arrive in a later phase)%s", "");
+  if (bin && ((argv[3].tag != V_ERR && argv[3].tag != V_NONE) || (argv[4].tag != V_ERR && argv[4].tag != V_NONE) ||
+              (argv[5].tag != V_ERR && argv[5].tag != V_NONE))) {
+    return vm_raise(vm, EXC_ValueError, "binary mode doesn't take an encoding argument%s", "");
+  }
   const char *cmode = nr ? (plus ? "r+" : "r") : nw ? (plus ? "w+" : "w") : na ? (plus ? "a+" : "a") : (plus ? "w+x" : "wx");
   struct stat st;
   if (stat(path->data, &st) == 0 && S_ISDIR(st.st_mode)) return vm_raise_oserror(vm, EISDIR, path->data);
   FILE *fp = fopen(path->data, cmode);
   if (!fp) return vm_raise_oserror(vm, errno, path->data);
-  return file_make(vm, fp, path->data, mode, nr || plus, !nr || plus, true);
+  Value fv = file_make(vm, fp, path->data, mode, nr || plus, !nr || plus, true);
+  ((File *)fv.u.o)->binary = bin != 0;
+  return fv;
 }
 
 /* ---- methods ---- */
@@ -162,7 +177,7 @@ static Value file_readline(VM *vm, File *f, int64_t limit) {
     buf_free(&b);
     return vm_raise_oserror(vm, err, NULL);
   }
-  return buf_to_str(&b);
+  return file_result(f, &b);
 }
 
 static Value f_read(VM *vm, const CallArgs *a) {
@@ -176,6 +191,15 @@ static Value f_read(VM *vm, const CallArgs *a) {
     char tmp[4096];
     size_t got;
     while ((got = fread(tmp, 1, sizeof tmp, f->fp)) > 0) buf_add(&b, tmp, got);
+  } else if (f->binary) {
+    char tmp[4096];
+    while (n > 0) {
+      size_t want = (uint64_t)n < sizeof tmp ? (size_t)n : sizeof tmp;
+      size_t got = fread(tmp, 1, want, f->fp);
+      if (got == 0) break;
+      buf_add(&b, tmp, got);
+      n -= (int64_t)got;
+    }
   } else {
     for (int64_t chars = 0; chars < n && (c = fgetc(f->fp)) != EOF; chars++) {
       buf_putc(&b, (char)c);
@@ -189,7 +213,7 @@ static Value f_read(VM *vm, const CallArgs *a) {
     buf_free(&b);
     return vm_raise_oserror(vm, err, NULL);
   }
-  return buf_to_str(&b);
+  return file_result(f, &b);
 }
 
 static Value f_readline(VM *vm, const CallArgs *a) {
@@ -210,7 +234,7 @@ static Value f_readlines(VM *vm, const CallArgs *a) {
       val_decref(out);
       return line;
     }
-    if (as_str(line)->len == 0) {
+    if (result_empty(line)) {
       val_decref(line);
       return out;
     }
@@ -221,11 +245,21 @@ static Value f_readlines(VM *vm, const CallArgs *a) {
 static Value f_write(VM *vm, const CallArgs *a) {
   File *f = self_file(vm, a, "write");
   if (!f || args_count(vm, a, "write", 2, 2) < 0 || !check_open(vm, f, false, true)) return VAL_ERR;
-  if (!val_is_str(a->pos[1])) return vm_raise(vm, EXC_TypeError, "write() argument must be str, not %s", val_type_name(vm, a->pos[1]));
-  Str *s = as_str(a->pos[1]);
+  const char *data;
+  size_t len, count;
+  if (f->binary) {
+    if (!val_is_bytes_like(a->pos[1])) return vm_raise(vm, EXC_TypeError, "a bytes-like object is required, not '%s'", val_type_name(vm, a->pos[1]));
+    data = (const char *)as_bytes(a->pos[1])->data;
+    len = count = as_bytes(a->pos[1])->len;
+  } else {
+    if (!val_is_str(a->pos[1])) return vm_raise(vm, EXC_TypeError, "write() argument must be str, not %s", val_type_name(vm, a->pos[1]));
+    data = as_str(a->pos[1])->data;
+    len = as_str(a->pos[1])->len;
+    count = as_str(a->pos[1])->nchars;
+  }
   if (f->fp == stderr) fflush(stdout);
-  if (s->len && fwrite(s->data, 1, s->len, f->fp) != s->len) return vm_raise_oserror(vm, errno, NULL);
-  return val_int((int64_t)s->nchars);
+  if (len && fwrite(data, 1, len, f->fp) != len) return vm_raise_oserror(vm, errno, NULL);
+  return val_int((int64_t)count);
 }
 
 static Value f_writelines(VM *vm, const CallArgs *a) {
@@ -236,13 +270,15 @@ static Value f_writelines(VM *vm, const CallArgs *a) {
   for (;;) {
     Value line = val_next(vm, it);
     if (val_is_err(line)) break;
-    if (!val_is_str(line)) {
-      vm_raise(vm, EXC_TypeError, "write() argument must be str, not %s", val_type_name(vm, line));
+    bool ok = f->binary ? val_is_bytes_like(line) : val_is_str(line);
+    if (!ok) {
+      vm_raise(vm, EXC_TypeError, f->binary ? "a bytes-like object is required, not '%s'" : "write() argument must be str, not %s", val_type_name(vm, line));
       val_decref(line);
       val_decref(it);
       return VAL_ERR;
     }
-    fwrite(as_str(line)->data, 1, as_str(line)->len, f->fp);
+    if (f->binary) fwrite(as_bytes(line)->data, 1, as_bytes(line)->len, f->fp);
+    else fwrite(as_str(line)->data, 1, as_str(line)->len, f->fp);
     val_decref(line);
   }
   val_decref(it);

@@ -153,7 +153,26 @@ static Value r_getrandbits(VM *vm, const CallArgs *a) {
   if (val_as_index(vm, a->pos[0], &k) < 0) return VAL_ERR;
   if (k < 0) return vm_raise(vm, EXC_ValueError, "number of bits must be non-negative%s", "");
   if (k == 0) return val_int(0);
-  if (k > 63) return vm_raise(vm, EXC_OverflowError, "getrandbits() above 63 bits needs big integers (a later phase)%s", "");
+  if (k > 63) {
+    if (k > ((int64_t)1 << 24)) return vm_raise(vm, EXC_OverflowError, "number of bits too large%s", "");
+    size_t words = (size_t)(k + 31) / 32;
+    uint32_t *w = xmalloc(words * sizeof *w);
+    ensure_seeded();
+    int64_t left = k;
+    for (size_t i = 0; i < words; i++, left -= 32) {
+      uint32_t r = genrand();
+      w[i] = left < 32 ? r >> (32 - left) : r;  /* same word order as CPython: low word first */
+    }
+    Value acc = val_int(0);
+    for (size_t i = words; i-- > 0;) {
+      Value sh = val_binop(vm, B_LSHIFT, acc, val_int(32), false);
+      val_decref(acc);
+      acc = val_binop(vm, B_BITOR, sh, val_int((int64_t)w[i]), false);
+      val_decref(sh);
+    }
+    free(w);
+    return acc;
+  }
   return val_int((int64_t)getrandbits((int)k));
 }
 

@@ -34,6 +34,7 @@ typedef struct Scope {
   const char *name;
   struct Scope *parent;
   bool is_comprehension;
+  bool is_async;      /* an async def: await is allowed */
   bool is_generator;  /* the body contains yield */
   Sym **syms;
   size_t nsyms, cap;

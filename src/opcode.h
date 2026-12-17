@@ -24,7 +24,7 @@
   X(LIST_APPEND) X(SET_ADD) X(MAP_ADD) X(LIST_EXTEND) X(SET_UPDATE) X(DICT_UPDATE) X(LIST_TO_TUPLE) \
   X(FORMAT_VALUE)    /* arg: conversion (bits 0-1: none, str, repr, ascii) | 4 if a format spec is on the stack */ \
   X(UNPACK_SEQUENCE) X(UNPACK_EX)  /* UNPACK_EX arg: items before | items after << 8 */ \
-  X(GET_ITER) X(FOR_ITER) \
+  X(GET_ITER) X(GET_AWAITABLE) X(GET_AITER) X(GET_ANEXT) X(END_ASYNC_FOR) X(FOR_ITER) \
   X(JUMP) X(POP_JUMP_IF_FALSE) X(POP_JUMP_IF_TRUE) X(JUMP_IF_FALSE_OR_POP) X(JUMP_IF_TRUE_OR_POP) \
   X(RETURN_VALUE) \
   X(MAKE_FUNCTION)   /* arg flags: 1 defaults tuple, 2 kwdefaults dict, 8 closure tuple (pushed in that order) below the code */ \
@@ -42,8 +42,8 @@
   X(IMPORT_NAME)     /* level fromlist -> module */ \
   X(IMPORT_FROM)     /* module -> module attr */ \
   X(IMPORT_STAR)     /* module -> (binds its public names) */ \
-  X(BEFORE_WITH)     /* mgr -> exit enter_result */ \
-  X(WITH_EXIT)       /* exit -> (calls exit(None, None, None)) */ \
+  X(BEFORE_WITH)     /* mgr -> exit enter_result; arg 1 (async with): enter_result is the awaitable from __aenter__() */ \
+  X(WITH_EXIT)       /* exit -> (calls exit(None, None, None)); arg 1: pushes the awaitable result instead */ \
   X(WITH_EXCEPT_START) /* exit prev exc -> exit prev exc result (calls exit(type, exc, None)) */ \
   X(YIELD_VALUE)     /* suspends the generator yielding TOS; the sent value is pushed on resume */ \
   X(SEND)            /* iter value -> iter yielded (or result, jumping to arg when the iterator is exhausted) */

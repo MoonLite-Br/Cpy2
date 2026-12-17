@@ -189,6 +189,12 @@ static void visit_comprehension(Walker *w, const Node *n) {
   Scope *outer = w->cur;
   Scope *cs = scope_new(w->st, SC_FUNCTION, "<comprehension>", outer, n, true);
   scope_sym(cs, ".0")->flags |= SF_ASSIGN | SF_PARAM;
+  cs->is_async = outer->is_async && n->kind != E_GENEXP;
+  if (n->kind == E_GENEXP) {
+    for (size_t i = 0; i < c->ngens; i++) {
+      if (c->gens[i].is_async) fail(w->st, n->line, "asynchronous generator expressions are not supported%s", "");
+    }
+  }
   w->cur = cs;
   for (size_t i = 0; i < c->ngens; i++) {
     if (i > 0) visit_expr(w, c->gens[i].iter);
@@ -386,6 +392,7 @@ static void visit_stmt(Walker *w, const Node *n) {
       Scope *outer = w->cur;
       Scope *fs = scope_new(w->st, SC_FUNCTION, n->u.funcdef.name, outer, n, false);
       declare_params(fs, &n->u.funcdef.params);
+      fs->is_async = n->u.funcdef.is_async;
       w->cur = fs;
       visit_stmts(w, n->u.funcdef.body);
       w->cur = outer;
