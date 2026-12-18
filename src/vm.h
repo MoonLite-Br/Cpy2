@@ -119,7 +119,7 @@ struct VM {
   Class *type_class;
   Class *int_class, *float_class, *bool_class, *str_class, *list_class, *tuple_class, *dict_class;
   Class *set_class, *none_class, *range_class, *slice_class, *function_class, *builtin_class;
-  Class *file_class, *method_class, *cell_class, *code_class, *module_class, *iterator_class, *super_class, *generator_class, *bytes_class, *bytearray_class, *staticmethod_class, *classmethod_class, *property_class, *frozenset_class, *coroutine_class, *asyncgen_wrapped_class;
+  Class *file_class, *method_class, *cell_class, *code_class, *module_class, *iterator_class, *super_class, *generator_class, *bytes_class, *bytearray_class, *staticmethod_class, *classmethod_class, *property_class, *frozenset_class, *coroutine_class, *asyncgen_wrapped_class, *re_compiled_class;
   Class *exc_class[EXC_COUNT];
   Str *names[N_COUNT];
   Str *binop_names[13];   /* __add__ ... indexed by BinOp */

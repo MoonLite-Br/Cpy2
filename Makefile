@@ -3,12 +3,16 @@ WARN    := -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Werror
 CFLAGS  ?= -O2
 CFLAGS  += -std=c11 -D_POSIX_C_SOURCE=200809L $(WARN)
 SRC     := $(sort $(wildcard src/*.c))
+# stdlib_data.c is generated from lib/*.cpi (embedded)
 BIN     := bin/cpy2
 LDFLAGS += -lm
 
 all: $(BIN)
 
-$(BIN): $(SRC) $(wildcard src/*.h)
+src/stdlib_data.c: $(wildcard lib/*.cpi) $(wildcard lib/**/*.cpi) tools/gen_stdlib.py
+	python3 tools/gen_stdlib.py
+
+$(BIN): src/stdlib_data.c $(SRC) $(wildcard src/*.h)
 	@mkdir -p bin
 	$(CC) $(CFLAGS) -o $@ $(SRC) $(LDFLAGS)
 
@@ -17,6 +21,7 @@ asan: CFLAGS := -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer
 asan: BIN := bin/cpy2-asan
 asan:
 	@mkdir -p bin
+	python3 tools/gen_stdlib.py
 	$(CC) $(CFLAGS) -std=c11 -D_POSIX_C_SOURCE=200809L $(WARN) -o bin/cpy2-asan $(SRC) $(LDFLAGS)
 
 check: all

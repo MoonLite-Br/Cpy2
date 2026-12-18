@@ -43,6 +43,7 @@ Value mod_sys_init(VM *vm);
 Value mod_os_init(VM *vm);
 Value mod_time_init(VM *vm);
 Value mod_random_init(VM *vm);
+Value mod_re_init(VM *vm);
 void builtins_funcs_init(VM *vm);
 
 /* format.c */

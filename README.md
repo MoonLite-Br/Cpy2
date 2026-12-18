@@ -2,8 +2,8 @@
 
 A small scripting language with Python-inspired syntax, written in C11. Source files end in `.cpi`.
 
-> **Status: pre-alpha (2.0.0-dev.5).** VM and core modules in-tree; `make check` is the gate.
-> Mature 1.x line: [Cpy](https://github.com/MoonLite-Br/Cpy).
+> **Status: pre-alpha (2.0.0-dev.6).** Self-contained binary: stdlib `.cpi` is **embedded** at build time.
+> Mature 1.x: [Cpy](https://github.com/MoonLite-Br/Cpy).
 
 ## Build and test
 
@@ -37,3 +37,10 @@ Needs only a C11 compiler and `make` (works with `clang` on Termux).
 - `make check-portable` runs gcc and clang, with signed and unsigned `char` (ARM default), before you push.
 
 Licence: MIT (see `LICENSE`).
+
+
+## Embedded standard library
+
+`make` runs `tools/gen_stdlib.py`, which packs every `lib/**/*.cpi` into `src/stdlib_data.c`.
+The resulting `bin/cpy2` can `import re`, `collections`, … without a `lib/` directory next to the executable.
+Override or extend paths with `$CPY2PATH` (filesystem modules still work and take precedence after embed lookup).

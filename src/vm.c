@@ -75,6 +75,7 @@ VM *vm_new(void) {
   vm->super_class = make_class(vm, "super", obj);
   vm->generator_class = make_class(vm, "generator", obj);
   vm->coroutine_class = make_class(vm, "coroutine", obj);
+  vm->re_compiled_class = make_class(vm, "Pattern", obj);
   vm->asyncgen_wrapped_class = make_class(vm, "_AsyncGenWrapped", obj);
   vm->file_class = make_class(vm, "TextIOWrapper", obj);
   vm->bytes_class = make_class(vm, "bytes", obj);
@@ -106,7 +107,7 @@ VM *vm_new(void) {
   Class *classes[] = {vm->object_class, vm->type_class, vm->int_class, vm->bool_class, vm->float_class,
                       vm->str_class, vm->list_class, vm->tuple_class, vm->dict_class, vm->set_class,
                       vm->range_class, vm->slice_class, vm->super_class, vm->bytes_class, vm->bytearray_class,
-                      vm->staticmethod_class, vm->classmethod_class, vm->property_class, vm->frozenset_class, vm->asyncgen_wrapped_class};
+                      vm->staticmethod_class, vm->classmethod_class, vm->property_class, vm->frozenset_class, vm->asyncgen_wrapped_class, vm->re_compiled_class};
   for (size_t i = 0; i < sizeof classes / sizeof *classes; i++) define_builtin_name(vm, classes[i]->name->data, val_obj(classes[i]));
   for (int i = 0; i < EXC_COUNT; i++) define_builtin_name(vm, vm->exc_class[i]->name->data, val_obj(vm->exc_class[i]));
   define_builtin_name(vm, "NotImplemented", vm->not_implemented);

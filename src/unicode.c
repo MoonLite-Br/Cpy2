@@ -1,5 +1,6 @@
 /* unicode.c - compact character classification and case mapping. */
 #include "unicode.h"
+#include <stddef.h>
 
 bool cp_is_lower(uint32_t cp) {
   if (cp < 0x80) return cp >= 'a' && cp <= 'z';
@@ -81,7 +82,18 @@ bool cp_is_alpha(uint32_t cp) {
   return false;
 }
 
-bool cp_is_digit(uint32_t cp) { return cp >= '0' && cp <= '9'; }
+bool cp_is_digit(uint32_t cp) {
+  /* Start code points of the Unicode Nd (decimal digit) blocks, each 10 long. */
+  static const uint32_t nd[] = {
+      0x0030, 0x0660, 0x06F0, 0x07C0, 0x0966, 0x09E6, 0x0A66, 0x0AE6, 0x0B66, 0x0BE6, 0x0C66, 0x0CE6, 0x0D66,
+      0x0DE6, 0x0E50, 0x0ED0, 0x0F20, 0x1040, 0x1090, 0x17E0, 0x1810, 0x1946, 0x19D0, 0x1A80, 0x1A90, 0x1B50,
+      0x1BB0, 0x1C40, 0x1C50, 0xA620, 0xA8D0, 0xA900, 0xA9D0, 0xA9F0, 0xAA50, 0xABF0, 0xFF10};
+  if (cp < 0x30) return false;
+  if (cp <= '9') return true;
+  for (size_t i = 1; i < sizeof nd / sizeof nd[0]; i++)
+    if (cp >= nd[i] && cp < nd[i] + 10) return true;
+  return false;
+}
 
 bool cp_is_space(uint32_t cp) {
   return cp == ' ' || (cp >= 9 && cp <= 13) || (cp >= 0x1C && cp <= 0x1F) || cp == 0x85 || cp == 0xA0 ||

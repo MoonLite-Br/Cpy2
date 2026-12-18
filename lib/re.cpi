@@ -1,0 +1,477 @@
+"""re - regular expressions. The matching engine is native (_re); this module is the public API."""
+import _re
+
+NOFLAG = 0
+T = TEMPLATE = 1
+I = IGNORECASE = 2
+L = LOCALE = 4
+M = MULTILINE = 8
+S = DOTALL = 16
+U = UNICODE = 32
+X = VERBOSE = 64
+DEBUG = 128
+A = ASCII = 256
+
+_MATCH = 0
+_FULLMATCH = 1
+_SEARCH = 2
+
+_FLAG_NAMES = [(I, "re.IGNORECASE"), (L, "re.LOCALE"), (M, "re.MULTILINE"), (S, "re.DOTALL"),
+               (U, "re.UNICODE"), (X, "re.VERBOSE"), (DEBUG, "re.DEBUG"), (A, "re.ASCII")]
+
+
+class error(Exception):
+    def __init__(self, msg, pattern=None, pos=None):
+        self.msg = msg
+        self.pattern = pattern
+        self.pos = pos
+        self.lineno = None
+        self.colno = None
+        if pattern is not None and pos is not None:
+            msg = "%s at position %d" % (msg, pos)
+            newline = "\n" if isinstance(pattern, str) else b"\n"
+            if newline in pattern:
+                self.lineno = pattern.count(newline, 0, pos) + 1
+                self.colno = pos - pattern.rfind(newline, 0, pos)
+                msg = "%s (line %d, column %d)" % (msg, self.lineno, self.colno)
+        Exception.__init__(self, msg)
+
+
+PatternError = error
+
+
+class Match:
+    def __init__(self, pattern, string, caps, pos, endpos):
+        self.re = pattern
+        self.string = string
+        self.pos = pos
+        self.endpos = endpos
+        n = pattern.groups + 1
+        self._caps = caps
+        self.regs = tuple((caps[2 * i], caps[2 * i + 1]) for i in range(n))
+        li = caps[2 * n]
+        self.lastindex = None if li < 0 else li
+        self.lastgroup = None
+        if self.lastindex is not None:
+            for name, idx in pattern.groupindex.items():
+                if idx == self.lastindex:
+                    self.lastgroup = name
+
+    def _index(self, g):
+        if isinstance(g, int) and not isinstance(g, bool):
+            if 0 <= g <= self.re.groups:
+                return g
+        elif isinstance(g, str):
+            idx = self.re.groupindex.get(g)
+            if idx is not None:
+                return idx
+        raise IndexError("no such group")
+
+    def _slice(self, i):
+        s, e = self.regs[i]
+        if s < 0:
+            return None
+        return self.string[s:e]
+
+    def group(self, *args):
+        if not args:
+            return self._slice(0)
+        if len(args) == 1:
+            return self._slice(self._index(args[0]))
+        return tuple(self._slice(self._index(g)) for g in args)
+
+    def __getitem__(self, g):
+        return self._slice(self._index(g))
+
+    def groups(self, default=None):
+        out = []
+        for i in range(1, self.re.groups + 1):
+            v = self._slice(i)
+            out.append(default if v is None else v)
+        return tuple(out)
+
+    def groupdict(self, default=None):
+        d = {}
+        for name, idx in self.re.groupindex.items():
+            v = self._slice(idx)
+            d[name] = default if v is None else v
+        return d
+
+    def start(self, g=0):
+        return self.regs[self._index(g)][0]
+
+    def end(self, g=0):
+        return self.regs[self._index(g)][1]
+
+    def span(self, g=0):
+        return self.regs[self._index(g)]
+
+    def expand(self, template):
+        return _expand(self.re, template, self)
+
+    def __repr__(self):
+        return "<re.Match object; span=%r, match=%r>" % (self.regs[0], self.group())
+
+
+class Pattern:
+    def __init__(self, raw):
+        self._raw = raw
+        self.pattern = raw.pattern
+        self.flags = raw.flags
+        self.groups = raw.groups
+        self.groupindex = raw.groupindex
+
+    def _exec(self, string, pos, endpos, mode, advance):
+        if not isinstance(string, (str, bytes, bytearray)):
+            raise TypeError("expected string or bytes-like object, got '%s'" % type(string).__name__)
+        n = len(string)
+        if pos < 0:
+            pos = 0
+        if endpos is None or endpos > n:
+            endpos = n
+        elif endpos < 0:
+            endpos = 0
+        caps = self._raw.exec(string, pos, endpos, mode, advance)
+        if caps is None:
+            return None
+        return Match(self, string, caps, pos, endpos)
+
+    def match(self, string, pos=0, endpos=None):
+        return self._exec(string, pos, endpos, _MATCH, False)
+
+    def fullmatch(self, string, pos=0, endpos=None):
+        return self._exec(string, pos, endpos, _FULLMATCH, False)
+
+    def search(self, string, pos=0, endpos=None):
+        return self._exec(string, pos, endpos, _SEARCH, False)
+
+    def finditer(self, string, pos=0, endpos=None):
+        advance = False
+        while True:
+            m = self._exec(string, pos, endpos, _SEARCH, advance)
+            if m is None:
+                return
+            yield m
+            s, e = m.regs[0]
+            advance = s == e
+            pos = e
+
+    def findall(self, string, pos=0, endpos=None):
+        out = []
+        ng = self.groups
+        for m in self.finditer(string, pos, endpos):
+            if ng == 0:
+                out.append(m.group())
+            elif ng == 1:
+                v = m.group(1)
+                out.append(v if v is not None else string[0:0])
+            else:
+                out.append(tuple(v if v is not None else string[0:0] for v in m.groups()))
+        return out
+
+    def sub(self, repl, string, count=0):
+        return _subx(self, repl, string, count)[0]
+
+    def subn(self, repl, string, count=0):
+        return _subx(self, repl, string, count)
+
+    def split(self, string, maxsplit=0):
+        out = []
+        last = 0
+        n = 0
+        pos = 0
+        advance = False
+        ng = self.groups
+        while maxsplit == 0 or n < maxsplit:
+            m = self._exec(string, pos, None, _SEARCH, advance)
+            if m is None:
+                break
+            s, e = m.regs[0]
+            out.append(string[last:s])
+            for i in range(1, ng + 1):
+                out.append(m.group(i))
+            n += 1
+            last = e
+            advance = s == e
+            pos = e
+        out.append(string[last:])
+        return out
+
+    def __eq__(self, other):
+        return isinstance(other, Pattern) and self.pattern == other.pattern and self.flags == other.flags
+
+    def __hash__(self):
+        return hash((self.pattern, self.flags))
+
+    def __repr__(self):
+        p = repr(self.pattern)
+        if len(p) > 200:
+            p = p[:200]
+        flags = self.flags
+        if isinstance(self.pattern, bytes):
+            flags &= ~L
+        elif flags & (L | U | A) == U:
+            flags &= ~U
+        names = []
+        for bit, name in _FLAG_NAMES:
+            if flags & bit:
+                names.append(name)
+                flags &= ~bit
+        if flags:
+            names.append(hex(flags))
+        if names:
+            return "re.compile(%s, %s)" % (p, "|".join(names))
+        return "re.compile(%s)" % p
+
+
+def _unwrap_flags(flags):
+    return int(flags)
+
+
+_cache = {}
+
+
+def _compile(pattern, flags):
+    if isinstance(pattern, Pattern):
+        if flags:
+            raise ValueError("cannot process flags argument with a compiled pattern")
+        return pattern
+    flags = _unwrap_flags(flags)
+    key = (type(pattern), pattern, flags) if isinstance(pattern, (str, bytes)) else None
+    if key is not None:
+        hit = _cache.get(key)
+        if hit is not None:
+            return hit
+    if not isinstance(pattern, (str, bytes)):
+        raise TypeError("first argument must be string or compiled pattern")
+    if isinstance(pattern, str):
+        if flags & L:
+            raise ValueError("cannot use LOCALE flag with a str pattern")
+        if flags & A and flags & U:
+            raise ValueError("ASCII and UNICODE flags are incompatible")
+    else:
+        if flags & U:
+            raise ValueError("cannot use UNICODE flag with a bytes pattern")
+        if flags & L and flags & A:
+            raise ValueError("ASCII and LOCALE flags are incompatible")
+    raw = _re.compile(pattern, flags)
+    if type(raw) is tuple:
+        raise error(raw[0], pattern, raw[1])
+    p = Pattern(raw)
+    if len(_cache) >= 512:
+        _cache.clear()
+    _cache[key] = p
+    return p
+
+
+def compile(pattern, flags=0):
+    return _compile(pattern, flags)
+
+
+def purge():
+    _cache.clear()
+
+
+def match(pattern, string, flags=0):
+    return _compile(pattern, flags).match(string)
+
+
+def fullmatch(pattern, string, flags=0):
+    return _compile(pattern, flags).fullmatch(string)
+
+
+def search(pattern, string, flags=0):
+    return _compile(pattern, flags).search(string)
+
+
+def sub(pattern, repl, string, count=0, flags=0):
+    return _compile(pattern, flags).sub(repl, string, count)
+
+
+def subn(pattern, repl, string, count=0, flags=0):
+    return _compile(pattern, flags).subn(repl, string, count)
+
+
+def split(pattern, string, maxsplit=0, flags=0):
+    return _compile(pattern, flags).split(string, maxsplit)
+
+
+def findall(pattern, string, flags=0):
+    return _compile(pattern, flags).findall(string)
+
+
+def finditer(pattern, string, flags=0):
+    return _compile(pattern, flags).finditer(string)
+
+
+_SPECIAL = "()[]{}?*+-|^$\\.&~# \t\n\r\v\f"
+
+
+def escape(pattern):
+    if isinstance(pattern, str):
+        return "".join("\\" + c if c in _SPECIAL else c for c in pattern)
+    special = _SPECIAL.encode()
+    out = bytearray()
+    for b in pattern:
+        if b in special:
+            out.append(92)
+        out.append(b)
+    return bytes(out)
+
+
+# ---- replacement templates ----
+
+_ESCAPES = {"a": "\a", "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v", "\\": "\\"}
+_DIGITS = "0123456789"
+_OCT = "01234567"
+_LETTERS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+
+def _parse_template(pattern, repl):
+    """Returns a list whose items are literal strings or group numbers."""
+    is_bytes = isinstance(repl, bytes)
+    s = repl.decode("latin-1") if is_bytes else repl
+    n = len(s)
+    items = []
+    lit = []
+    i = 0
+    while i < n:
+        c = s[i]
+        i += 1
+        if c != "\\":
+            lit.append(c)
+            continue
+        if i >= n:
+            raise error("bad escape (end of pattern)", repl, n - 1)
+        c = s[i]
+        i += 1
+        if c == "g":
+            if i >= n or s[i] != "<":
+                raise error("missing <", repl, i)
+            i += 1
+            j = s.find(">", i)
+            if j < 0:
+                if i >= n:
+                    raise error("missing group name", repl, n)
+                raise error("missing >, unterminated name", repl, n - (n - i))
+            name = s[i:j]
+            if not name:
+                raise error("missing group name", repl, j + 1 - 1)
+            i = j + 1
+            if name.isidentifier():
+                idx = pattern.groupindex.get(name)
+                if idx is None:
+                    raise IndexError("unknown group name %r" % name)
+            else:
+                if not name.isdecimal():
+                    raise error("bad character in group name %r" % name, repl, i - len(name) - 1)
+                idx = int(name)
+                if idx > pattern.groups:
+                    raise IndexError("invalid group reference %d" % idx)
+            if lit:
+                items.append("".join(lit))
+                lit = []
+            items.append(idx)
+        elif c == "0":
+            v = c
+            if i < n and s[i] in _OCT:
+                v += s[i]
+                i += 1
+                if i < n and s[i] in _OCT:
+                    v += s[i]
+                    i += 1
+            lit.append(chr(int(v, 8)))
+        elif c in _DIGITS:
+            v = c
+            octal = False
+            if i < n and s[i] in _DIGITS:
+                v += s[i]
+                i += 1
+                if c in _OCT and v[1] in _OCT and i < n and s[i] in _OCT:
+                    v += s[i]
+                    i += 1
+                    octal = True
+            if octal:
+                code = int(v, 8)
+                if code > 255:
+                    raise error("octal escape value \\%s outside of range 0-0o377" % v, repl, i - len(v) - 1)
+                lit.append(chr(code))
+            else:
+                idx = int(v)
+                if idx > pattern.groups:
+                    raise error("invalid group reference %d" % idx, repl, i - len(v))
+                if lit:
+                    items.append("".join(lit))
+                    lit = []
+                items.append(idx)
+        elif c in _ESCAPES:
+            lit.append(_ESCAPES[c])
+        elif c in _LETTERS:
+            raise error("bad escape \\%s" % c, repl, i - 2)
+        else:
+            lit.append("\\" + c)
+    if lit:
+        items.append("".join(lit))
+    if is_bytes:
+        items = [x.encode("latin-1") if isinstance(x, str) else x for x in items]
+    return items
+
+
+def _expand(pattern, template, match):
+    items = _parse_template(pattern, template)
+    empty = template[0:0]
+    out = []
+    for it in items:
+        if isinstance(it, int):
+            g = match.group(it)
+            if g is not None:
+                out.append(g)
+        else:
+            out.append(it)
+    return empty.join(out)
+
+
+def _subx(pattern, repl, string, count):
+    if callable(repl):
+        template = None
+    else:
+        if not isinstance(repl, (str, bytes)):
+            raise TypeError("expected str or bytes, got %s" % type(repl).__name__)
+        template = _parse_template(pattern, repl)
+        literal = None
+        if all(not isinstance(x, int) for x in template):
+            literal = repl[0:0].join(template)
+    empty = string[0:0]
+    out = []
+    last = 0
+    n = 0
+    pos = 0
+    advance = False
+    while count == 0 or n < count:
+        m = pattern._exec(string, pos, None, _SEARCH, advance)
+        if m is None:
+            break
+        s, e = m.regs[0]
+        if last < s:
+            out.append(string[last:s])
+        if template is None:
+            r = repl(m)
+            if r is not None:
+                out.append(r)
+        elif literal is not None:
+            out.append(literal)
+        else:
+            for it in template:
+                if isinstance(it, int):
+                    g = m.group(it)
+                    if g is not None:
+                        out.append(g)
+                else:
+                    out.append(it)
+        last = e
+        n += 1
+        advance = s == e
+        pos = e
+    if last < len(string):
+        out.append(string[last:])
+    return empty.join(out), n

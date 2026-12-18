@@ -3,8 +3,6 @@ t100_hash_vectors
 t101_sqlite3
 t103_complex
 t13_net
-t91_re
-t92_re_basic
 t93_hash_zlib
 t94_struct_b64
 t95_os_fs

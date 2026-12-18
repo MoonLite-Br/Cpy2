@@ -1,19 +1,15 @@
 # Changelog
 
+## 2.0.0-dev.6
+
+- **Embedded stdlib:** `lib/*.cpi` compiled into the binary via `tools/gen_stdlib.py` → `src/stdlib_data.c` (no external `lib/` needed at runtime)
+- Regex module (`_re` + `lib/re.cpi`); 135 tests passed / 12 xfail
+- NDK-safe `strtok_r`; `OPARG_MAX`
+
 ## 2.0.0-dev.5
 
-- Bytes/bigint and expanded core (descr, types_bytes, …)
-- NDK-safe `strtok_r`; OPARG_MAX (not POSIX ARG_MAX)
-- Deb + dynamic binary CI assets
-
-## 2.0.0-dev.4
-
-- Tree refresh; ~117 tests; packaging workflows
-
-## 2.0.0-dev.3
-
-- Interpreter core online; deb recipes
+- Bytes/bigint, descriptors, stdlib modules; packaging CI
 
 ## 2.0.0-dev
 
-- Phase 0: specification, CI scaffolding, test backlog from Cpy 1.14.
+- Phase 0 scaffolding
