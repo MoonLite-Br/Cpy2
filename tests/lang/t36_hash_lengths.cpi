@@ -1,0 +1,12 @@
+# digests around every block/padding boundary
+import hashlib
+names = ['md5', 'sha1', 'sha224', 'sha256', 'sha384', 'sha512', 'sha3_224', 'sha3_256', 'sha3_384', 'sha3_512',
+         'blake2b', 'blake2s']
+for n in names:
+    for L in (0, 1, 55, 56, 63, 64, 65, 111, 112, 127, 128, 129, 135, 136, 137, 143, 144, 200):
+        d = bytes([(i * 7 + L) & 255 for i in range(L)])
+        print(n, L, hashlib.new(n, d).hexdigest()[:24])
+for n in ('shake_128', 'shake_256'):
+    for L in (0, 167, 168, 169, 300):
+        d = bytes([(i * 5 + L) & 255 for i in range(L)])
+        print(n, L, hashlib.new(n, d).hexdigest(200)[-24:])

@@ -259,6 +259,11 @@ static Value m_isidentifier(VM *vm, const CallArgs *a) {
   }
   return val_bool(true);
 }
+static Value m_isascii(VM *vm, const CallArgs *a) {
+  SELF("isascii");
+  return val_bool(self->ascii != 0);
+}
+
 static Value m_isspace(VM *vm, const CallArgs *a) {
   SELF("isspace");
   return all_chars(self, cp_is_space);
@@ -613,7 +618,7 @@ void types_str_init(VM *vm) {
       {"count", m_count},        {"replace", m_replace},   {"startswith", m_startswith}, {"endswith", m_endswith},
       {"upper", m_upper},        {"lower", m_lower},       {"casefold", m_lower},    {"swapcase", m_swapcase},
       {"capitalize", m_capitalize}, {"title", m_title},    {"isalpha", m_isalpha},   {"isdigit", m_isdigit},
-      {"isnumeric", m_isdigit},  {"isdecimal", m_isdigit}, {"isalnum", m_isalnum},   {"isspace", m_isspace}, {"isidentifier", m_isidentifier},
+      {"isnumeric", m_isdigit},  {"isdecimal", m_isdigit}, {"isalnum", m_isalnum},   {"isspace", m_isspace}, {"isidentifier", m_isidentifier}, {"isascii", m_isascii},
       {"isupper", m_isupper},    {"islower", m_islower},   {"split", m_split},       {"rsplit", m_rsplit},
       {"splitlines", m_splitlines}, {"join", m_join},      {"strip", m_strip},       {"lstrip", m_lstrip},
       {"rstrip", m_rstrip},      {"removeprefix", m_removeprefix}, {"removesuffix", m_removesuffix},

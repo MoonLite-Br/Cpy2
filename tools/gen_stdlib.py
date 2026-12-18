@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Embed lib/*.cpi into src/stdlib_data.c (byte arrays — no overlength-string warnings)."""
+"""Embed lib/*.cpi into src/stdlib_data.c (byte arrays)."""
 from pathlib import Path
 
 def main():

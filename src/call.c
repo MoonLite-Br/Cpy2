@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "vm_internal.h"
+#include "types.h"
 
 size_t code_nslots(const Code *co) { return co->varnames->n + co->cellnames->n + co->freenames->n; }
 
@@ -320,7 +321,7 @@ static Value type_call_user_new(VM *vm, Class *cls, Value nw, Value *args, size_
 Value type_call(VM *vm, Class *cls, Value *args, size_t n, Str **kwn, Value *kwv, size_t nkw) {
   Value nw = class_lookup(cls, vm->names[N_new]);
   if (!val_is_err(nw) && val_is_obj(nw, K_FUNC)) return type_call_user_new(vm, cls, nw, args, n, kwn, kwv, nkw);
-  if (!val_is_err(nw) && val_is_obj(nw, K_BUILTIN)) {
+  if (!val_is_err(nw) && val_is_obj(nw, K_BUILTIN) && ((Builtin *)nw.u.o)->fn != object_new_fn) {
     Value uinit = class_lookup(cls, vm->names[N_init]);
     bool user_init = !val_is_err(uinit) && val_is_obj(uinit, K_FUNC);
     Value local[9];

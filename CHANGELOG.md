@@ -1,15 +1,14 @@
 # Changelog
 
+## 2.0.0-dev.8
+
+- hashlib / hmac (native C, no OpenSSL); lib wrappers embedded
+- 142 tests pass / 10 xfail; self-contained binary via gen_stdlib.py
+
 ## 2.0.0-dev.7
 
-- struct / binascii / base64 in `lib/` (embedded); native `_fp`
-- int.to_bytes / from_bytes; expanded re; 139 tests pass / 11 xfail
-- Self-contained binary: `tools/gen_stdlib.py` embeds all `lib/**/*.cpi`
-
-## 2.0.0-dev.6
-
-- Embedded stdlib pipeline; regex engine
+- struct / base64 / binascii embedded
 
 ## 2.0.0-dev
 
-- Phase 0+ core interpreter
+- Core interpreter + embedded stdlib pipeline

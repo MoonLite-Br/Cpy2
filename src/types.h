@@ -45,7 +45,9 @@ Value mod_os_init(VM *vm);
 Value mod_time_init(VM *vm);
 Value mod_random_init(VM *vm);
 Value mod_re_init(VM *vm);
+Value object_new_fn(VM *vm, const CallArgs *a);
 Value mod_fp_init(VM *vm);
+Value mod_hashlib_init(VM *vm);
 void builtins_funcs_init(VM *vm);
 
 /* format.c */

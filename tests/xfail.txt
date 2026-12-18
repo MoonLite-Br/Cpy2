@@ -1,5 +1,4 @@
 t100_ffi
-t100_hash_vectors
 t101_sqlite3
 t103_complex
 t13_net

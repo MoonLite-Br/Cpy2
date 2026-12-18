@@ -27,6 +27,6 @@ jobs:
     permissions: { contents: write }
     steps:
       - uses: actions/download-artifact@v4
-      - run: mkdir -p dist && find . -name 'cpy2_*.deb' -exec cp {} dist/ \; && ls -la dist/
+      - run: mkdir -p dist && find . -name 'cpy2_*.deb' -exec cp {} dist/ \;
       - uses: softprops/action-gh-release@v2
         with: { files: dist/*.deb }

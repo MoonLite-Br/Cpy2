@@ -1,0 +1,18 @@
+import hashlib, hmac
+print(hashlib.md5(b"hello").hexdigest())
+print(hashlib.sha256(b"abc").hexdigest())
+h = hashlib.sha1(); h.update(b"he"); h.update(b"llo")
+print(h.hexdigest(), h.digest_size, h.block_size, h.name)
+print(hashlib.sha3_256(b"x").hexdigest())
+print(hashlib.blake2b(b"x").hexdigest()[:20])
+print(hashlib.shake_128(b"x").hexdigest(8))
+print(hashlib.pbkdf2_hmac('sha256', b'pw', b'salt', 1000).hex(), hashlib.pbkdf2_hmac('sha1', b'password', b'salt', 2, 20).hex(), hashlib.pbkdf2_hmac('sha512', b'p', b's', 3, 100).hex())
+print(hmac.new(b"k", b"msg", hashlib.sha256).hexdigest())
+print(hmac.new(b"k", b"msg", 'md5').hexdigest(), hmac.compare_digest(b"a", b"a"), hmac.compare_digest("a", "b"), hmac.compare_digest(b"ab", b"a"))
+print(hmac.new(b"k"*200, b"m", 'sha512').hexdigest(), hmac.new(b"k", b"m", 'sha3_256').hexdigest(), hmac.digest(b'k', b'm', 'sha1').hex())
+print(hashlib.blake2b(b'x', digest_size=20, key=b'key', salt=b'salt', person=b'pers').hexdigest(), hashlib.blake2s(b'abc', digest_size=7).hexdigest(), hashlib.blake2s(key=b'k'*32).hexdigest())
+print(hashlib.new('SHA256', b'a').hexdigest(), hashlib.sha256(b'abc').copy().hexdigest(), hashlib.shake_256(b'a').digest(5), hashlib.sha512().digest_size, hashlib.blake2b().block_size)
+h=hashlib.md5(); h.update(b'a'); c=h.copy(); c.update(b'b'); print(h.hexdigest(), c.hexdigest())
+for f in [lambda:hashlib.md5('x'), lambda:hashlib.new('nope'), lambda:hashlib.blake2b(digest_size=65), lambda:hashlib.pbkdf2_hmac('sha1',b'a',b'b',0), lambda:hmac.new(b'k',b'm')]:
+    try: f()
+    except Exception as e: print(type(e).__name__, e)

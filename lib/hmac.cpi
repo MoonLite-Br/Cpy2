@@ -1,0 +1,82 @@
+"""hmac - keyed-hashing for message authentication (RFC 2104)."""
+
+import hashlib
+import _hashlib
+
+__all__ = ['HMAC', 'new', 'digest', 'compare_digest']
+
+
+def _name_of(digestmod):
+    if isinstance(digestmod, str):
+        return digestmod.lower()
+    if isinstance(digestmod, (bytes, bytearray)):
+        return bytes(digestmod).decode('ascii').lower()
+    if callable(digestmod):
+        return digestmod().name
+    raise TypeError("Missing required argument 'digestmod'.")
+
+
+def compare_digest(a, b):
+    if isinstance(a, str) and isinstance(b, str):
+        if not (a.isascii() and b.isascii()):
+            raise TypeError("comparing strings with non-ASCII characters is not supported")
+        a = a.encode('ascii')
+        b = b.encode('ascii')
+    elif not (isinstance(a, (bytes, bytearray)) and isinstance(b, (bytes, bytearray))):
+        if type(a) is not type(b) or isinstance(a, str):
+            raise TypeError("unsupported operand types(s) or combination of types: '%s' and '%s'"
+                            % (type(a).__name__, type(b).__name__))
+        raise TypeError("a bytes-like object is required, not '%s'" % type(a).__name__)
+    result = len(a) ^ len(b)
+    n = min(len(a), len(b))
+    for i in range(n):
+        result |= a[i] ^ b[i]
+    return result == 0
+
+
+class HMAC:
+    def __init__(self, key, msg=None, digestmod=''):
+        if not isinstance(key, (bytes, bytearray)):
+            raise TypeError("key: expected bytes or bytearray, but got %r" % type(key).__name__)
+        if not digestmod:
+            raise TypeError("Missing required argument 'digestmod'.")
+        self._algo = _name_of(digestmod)
+        info = _hashlib.info(self._algo)
+        if info is None or info[1] == 0:
+            raise ValueError("unsupported hash type " + self._algo)
+        self._key = bytes(key)
+        self.digest_size = info[1]
+        self.block_size = info[0]
+        self.name = 'hmac-' + self._algo
+        self._data = bytearray()
+        if msg is not None:
+            self.update(msg)
+
+    def update(self, msg):
+        if not isinstance(msg, (bytes, bytearray)):
+            raise TypeError("object supporting the buffer API required")
+        self._data += msg
+
+    def copy(self):
+        other = HMAC.__new__(HMAC)
+        other._algo = self._algo
+        other._key = self._key
+        other.digest_size = self.digest_size
+        other.block_size = self.block_size
+        other.name = self.name
+        other._data = bytearray(self._data)
+        return other
+
+    def digest(self):
+        return _hashlib.hmac(self._algo, self._key, bytes(self._data))
+
+    def hexdigest(self):
+        return self.digest().hex()
+
+
+def new(key, msg=None, digestmod=''):
+    return HMAC(key, msg, digestmod)
+
+
+def digest(key, msg, digest):
+    return _hashlib.hmac(_name_of(digest), bytes(key), bytes(msg))

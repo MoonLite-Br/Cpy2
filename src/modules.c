@@ -71,6 +71,7 @@ static const NativeModule native_modules[] = {
     {"random", mod_random_init},
     {"_re", mod_re_init},
     {"_fp", mod_fp_init},
+    {"_hashlib", mod_hashlib_init},
 };
 
 static Value find_native(VM *vm, const char *name) {

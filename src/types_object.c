@@ -219,10 +219,19 @@ static Value o_delattr(VM *vm, const CallArgs *a) {
   return val_delattr_raw(vm, a->pos[0], name) < 0 ? VAL_ERR : VAL_NONE;
 }
 
+/* object.__new__(cls, ...): a plain instance of cls. type_call treats it as "no __new__"; it exists for
+ * explicit calls such as super().__new__(cls) and object.__new__(cls). */
+Value object_new_fn(VM *vm, const CallArgs *a) {
+  if (a->npos < 1 || !val_is_obj(a->pos[0], K_CLASS)) {
+    return vm_raise(vm, EXC_TypeError, "object.__new__(X): X is not a type object%s", "");
+  }
+  return instance_new((Class *)a->pos[0].u.o);
+}
+
 void types_object_init(VM *vm) {
   static const MethodDef object_defs[] = {{"__init__", o_init}, {"__repr__", o_repr}, {"__str__", o_str},
                                           {"__eq__", o_eq},     {"__ne__", o_ne},     {"__hash__", o_hash},
-                                          {"__setattr__", o_setattr}, {"__delattr__", o_delattr}};
+                                          {"__setattr__", o_setattr}, {"__delattr__", o_delattr}, {"__new__", object_new_fn}};
   static const MethodDef type_defs[] = {{"__new__", type_new_fn}};
   static const MethodDef exc_defs[] = {{"__init__", e_init}, {"__str__", e_str}, {"__repr__", e_repr}};
   static const MethodDef super_defs[] = {{"__new__", super_new_fn}};

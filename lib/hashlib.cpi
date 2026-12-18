@@ -1,0 +1,187 @@
+"""hashlib - secure hashes (md5, sha1, sha2, sha3, shake, blake2) on a built-in implementation."""
+
+import _hashlib
+
+__all__ = ['new', 'md5', 'sha1', 'sha224', 'sha256', 'sha384', 'sha512', 'sha3_224', 'sha3_256', 'sha3_384',
+           'sha3_512', 'shake_128', 'shake_256', 'blake2b', 'blake2s', 'pbkdf2_hmac', 'algorithms_guaranteed',
+           'algorithms_available', 'file_digest']
+
+algorithms_guaranteed = {'md5', 'sha1', 'sha224', 'sha256', 'sha384', 'sha512', 'blake2b', 'blake2s', 'sha3_224',
+                         'sha3_256', 'sha3_384', 'sha3_512', 'shake_128', 'shake_256'}
+algorithms_available = set(algorithms_guaranteed)
+
+_ALIASES = {'sha-1': 'sha1', 'sha-224': 'sha224', 'sha-256': 'sha256', 'sha-384': 'sha384', 'sha-512': 'sha512',
+            'sha3-224': 'sha3_224', 'sha3-256': 'sha3_256', 'sha3-384': 'sha3_384', 'sha3-512': 'sha3_512',
+            'shake128': 'shake_128', 'shake256': 'shake_256'}
+
+
+class _Hash:
+    def __init__(self, name, data=b'', **params):
+        info = _hashlib.info(name)
+        self.name = name
+        self.block_size = info[0]
+        self.digest_size = info[1]
+        self._params = params
+        self._data = bytearray()
+        if data:
+            self.update(data)
+
+    def update(self, data):
+        if isinstance(data, str):
+            raise TypeError("Strings must be encoded before hashing")
+        if not isinstance(data, (bytes, bytearray)):
+            raise TypeError("object supporting the buffer API required")
+        self._data += data
+
+    def _compute(self, length=0):
+        p = self._params
+        return _hashlib.digest(self.name, bytes(self._data), length, p.get('key', b''), p.get('salt', b''),
+                               p.get('person', b''))
+
+    def digest(self):
+        return self._compute(self.digest_size)
+
+    def hexdigest(self):
+        return self.digest().hex()
+
+    def copy(self):
+        other = _Hash.__new__(_Hash)
+        other.name = self.name
+        other.block_size = self.block_size
+        other.digest_size = self.digest_size
+        other._params = self._params
+        other._data = bytearray(self._data)
+        return other
+
+    def __repr__(self):
+        return "<%s _hashlib.HASH object @ 0x%x>" % (self.name, id(self))
+
+
+class _Shake(_Hash):
+    def digest(self, length):
+        if length < 0:
+            raise ValueError("negative digest length")
+        if length == 0:
+            return b''
+        return self._compute(length)
+
+    def hexdigest(self, length):
+        return self.digest(length).hex()
+
+
+class _Blake(_Hash):
+    def __init__(self, name, data=b'', *, digest_size=None, key=b'', salt=b'', person=b'', fanout=1, depth=1,
+                 leaf_size=0, node_offset=0, node_depth=0, inner_size=0, last_node=False, usedforsecurity=True):
+        top = _hashlib.info(name)[1]
+        if digest_size is None:
+            digest_size = top
+        if not 1 <= digest_size <= top:
+            raise ValueError("digest_size must be between 1 and %d bytes" % top)
+        if len(key) > top:
+            raise ValueError("maximum key length is %d bytes" % top)
+        half = 16 if name == 'blake2b' else 8
+        if len(salt) > half:
+            raise ValueError("maximum salt length is %d bytes" % half)
+        if len(person) > half:
+            raise ValueError("maximum person length is %d bytes" % half)
+        if (fanout, depth, leaf_size, node_offset, node_depth, inner_size, last_node) != (1, 1, 0, 0, 0, 0, False):
+            raise ValueError("tree hashing parameters are not supported")
+        _Hash.__init__(self, name, data, key=bytes(key), salt=bytes(salt), person=bytes(person))
+        self.digest_size = digest_size
+        self.SALT_SIZE = half
+        self.PERSON_SIZE = half
+        self.MAX_KEY_SIZE = top
+        self.MAX_DIGEST_SIZE = top
+
+    def copy(self):
+        other = _Hash.copy(self)
+        other.__class__ = self.__class__
+        other.SALT_SIZE = self.SALT_SIZE
+        other.PERSON_SIZE = self.PERSON_SIZE
+        other.MAX_KEY_SIZE = self.MAX_KEY_SIZE
+        other.MAX_DIGEST_SIZE = self.MAX_DIGEST_SIZE
+        return other
+
+
+def new(name, data=b'', *, usedforsecurity=True, **kwargs):
+    if not isinstance(name, str):
+        raise TypeError("new() argument 'name' must be str, not " + type(name).__name__)
+    key = name.lower()
+    key = _ALIASES.get(key, key)
+    if key in ('blake2b', 'blake2s'):
+        return _Blake(key, data, **kwargs)
+    if _hashlib.info(key) is None:
+        raise ValueError("unsupported hash type " + name)
+    if key.startswith('shake'):
+        return _Shake(key, data)
+    return _Hash(key, data)
+
+
+def md5(data=b'', *, usedforsecurity=True, string=None):
+    return new('md5', data if string is None else string)
+
+
+def sha1(data=b'', *, usedforsecurity=True, string=None):
+    return new('sha1', data if string is None else string)
+
+
+def sha224(data=b'', *, usedforsecurity=True, string=None):
+    return new('sha224', data if string is None else string)
+
+
+def sha256(data=b'', *, usedforsecurity=True, string=None):
+    return new('sha256', data if string is None else string)
+
+
+def sha384(data=b'', *, usedforsecurity=True, string=None):
+    return new('sha384', data if string is None else string)
+
+
+def sha512(data=b'', *, usedforsecurity=True, string=None):
+    return new('sha512', data if string is None else string)
+
+
+def sha3_224(data=b'', *, usedforsecurity=True, string=None):
+    return new('sha3_224', data if string is None else string)
+
+
+def sha3_256(data=b'', *, usedforsecurity=True, string=None):
+    return new('sha3_256', data if string is None else string)
+
+
+def sha3_384(data=b'', *, usedforsecurity=True, string=None):
+    return new('sha3_384', data if string is None else string)
+
+
+def sha3_512(data=b'', *, usedforsecurity=True, string=None):
+    return new('sha3_512', data if string is None else string)
+
+
+def shake_128(data=b'', *, usedforsecurity=True, string=None):
+    return new('shake_128', data if string is None else string)
+
+
+def shake_256(data=b'', *, usedforsecurity=True, string=None):
+    return new('shake_256', data if string is None else string)
+
+
+def blake2b(data=b'', **kwargs):
+    return _Blake('blake2b', data, **kwargs)
+
+
+def blake2s(data=b'', **kwargs):
+    return _Blake('blake2s', data, **kwargs)
+
+
+def pbkdf2_hmac(hash_name, password, salt, iterations, dklen=None):
+    return _hashlib.pbkdf2_hmac(hash_name.lower(), password, salt, iterations, dklen)
+
+
+def file_digest(fileobj, digest, *, _bufsize=2 ** 18):
+    h = digest() if callable(digest) else new(digest)
+    while True:
+        chunk = fileobj.read(_bufsize)
+        if not chunk:
+            break
+        h.update(chunk)
+    return h
