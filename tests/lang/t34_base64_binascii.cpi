@@ -1,0 +1,19 @@
+import base64
+import binascii
+print(binascii.hexlify(b'abc'), binascii.unhexlify('616263'), binascii.crc32(b'hi'), binascii.crc32(b'hello',5), binascii.crc_hqx(b'hello',0))
+print(binascii.b2a_base64(b'hi',newline=False), binascii.hexlify(b'abcd', '-', 2), binascii.hexlify(b'abc',sep=':'),binascii.a2b_base64(b'aGk='))
+for d in [b'abc',b'a',b'YQ==\n',b'Y Q = =', b'a!bc']:
+    try: print(binascii.a2b_base64(d))
+    except Exception as e: print(type(e).__name__, e)
+for d in ['6','zz']:
+    try: print(binascii.unhexlify(d))
+    except Exception as e: print(type(e).__name__, e)
+for f in [lambda:base64.b64decode('a!bc',validate=True),lambda:base64.b32decode(b'NBSWY3D'),lambda:base64.b16decode(b'6g'),lambda:base64.b85decode(b'~~~~~'), lambda:base64.b64decode('é'), lambda:base64.b64encode('x'), lambda:base64.b64decode(5), lambda:base64.a85decode(b'zz~',adobe=True), lambda:base64.b32decode(b'AB======', casefold=False), lambda:base64.b32decode(b'MY======'),lambda:base64.b32decode(b'M!======')]:
+    try: print(f())
+    except Exception as e: print(type(e).__name__,e)
+print(base64.b64decode(b'YQ=='), base64.b64decode(b'YQ==\n'), base64.b64decode(b'Y Q = =', ), base64.standard_b64encode(b'a'), base64.urlsafe_b64decode('-_8='), base64.b64encode(b'ab',altchars=b'-_'))
+for d in [b'',b'a',b'ab',b'abc',b'abcd',b'abcde',b'hello world, longer data!\x00\xff']:
+    print(base64.b32encode(d),base64.b32hexencode(d),base64.b32decode(base64.b32encode(d)),base64.b32hexdecode(base64.b32hexencode(d)),base64.b85encode(d),base64.b85encode(d,pad=True),base64.a85encode(d),base64.b85decode(base64.b85encode(d)),base64.a85decode(base64.a85encode(d)),base64.z85encode(d),base64.z85decode(base64.z85encode(d)),base64.b64encode(d),base64.b64decode(base64.b64encode(d)))
+print(base64.b32decode(b'nbswy3dp',casefold=True),base64.b16decode(b'6a',casefold=True), base64.encodebytes(b''), base64.decodebytes(b'aGk=\n'))
+print(base64.b85encode(b'hello',pad=True),base64.a85encode(b'hello world!!',wrapcol=8),base64.a85encode(b'\0\0\0\0y  ',foldspaces=True),base64.a85encode(b'hi',adobe=True),base64.a85encode(b'\0\0\0\0',pad=True), base64.a85decode(b'<~BOu!rD~>',adobe=True), base64.a85encode(b'hello world',adobe=True,wrapcol=5))
+print(base64.encodebytes(bytes(range(200))), base64.b64encode(bytes(range(256))), base64.b16encode(b'hi'), base64.b32decode(b'MFRGG===', map01=b'L'))

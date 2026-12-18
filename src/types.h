@@ -10,6 +10,7 @@ typedef struct MethodDef {
 } MethodDef;
 
 void register_methods(VM *vm, Class *cls, const MethodDef *defs, size_t n);
+void register_classmethod(VM *vm, Class *cls, const char *name);
 
 /* Registration of each group of built-in types and functions (one init per source file). */
 void types_str_init(VM *vm);
@@ -44,6 +45,7 @@ Value mod_os_init(VM *vm);
 Value mod_time_init(VM *vm);
 Value mod_random_init(VM *vm);
 Value mod_re_init(VM *vm);
+Value mod_fp_init(VM *vm);
 void builtins_funcs_init(VM *vm);
 
 /* format.c */

@@ -70,6 +70,7 @@ static const NativeModule native_modules[] = {
     {"time", mod_time_init},
     {"random", mod_random_init},
     {"_re", mod_re_init},
+    {"_fp", mod_fp_init},
 };
 
 static Value find_native(VM *vm, const char *name) {
@@ -160,7 +161,6 @@ static Value find_source(VM *vm, const char *full, const char *leaf, Value dirs)
   }
   return VAL_ERR;
 }
-
 
 /* Load a stdlib module compiled into the binary (tools/gen_stdlib.py). */
 static Value find_embedded(VM *vm, const char *full) {

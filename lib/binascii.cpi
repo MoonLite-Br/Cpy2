@@ -1,0 +1,192 @@
+"""binascii - conversions between binary data and ASCII (CPython-compatible behaviour and messages)."""
+
+__all__ = ['Error', 'Incomplete', 'a2b_base64', 'b2a_base64', 'a2b_hex', 'b2a_hex', 'hexlify', 'unhexlify',
+           'crc32', 'crc_hqx']
+
+
+class Error(ValueError):
+    pass
+
+
+class Incomplete(Exception):
+    pass
+
+
+def _bytes(data):
+    if isinstance(data, (bytes, bytearray)):
+        return bytes(data)
+    raise TypeError("a bytes-like object is required, not '%s'" % type(data).__name__)
+
+
+def _ascii(data):
+    if isinstance(data, str):
+        try:
+            return data.encode('ascii')
+        except UnicodeEncodeError:
+            raise ValueError("string argument should contain only ASCII characters")
+    return _bytes(data)
+
+
+_HEX = '0123456789abcdef'
+
+
+def b2a_hex(data, sep=None, bytes_per_sep=1):
+    data = _bytes(data)
+    if sep is None:
+        return data.hex().encode('ascii')
+    if isinstance(sep, str):
+        sep = sep.encode('ascii')
+    if len(sep) != 1:
+        raise ValueError("sep must be length 1.")
+    if isinstance(bytes_per_sep, bool) or not isinstance(bytes_per_sep, int):
+        raise TypeError("'%s' object cannot be interpreted as an integer" % type(bytes_per_sep).__name__)
+    h = data.hex()
+    if bytes_per_sep == 0 or len(data) <= abs(bytes_per_sep):
+        return h.encode('ascii')
+    step = abs(bytes_per_sep)
+    pairs = [h[i:i + 2] for i in range(0, len(h), 2)]
+    groups = []
+    if bytes_per_sep > 0:  # group from the right
+        first = len(pairs) % step
+        if first:
+            groups.append(''.join(pairs[:first]))
+        for i in range(first, len(pairs), step):
+            groups.append(''.join(pairs[i:i + step]))
+    else:
+        for i in range(0, len(pairs), step):
+            groups.append(''.join(pairs[i:i + step]))
+    return sep.decode('ascii').join(groups).encode('ascii')
+
+
+hexlify = b2a_hex
+
+
+def a2b_hex(hexstr):
+    s = _ascii(hexstr)
+    if len(s) % 2:
+        raise Error("Odd-length string")
+    out = bytearray()
+    for i in range(0, len(s), 2):
+        hi = _HEX.find(chr(s[i]).lower())
+        lo = _HEX.find(chr(s[i + 1]).lower())
+        if hi < 0 or lo < 0:
+            raise Error("Non-hexadecimal digit found")
+        out.append(hi * 16 + lo)
+    return bytes(out)
+
+
+unhexlify = a2b_hex
+
+_B64 = b'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+_B64REV = {c: i for i, c in enumerate(_B64)}
+
+
+def b2a_base64(data, *, newline=True):
+    data = _bytes(data)
+    out = bytearray()
+    n = len(data)
+    full = n - n % 3
+    for i in range(0, full, 3):
+        v = (data[i] << 16) | (data[i + 1] << 8) | data[i + 2]
+        out.append(_B64[v >> 18])
+        out.append(_B64[(v >> 12) & 63])
+        out.append(_B64[(v >> 6) & 63])
+        out.append(_B64[v & 63])
+    rest = n - full
+    if rest == 1:
+        v = data[full] << 16
+        out += bytes([_B64[v >> 18], _B64[(v >> 12) & 63], 61, 61])
+    elif rest == 2:
+        v = (data[full] << 16) | (data[full + 1] << 8)
+        out += bytes([_B64[v >> 18], _B64[(v >> 12) & 63], _B64[(v >> 6) & 63], 61])
+    if newline:
+        out.append(10)
+    return bytes(out)
+
+
+def a2b_base64(data, *, strict_mode=False):
+    s = _ascii(data)
+    out = bytearray()
+    quad = 0
+    left = 0
+    pads = 0
+    padding_started = False
+    n = len(s)
+    if strict_mode and n and s[0] == 61:
+        raise Error("Leading padding not allowed")
+    i = 0
+    while i < n:
+        c = s[i]
+        if c == 61:
+            padding_started = True
+            pads += 1
+            if quad >= 2 and quad + pads >= 4:
+                if strict_mode and i + 1 < n:
+                    raise Error("Excess data after padding")
+                quad = 0
+                break
+            i += 1
+            continue
+        v = _B64REV.get(c)
+        if v is None:
+            if strict_mode:
+                raise Error("Only base64 data is allowed")
+            i += 1
+            continue
+        if strict_mode and padding_started:
+            raise Error("Discontinuous padding not allowed")
+        pads = 0
+        if quad == 0:
+            quad = 1
+            left = v
+        elif quad == 1:
+            quad = 2
+            out.append((left << 2) | (v >> 4))
+            left = v & 15
+        elif quad == 2:
+            quad = 3
+            out.append((left << 4) | (v >> 2))
+            left = v & 3
+        else:
+            quad = 0
+            out.append((left << 6) | v)
+            left = 0
+        i += 1
+    if quad:
+        if quad == 1:
+            raise Error("Invalid base64-encoded string: number of data characters (%d) cannot be 1 more "
+                        "than a multiple of 4" % (len(out) // 3 * 4 + 1))
+        raise Error("Incorrect padding")
+    return bytes(out)
+
+
+def _make_crc_table():
+    t = []
+    for n in range(256):
+        c = n
+        for _ in range(8):
+            c = (c >> 1) ^ 0xEDB88320 if c & 1 else c >> 1
+        t.append(c)
+    return t
+
+
+_CRC = _make_crc_table()
+
+
+def crc32(data, crc=0):
+    data = _bytes(data)
+    c = crc ^ 0xFFFFFFFF
+    t = _CRC
+    for b in data:
+        c = t[(c ^ b) & 255] ^ (c >> 8)
+    return c ^ 0xFFFFFFFF
+
+
+def crc_hqx(data, crc):
+    data = _bytes(data)
+    crc &= 0xFFFF
+    for b in data:
+        crc ^= b << 8
+        for _ in range(8):
+            crc = ((crc << 1) ^ 0x1021) & 0xFFFF if crc & 0x8000 else (crc << 1) & 0xFFFF
+    return crc

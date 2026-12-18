@@ -1,0 +1,6 @@
+print((258).to_bytes(2,'big'), (258).to_bytes(2,'little'), (-2).to_bytes(2,'big',signed=True), (2**70+5).to_bytes(10,'little'))
+print(int.from_bytes(b'\x01\x02','big'), int.from_bytes(b'\xff\xfe','little',signed=True), int.from_bytes(b'\xff'*9,'big'), int.from_bytes(b'\x80'*9,'big',signed=True), int.from_bytes(b'',  'big'))
+print((0).to_bytes(0,'big'), (-128).to_bytes(1,'big',signed=True), (255).to_bytes(byteorder='little',length=1))
+for f in [lambda:(256).to_bytes(1,'big'), lambda:(-1).to_bytes(1,'big'), lambda:(128).to_bytes(1,'big',signed=True), lambda:(1).to_bytes(1,'x')]:
+    try: f()
+    except Exception as e: print(type(e).__name__, e)

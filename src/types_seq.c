@@ -851,16 +851,7 @@ void types_seq_init(VM *vm) {
   register_methods(vm, vm->list_class, list_defs, sizeof list_defs / sizeof *list_defs);
   register_methods(vm, vm->tuple_class, tuple_defs, sizeof tuple_defs / sizeof *tuple_defs);
   register_methods(vm, vm->dict_class, dict_defs, sizeof dict_defs / sizeof *dict_defs);
-  {  /* dict.fromkeys is a classmethod */
-    Value kn = str_from_cstr("fromkeys"), fn = str_from_cstr("__func__");
-    Value fk = dict_get_str(vm->dict_class->dict, as_str(kn));
-    Value cm = instance_new(vm->classmethod_class);
-    dict_set_str(((Instance *)cm.u.o)->dict, as_str(fn), fk);
-    dict_set_str(vm->dict_class->dict, as_str(kn), cm);
-    val_decref(cm);
-    val_decref(kn);
-    val_decref(fn);
-  }
+  register_classmethod(vm, vm->dict_class, "fromkeys");
   register_methods(vm, vm->set_class, set_defs, sizeof set_defs / sizeof *set_defs);
   static const MethodDef frozenset_defs[] = {
       {"copy", s_copy},         {"union", s_union},           {"intersection", s_intersection},

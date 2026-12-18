@@ -1,0 +1,7 @@
+b'\x01\x02' b'\x02\x01' b'\xff\xfe' b'\x05\x00\x00\x00\x00\x00\x00\x00@\x00'
+258 -257 4722366482869645213695 -2351923699311548792704 0
+b'' b'\x80' b'\xff'
+OverflowError int too big to convert
+OverflowError can't convert negative int to unsigned
+OverflowError int too big to convert
+ValueError byteorder must be either 'little' or 'big'

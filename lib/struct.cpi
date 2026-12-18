@@ -1,0 +1,291 @@
+"""struct - interpret bytes as packed binary data (CPython-compatible formats and messages)."""
+
+import _fp
+
+__all__ = ['calcsize', 'pack', 'pack_into', 'unpack', 'unpack_from', 'iter_unpack', 'Struct', 'error']
+
+
+class error(Exception):
+    pass
+
+
+# code -> (native size, standard size, signed) for integer codes
+_INT = {
+    'b': (1, 1, True), 'B': (1, 1, False),
+    'h': (2, 2, True), 'H': (2, 2, False),
+    'i': (4, 4, True), 'I': (4, 4, False),
+    'l': (8, 4, True), 'L': (8, 4, False),
+    'q': (8, 8, True), 'Q': (8, 8, False),
+    'n': (8, 8, True), 'N': (8, 8, False),
+    'P': (8, 8, False),
+}
+_FLOAT = {'e': 2, 'f': 4, 'd': 8}
+_NATIVE_ONLY = 'nNP'
+_ORDERS = '@=<>!'
+
+
+def _parse(fmt):
+    if isinstance(fmt, (bytes, bytearray)):
+        fmt = fmt.decode('latin-1')
+    elif not isinstance(fmt, str):
+        raise TypeError("Struct() argument 1 must be a str or bytes object, not " + type(fmt).__name__)
+    native = True
+    little = True
+    i = 0
+    if fmt and fmt[0] in _ORDERS:
+        c = fmt[0]
+        i = 1
+        native = c == '@'
+        little = c in '@=<'
+    items = []
+    off = 0
+    n = len(fmt)
+    while i < n:
+        c = fmt[i]
+        i += 1
+        if c in ' \t\n\r\v\f':
+            continue
+        count = 1
+        if '0' <= c <= '9':
+            count = 0
+            while '0' <= c <= '9':
+                count = count * 10 + (ord(c) - 48)
+                if count > 0x7fffffffffffffff // 8:
+                    raise error("total struct size too long")
+                if i >= n:
+                    raise error("repeat count given without format specifier")
+                c = fmt[i]
+                i += 1
+        if c in 'xcs?p':
+            size = 1
+        elif c in _INT:
+            if not native and c in _NATIVE_ONLY:
+                raise error("bad char in struct format")
+            size = _INT[c][0 if native else 1]
+        elif c in _FLOAT:
+            size = _FLOAT[c]
+        else:
+            raise error("bad char in struct format")
+        if native and c not in 'xsp':
+            off = (off + size - 1) // size * size
+        items.append((c, count, off, size))
+        off += count * size
+    return native, little, items, off
+
+
+class Struct:
+    def __init__(self, format):
+        native, little, items, size = _parse(format)
+        self._little = little
+        self._order = 'little' if little else 'big'
+        self._items = items
+        self.size = size
+        if isinstance(format, (bytes, bytearray)):
+            format = format.decode('latin-1')
+        self.format = format
+        self._native = native
+        self._nargs = 0
+        for c, count, off, sz in items:
+            if c in 'sp':
+                self._nargs += 1
+            elif c != 'x':
+                self._nargs += count
+
+    def __repr__(self):
+        return "Struct(%r)" % (self.format,)
+
+    # ---- packing ----
+    def _pack_int(self, c, v, sz):
+        if not isinstance(v, int):
+            if hasattr(v, '__index__'):
+                v = v.__index__()
+            else:
+                raise error("required argument is not an integer")
+        native_sz, std_sz, signed = _INT[c]
+        if c == 'P':
+            v &= 0xffffffffffffffff
+        bits = sz * 8
+        if signed:
+            lo = -(1 << (bits - 1))
+            hi = (1 << (bits - 1)) - 1
+        else:
+            lo = 0
+            hi = (1 << bits) - 1
+        if v < lo or v > hi:
+            raise error("'%s' format requires %d <= number <= %d" % (c, lo, hi))
+        return v.to_bytes(sz, self._order, signed=signed)
+
+    def _pack_float(self, c, v, sz):
+        if not isinstance(v, (int, float)):
+            raise error("required argument is not a float")
+        b = _fp.pack(c, v)
+        if not self._little:
+            b = b[::-1]
+        return b
+
+    def _pack_list(self, fname, args):
+        if len(args) != self._nargs:
+            raise error("%s expected %d items for packing (got %d)" % (fname, self._nargs, len(args)))
+        out = bytearray(self.size)
+        k = 0
+        for c, count, off, sz in self._items:
+            if c == 'x':
+                continue
+            if c == 's' or c == 'p':
+                v = args[k]
+                k += 1
+                if not isinstance(v, (bytes, bytearray)):
+                    raise error("argument for '%s' must be a bytes object" % c)
+                if c == 's':
+                    data = bytes(v[:count])
+                else:
+                    if count == 0:
+                        data = b''
+                    else:
+                        d = bytes(v[:count - 1])
+                        data = bytes([min(len(v), count - 1, 255)]) + d
+                out[off:off + len(data)] = data
+                continue
+            for j in range(count):
+                v = args[k]
+                k += 1
+                p = off + j * sz
+                if c == 'c':
+                    if not isinstance(v, (bytes, bytearray)) or len(v) != 1:
+                        raise error("char format requires a bytes object of length 1")
+                    b = bytes(v)
+                elif c == '?':
+                    b = b'\x01' if v else b'\x00'
+                elif c in _FLOAT:
+                    b = self._pack_float(c, v, sz)
+                else:
+                    b = self._pack_int(c, v, sz)
+                out[p:p + sz] = b
+        return bytes(out)
+
+    def pack(self, *args):
+        return self._pack_list('pack', args)
+
+    def pack_into(self, buffer, offset, *args):
+        if not isinstance(buffer, bytearray):
+            raise TypeError("argument must be read-write bytes-like object, not " + type(buffer).__name__)
+        n = len(buffer)
+        if offset < 0:
+            if offset + n < 0:
+                raise error("offset %d out of range for %d-byte buffer" % (offset, n))
+            offset += n
+        if n - offset < self.size:
+            raise error("pack_into requires a buffer of at least %d bytes for packing %d bytes at offset %d "
+                        "(actual buffer size is %d)" % (self.size + offset, self.size, offset, n))
+        data = self._pack_list('pack_into', args)
+        buffer[offset:offset + self.size] = data
+
+    # ---- unpacking ----
+    def _unpack_at(self, data, base):
+        res = []
+        for c, count, off, sz in self._items:
+            p = base + off
+            if c == 'x':
+                continue
+            if c == 's':
+                res.append(bytes(data[p:p + count]))
+                continue
+            if c == 'p':
+                if count == 0:
+                    res.append(b'')
+                else:
+                    ln = data[p]
+                    if ln >= count:
+                        ln = count - 1
+                    res.append(bytes(data[p + 1:p + 1 + ln]))
+                continue
+            for j in range(count):
+                q = p + j * sz
+                raw = bytes(data[q:q + sz])
+                if c == 'c':
+                    res.append(raw)
+                elif c == '?':
+                    res.append(raw != b'\x00')
+                elif c in _FLOAT:
+                    if not self._little:
+                        raw = raw[::-1]
+                    res.append(_fp.unpack(c, raw))
+                else:
+                    res.append(int.from_bytes(raw, self._order, signed=_INT[c][2]))
+        return tuple(res)
+
+    @staticmethod
+    def _buf(buffer):
+        if not isinstance(buffer, (bytes, bytearray)):
+            raise TypeError("a bytes-like object is required, not '%s'" % type(buffer).__name__)
+        return buffer
+
+    def unpack(self, buffer):
+        buffer = self._buf(buffer)
+        if len(buffer) != self.size:
+            raise error("unpack requires a buffer of %d bytes" % self.size)
+        return self._unpack_at(buffer, 0)
+
+    def unpack_from(self, buffer, offset=0):
+        buffer = self._buf(buffer)
+        n = len(buffer)
+        if offset < 0:
+            if offset + n < 0:
+                raise error("offset %d out of range for %d-byte buffer" % (offset, n))
+            offset += n
+        if n - offset < self.size:
+            raise error("unpack_from requires a buffer of at least %d bytes for unpacking %d bytes at offset %d "
+                        "(actual buffer size is %d)" % (self.size + offset, self.size, offset, n))
+        return self._unpack_at(buffer, offset)
+
+    def iter_unpack(self, buffer):
+        buffer = self._buf(buffer)
+        if self.size == 0:
+            raise error("cannot iteratively unpack with a struct of length 0")
+        if len(buffer) % self.size:
+            raise error("iterative unpacking requires a buffer of a multiple of %d bytes" % self.size)
+        return _iter_unpack(self, buffer)
+
+
+def _iter_unpack(st, buffer):
+    for base in range(0, len(buffer), st.size):
+        yield st._unpack_at(buffer, base)
+
+
+_cache = {}
+
+
+def _get(fmt):
+    key = fmt if isinstance(fmt, str) else bytes(fmt) if isinstance(fmt, (bytes, bytearray)) else fmt
+    st = _cache.get(key) if isinstance(key, (str, bytes)) else None
+    if st is None:
+        st = Struct(fmt)
+        if len(_cache) > 100:
+            _cache.clear()
+        if isinstance(key, (str, bytes)):
+            _cache[key] = st
+    return st
+
+
+def calcsize(format):
+    return _get(format).size
+
+
+def pack(format, *args):
+    return _get(format)._pack_list('pack', args)
+
+
+def pack_into(format, buffer, offset, *args):
+    return _get(format).pack_into(buffer, offset, *args)
+
+
+def unpack(format, buffer):
+    return _get(format).unpack(buffer)
+
+
+def unpack_from(format, buffer, offset=0):
+    return _get(format).unpack_from(buffer, offset)
+
+
+def iter_unpack(format, buffer):
+    return _get(format).iter_unpack(buffer)

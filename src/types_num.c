@@ -144,6 +144,183 @@ static Value i_bit_length(VM *vm, const CallArgs *a) {
   return val_int(n);
 }
 
+
+/* ---- int.to_bytes / int.from_bytes ---- */
+
+/* Picks "byteorder" and "signed" (and "length" when want_len) from positional and keyword arguments. */
+static int bytes_args(VM *vm, const CallArgs *a, const char *fname, size_t first, bool want_len, int64_t *length,
+                      bool *little, bool *is_signed) {
+  Value pos[3] = {VAL_NONE, VAL_NONE, VAL_NONE};
+  bool have[3] = {false, false, false};
+  size_t maxpos = want_len ? 2 : 1;
+  if (a->npos - first > maxpos) {
+    vm_raise(vm, EXC_TypeError, "%s() takes at most %zu positional arguments (%zu given)", fname, maxpos,
+             a->npos - first);
+    return -1;
+  }
+  for (size_t i = first; i < a->npos; i++) {
+    pos[i - first] = a->pos[i];
+    have[i - first] = true;
+  }
+  size_t bo = want_len ? 1 : 0;
+  Value sg = VAL_NONE;
+  bool have_sg = false;
+  for (size_t k = 0; k < a->nkw; k++) {
+    const char *n = a->kwn[k]->data;
+    if (want_len && strcmp(n, "length") == 0 && !have[0]) {
+      pos[0] = a->kwv[k], have[0] = true;
+    } else if (strcmp(n, "byteorder") == 0 && !have[bo]) {
+      pos[bo] = a->kwv[k], have[bo] = true;
+    } else if (strcmp(n, "signed") == 0) {
+      sg = a->kwv[k], have_sg = true;
+    } else {
+      vm_raise(vm, EXC_TypeError, "%s() got an unexpected keyword argument '%s'", fname, n);
+      return -1;
+    }
+  }
+  *length = 1;
+  if (want_len && have[0]) {
+    if (pos[0].tag != V_INT) {
+      vm_raise(vm, EXC_TypeError, "'%s' object cannot be interpreted as an integer", val_type_name(vm, pos[0]));
+      return -1;
+    }
+    *length = pos[0].u.i;
+    if (*length < 0) {
+      vm_raise(vm, EXC_ValueError, "length argument must be non-negative%s", "");
+      return -1;
+    }
+  }
+  *little = false;
+  if (have[bo]) {
+    if (!val_is_str(pos[bo])) {
+      vm_raise(vm, EXC_TypeError, "%s() argument 'byteorder' must be str, not %s", fname, val_type_name(vm, pos[bo]));
+      return -1;
+    }
+    const char *bs = as_str(pos[bo])->data;
+    if (strcmp(bs, "little") == 0) *little = true;
+    else if (strcmp(bs, "big") != 0) {
+      vm_raise(vm, EXC_ValueError, "byteorder must be either 'little' or 'big'%s", "");
+      return -1;
+    }
+  }
+  *is_signed = have_sg && val_truthy(vm, sg) > 0;
+  return 0;
+}
+
+static Value i_to_bytes(VM *vm, const CallArgs *a) {
+  int64_t length;
+  bool little, sgn;
+  if (bytes_args(vm, a, "to_bytes", 1, true, &length, &little, &sgn) < 0) return VAL_ERR;
+  Value v = a->pos[0];
+  /* magnitude as little-endian bytes */
+  unsigned char tmp[8];
+  unsigned char *mag;
+  size_t mlen;
+  bool neg;
+  char *digits = NULL;
+  if (val_is_obj(v, K_BIGINT)) {
+    size_t dl;
+    digits = big_digits(v, 16, false, &neg, &dl);
+    mlen = (dl + 1) / 2;
+    mag = xcalloc(mlen ? mlen : 1);
+    for (size_t i = 0; i < dl; i++) {
+      char c = digits[dl - 1 - i];
+      unsigned d = (unsigned)(c <= '9' ? c - '0' : c - 'a' + 10);
+      mag[i / 2] = (unsigned char)(mag[i / 2] | (i % 2 ? d << 4 : d));
+    }
+    free(digits);
+  } else {
+    int64_t x = v.u.i;
+    neg = x < 0;
+    uint64_t m = neg ? (uint64_t)0 - (uint64_t)x : (uint64_t)x;
+    for (int i = 0; i < 8; i++) tmp[i] = (unsigned char)(m >> (8 * i));
+    mag = tmp;
+    mlen = 8;
+  }
+  while (mlen > 0 && mag[mlen - 1] == 0) mlen--;
+  Value out = VAL_ERR;
+  size_t L = (size_t)length;
+  if (neg && !sgn) {
+    vm_raise(vm, EXC_OverflowError, "can't convert negative int to unsigned%s", "");
+    goto done;
+  }
+  /* range check: unsigned needs mlen <= L; signed needs magnitude < 2^(8L-1) (or == for negatives) */
+  bool too_big = mlen > L;
+  if (!too_big && sgn) {
+    if (L == 0) too_big = mlen > 0;
+    else if (mlen == L) {
+      unsigned top = mag[L - 1];
+      if (top > 0x80) too_big = true;
+      else if (top == 0x80) {
+        bool rest = false;
+        for (size_t i = 0; i + 1 < L; i++) rest = rest || mag[i];
+        too_big = !neg || rest;
+      }
+    }
+  }
+  if (too_big) {
+    vm_raise(vm, EXC_OverflowError, "int too big to convert%s", "");
+    goto done;
+  }
+  {
+    unsigned char *le = xcalloc(L ? L : 1);
+    memcpy(le, mag, mlen);
+    if (neg) {  /* two's complement */
+      unsigned carry = 1;
+      for (size_t i = 0; i < L; i++) {
+        unsigned x = (unsigned)(unsigned char)~le[i] + carry;
+        le[i] = (unsigned char)x;
+        carry = x >> 8;
+      }
+    }
+    if (!little)
+      for (size_t i = 0; i < L / 2; i++) {
+        unsigned char t = le[i];
+        le[i] = le[L - 1 - i];
+        le[L - 1 - i] = t;
+      }
+    out = bytes_new(le, L, false);
+    free(le);
+  }
+done:
+  if (mag != tmp) free(mag);
+  return out;
+}
+
+static Value i_from_bytes(VM *vm, const CallArgs *a) {  /* classmethod: pos[0] is the class */
+  int64_t dummy;
+  bool little, sgn;
+  if (a->npos < 2) return vm_raise(vm, EXC_TypeError, "from_bytes() missing required argument 'bytes' (pos 1)%s", "");
+  if (bytes_args(vm, a, "from_bytes", 2, false, &dummy, &little, &sgn) < 0) return VAL_ERR;
+  Value src = a->pos[1];
+  if (!val_is_bytes_like(src)) {
+    return vm_raise(vm, EXC_TypeError, "cannot convert '%s' object to bytes", val_type_name(vm, src));
+  }
+  Bytes *b = as_bytes(src);
+  size_t n = b->len;
+  unsigned char *be = xcalloc(n ? n : 1);
+  for (size_t i = 0; i < n; i++) be[i] = little ? b->data[n - 1 - i] : b->data[i];
+  bool neg = sgn && n > 0 && (be[0] & 0x80);
+  if (neg) {
+    unsigned carry = 1;
+    for (size_t i = n; i-- > 0;) {
+      unsigned x = (unsigned)(unsigned char)~be[i] + carry;
+      be[i] = (unsigned char)x;
+      carry = x >> 8;
+    }
+  }
+  char *hex = xcalloc(2 * n + 2);
+  static const char H[] = "0123456789abcdef";
+  for (size_t i = 0; i < n; i++) {
+    hex[2 * i] = H[be[i] >> 4];
+    hex[2 * i + 1] = H[be[i] & 15];
+  }
+  Value out = n == 0 ? val_int(0) : big_from_digits(hex, 2 * n, 16, neg);
+  free(hex);
+  free(be);
+  return out;
+}
+
 /* ---- float ---- */
 
 static Value float_new_fn(VM *vm, const CallArgs *a) {
@@ -181,11 +358,12 @@ static Value none_new_fn(VM *vm, const CallArgs *a) {
 }
 
 void types_num_init(VM *vm) {
-  static const MethodDef int_defs[] = {{"bit_length", i_bit_length}, {"__new__", int_new_fn}};
+  static const MethodDef int_defs[] = {{"bit_length", i_bit_length}, {"to_bytes", i_to_bytes}, {"from_bytes", i_from_bytes}, {"__new__", int_new_fn}};
   static const MethodDef float_defs[] = {{"is_integer", f_is_integer}, {"__new__", float_new_fn}};
   static const MethodDef bool_defs[] = {{"__new__", bool_new_fn}};
   static const MethodDef none_defs[] = {{"__new__", none_new_fn}};
   register_methods(vm, vm->int_class, int_defs, sizeof int_defs / sizeof *int_defs);
+  register_classmethod(vm, vm->int_class, "from_bytes");
   register_methods(vm, vm->float_class, float_defs, sizeof float_defs / sizeof *float_defs);
   register_methods(vm, vm->bool_class, bool_defs, sizeof bool_defs / sizeof *bool_defs);
   register_methods(vm, vm->none_class, none_defs, sizeof none_defs / sizeof *none_defs);

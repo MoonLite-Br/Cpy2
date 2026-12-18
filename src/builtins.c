@@ -17,6 +17,18 @@ void register_methods(VM *vm, Class *cls, const MethodDef *defs, size_t n) {
   for (size_t i = 0; i < n; i++) native_method(vm, cls, defs[i].name, defs[i].fn);
 }
 
+/* Wraps the native method already registered under name in a classmethod. */
+void register_classmethod(VM *vm, Class *cls, const char *name) {
+  Value kn = str_from_cstr(name), fn = str_from_cstr("__func__");
+  Value f = dict_get_str(cls->dict, as_str(kn));
+  Value cm = instance_new(vm->classmethod_class);
+  dict_set_str(((Instance *)cm.u.o)->dict, as_str(fn), f);
+  dict_set_str(cls->dict, as_str(kn), cm);
+  val_decref(cm);
+  val_decref(kn);
+  val_decref(fn);
+}
+
 Value native_method(VM *vm, Class *cls, const char *name, NativeFn fn) {
   (void)vm;
   Value key = str_from_cstr(name);

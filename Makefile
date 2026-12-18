@@ -3,7 +3,6 @@ WARN    := -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Werror
 CFLAGS  ?= -O2
 CFLAGS  += -std=c11 -D_POSIX_C_SOURCE=200809L $(WARN)
 SRC     := $(sort $(wildcard src/*.c))
-# stdlib_data.c is generated from lib/*.cpi (embedded)
 BIN     := bin/cpy2
 LDFLAGS += -lm
 
