@@ -2,9 +2,4 @@ t100_ffi
 t101_sqlite3
 t103_complex
 t13_net
-t93_hash_zlib
-t95_os_fs
-t96_subprocess_shutil
-t97_pathlib
-t98_archives
 t99_gc

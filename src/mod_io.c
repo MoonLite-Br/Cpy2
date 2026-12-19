@@ -1,6 +1,7 @@
 /* mod_io.c - text file objects and the open() builtin. */
 #include <errno.h>
 #include <string.h>
+#include <unistd.h>
 #include <sys/stat.h>
 
 #include "buf.h"
@@ -88,7 +89,7 @@ FILE *io_file_handle(Value v, bool *closed) {
 
 /* ---- open() ---- */
 
-Value builtin_open(VM *vm, const CallArgs *a) {
+static Value open_impl(VM *vm, const CallArgs *a) {
   static const char *const params[] = {"file", "mode", "buffering", "encoding", "errors", "newline", "closefd", "opener"};
   Value argv[8];
   for (size_t i = 0; i < 8; i++) argv[i] = VAL_ERR;
@@ -136,6 +137,42 @@ Value builtin_open(VM *vm, const CallArgs *a) {
   Value fv = file_make(vm, fp, path->data, mode, nr || plus, !nr || plus, true);
   ((File *)fv.u.o)->binary = bin != 0;
   return fv;
+}
+
+/* open() accepts os.PathLike objects: convert via __fspath__ and delegate. */
+Value builtin_open(VM *vm, const CallArgs *a) {
+  Value *slot = NULL;
+  Value pos[8], kwv[8];
+  if (a->npos > 8 || a->nkw > 8) return open_impl(vm, a);
+  for (size_t i = 0; i < a->npos; i++) pos[i] = a->pos[i];
+  for (size_t k = 0; k < a->nkw; k++) kwv[k] = a->kwv[k];
+  if (a->npos > 0) {
+    slot = &pos[0];
+  } else {
+    for (size_t k = 0; k < a->nkw; k++)
+      if (strcmp(a->kwn[k]->data, "file") == 0) slot = &kwv[k];
+  }
+  if (!slot || !val_is_obj(*slot, K_INSTANCE)) return open_impl(vm, a);
+  Value m = class_lookup_cstr(((Instance *)slot->u.o)->cls, "__fspath__");
+  if (val_is_err(m)) return open_impl(vm, a);
+  Value r = vm_call1(vm, m, *slot);
+  if (val_is_err(r)) return VAL_ERR;
+  if (!val_is_str(r) && !val_is_bytes_like(r)) {
+    vm_raise(vm, EXC_TypeError, "expected %s.__fspath__() to return str or bytes, not %s", val_type_name(vm, *slot), val_type_name(vm, r));
+    val_decref(r);
+    return VAL_ERR;
+  }
+  if (val_is_bytes_like(r)) {
+    Bytes *b = as_bytes(r);
+    Value sv = str_new((const char *)b->data, b->len);
+    val_decref(r);
+    r = sv;
+  }
+  *slot = r;
+  CallArgs b2 = {pos, a->npos, kwv, a->kwn, a->nkw};
+  Value res = open_impl(vm, &b2);
+  val_decref(r);
+  return res;
 }
 
 /* ---- methods ---- */
@@ -352,6 +389,27 @@ static Value f_tell(VM *vm, const CallArgs *a) {
   return p < 0 ? vm_raise_oserror(vm, errno, NULL) : val_int(p);
 }
 
+static Value f_truncate(VM *vm, const CallArgs *a) {
+  File *f = self_file(vm, a, "truncate");
+  if (!f || args_count(vm, a, "truncate", 1, 2) < 0 || !check_open(vm, f, false, false)) return VAL_ERR;
+  if (!f->writable) return vm_raise(vm, EXC_OSError, "File not open for writing%s", "");
+  int64_t size = ftell(f->fp);
+  if (a->npos == 2 && !val_is_none(a->pos[1]) && val_as_index(vm, a->pos[1], &size) < 0) return VAL_ERR;
+  if (size < 0) return vm_raise(vm, EXC_ValueError, "negative size value %lld", (long long)size);
+  if (fflush(f->fp) != 0 || ftruncate(fileno(f->fp), (off_t)size) != 0) return vm_raise_oserror(vm, errno, NULL);
+  return val_int(size);
+}
+
+static Value f_fileno(VM *vm, const CallArgs *a) {
+  File *f = self_file(vm, a, "fileno");
+  return f && check_open(vm, f, false, false) ? val_int(fileno(f->fp)) : VAL_ERR;
+}
+
+static Value f_seekable(VM *vm, const CallArgs *a) {
+  File *f = self_file(vm, a, "seekable");
+  return f && check_open(vm, f, false, false) ? val_bool(fseek(f->fp, 0, SEEK_CUR) == 0) : VAL_ERR;
+}
+
 static Value f_readable(VM *vm, const CallArgs *a) {
   File *f = self_file(vm, a, "readable");
   return f && check_open(vm, f, false, false) ? val_bool(f->readable) : VAL_ERR;
@@ -368,6 +426,7 @@ void types_io_init(VM *vm) {
       {"writelines", f_writelines}, {"flush", f_flush}, {"close", f_close},         {"__enter__", f_enter},
       {"__exit__", f_exit},   {"__iter__", f_iter},     {"__next__", f_next},       {"seek", f_seek},
       {"tell", f_tell},       {"readable", f_readable}, {"writable", f_writable},
+      {"truncate", f_truncate}, {"fileno", f_fileno}, {"seekable", f_seekable},
   };
   register_methods(vm, vm->file_class, defs, sizeof defs / sizeof *defs);
 }

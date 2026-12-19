@@ -1,0 +1,1256 @@
+"""tarfile - read and write tar archives (ustar, GNU long names, PAX headers; gzip compression).
+
+Differences from CPython: bzip2/xz are not available, stream modes ('r|gz', 'w|gz') behave like the seekable ones,
+the default extraction filter is 'data', user/group names are not resolved."""
+
+import io
+import os
+import stat
+import struct
+import sys
+import time
+import gzip
+
+__all__ = ['TarFile', 'TarInfo', 'is_tarfile', 'TarError', 'ReadError', 'CompressionError', 'StreamError',
+           'ExtractError', 'HeaderError', 'ENCODING', 'USTAR_FORMAT', 'GNU_FORMAT', 'PAX_FORMAT', 'DEFAULT_FORMAT',
+           'open', 'FilterError', 'AbsolutePathError', 'OutsideDestinationError', 'SpecialFileError',
+           'AbsoluteLinkError', 'LinkOutsideDestinationError', 'fully_trusted_filter', 'tar_filter', 'data_filter']
+
+_builtin_open = open
+
+NUL = b'\0'
+BLOCKSIZE = 512
+RECORDSIZE = BLOCKSIZE * 20
+GNU_MAGIC = b'ustar  \0'
+POSIX_MAGIC = b'ustar\x0000'
+
+LENGTH_NAME = 100
+LENGTH_LINK = 100
+LENGTH_PREFIX = 155
+
+REGTYPE = b'0'
+AREGTYPE = b'\0'
+LNKTYPE = b'1'
+SYMTYPE = b'2'
+CHRTYPE = b'3'
+BLKTYPE = b'4'
+DIRTYPE = b'5'
+FIFOTYPE = b'6'
+CONTTYPE = b'7'
+GNUTYPE_LONGNAME = b'L'
+GNUTYPE_LONGLINK = b'K'
+GNUTYPE_SPARSE = b'S'
+XHDTYPE = b'x'
+XGLTYPE = b'g'
+SOLARIS_XHDTYPE = b'X'
+
+USTAR_FORMAT = 0
+GNU_FORMAT = 1
+PAX_FORMAT = 2
+DEFAULT_FORMAT = PAX_FORMAT
+
+SUPPORTED_TYPES = (REGTYPE, AREGTYPE, LNKTYPE, SYMTYPE, DIRTYPE, FIFOTYPE, CONTTYPE, CHRTYPE, BLKTYPE,
+                   GNUTYPE_LONGNAME, GNUTYPE_LONGLINK, GNUTYPE_SPARSE)
+REGULAR_TYPES = (REGTYPE, AREGTYPE, CONTTYPE, GNUTYPE_SPARSE)
+ENCODING = 'utf-8'
+
+
+class TarError(Exception):
+    pass
+
+
+class ExtractError(TarError):
+    pass
+
+
+class ReadError(TarError):
+    pass
+
+
+class CompressionError(TarError):
+    pass
+
+
+class StreamError(TarError):
+    pass
+
+
+class HeaderError(TarError):
+    pass
+
+
+class EmptyHeaderError(HeaderError):
+    pass
+
+
+class TruncatedHeaderError(HeaderError):
+    pass
+
+
+class EOFHeaderError(HeaderError):
+    pass
+
+
+class InvalidHeaderError(HeaderError):
+    pass
+
+
+class SubsequentHeaderError(HeaderError):
+    pass
+
+
+class FilterError(TarError):
+    def __init__(self, tarinfo):
+        self.tarinfo = tarinfo
+        super().__init__(tarinfo)
+
+
+class AbsolutePathError(FilterError):
+    def __str__(self):
+        return 'member %r has an absolute path' % self.tarinfo.name
+
+
+class OutsideDestinationError(FilterError):
+    def __init__(self, tarinfo, path):
+        self.tarinfo = tarinfo
+        self._path = path
+        TarError.__init__(self, tarinfo, path)
+
+    def __str__(self):
+        return '%r would be extracted to %r, which is outside the destination' % (self.tarinfo.name, self._path)
+
+
+class SpecialFileError(FilterError):
+    def __str__(self):
+        return '%r is a special file' % self.tarinfo.name
+
+
+class AbsoluteLinkError(FilterError):
+    def __str__(self):
+        return '%r is a link to an absolute path' % self.tarinfo.name
+
+
+class LinkOutsideDestinationError(FilterError):
+    def __init__(self, tarinfo, path):
+        self.tarinfo = tarinfo
+        self._path = path
+        TarError.__init__(self, tarinfo, path)
+
+    def __str__(self):
+        return '%r would link to %r, which is outside the destination' % (self.tarinfo.name, self._path)
+
+
+def stn(s, length):
+    s = s[:length]
+    return s + NUL * (length - len(s))
+
+
+def nts(s):
+    p = s.find(b'\0')
+    if p != -1:
+        s = s[:p]
+    return s.decode('utf-8', 'replace')
+
+
+def nti(s):
+    if s[0] in (0o200, 0o377):
+        n = 0
+        for i in range(len(s) - 1):
+            n <<= 8
+            n += s[i + 1]
+        if s[0] == 0o377:
+            n = -(256 ** (len(s) - 1) - n)
+        return n
+    try:
+        s = nts(s)
+        return int(s.strip() or '0', 8)
+    except ValueError:
+        raise InvalidHeaderError('invalid header')
+
+
+def itn(n, digits=8, format=DEFAULT_FORMAT):
+    n = int(n)
+    if 0 <= n < 8 ** (digits - 1):
+        return ('%0*o' % (digits - 1, n)).encode('ascii') + NUL
+    if format != GNU_FORMAT or n >= 256 ** (digits - 1):
+        raise ValueError('overflow in number field')
+    if n < 0:
+        n = 256 ** digits + n
+    out = bytearray([0o200])
+    for i in range(digits - 1):
+        out.insert(1, n & 0o377)
+        n >>= 8
+    return bytes(out)
+
+
+def calc_chksums(buf):
+    unsigned = 256 + sum(buf[:148]) + sum(buf[156:512])
+    signed = 256 + sum([b - 256 if b > 127 else b for b in buf[:148]]) + sum([b - 256 if b > 127 else b for b in buf[156:512]])
+    return unsigned, signed
+
+
+def _civil(days):
+    z = days + 719468
+    era = z // 146097
+    doe = z - era * 146097
+    yoe = (doe - doe // 1460 + doe // 36524 - doe // 146096) // 365
+    y = yoe + era * 400
+    doy = doe - (365 * yoe + yoe // 4 - yoe // 100)
+    mp = (5 * doy + 2) // 153
+    d = doy - (153 * mp + 2) // 5 + 1
+    m = mp + 3 if mp < 10 else mp - 9
+    return (y + 1 if m <= 2 else y), m, d
+
+
+def _copy_n(src, dst, n):
+    while n > 0:
+        buf = src.read(min(n, 65536))
+        if not buf:
+            raise OSError('unexpected end of data')
+        dst.write(buf)
+        n -= len(buf)
+
+
+_KEEP = object()
+
+
+class TarInfo:
+    def __init__(self, name=''):
+        self.name = name
+        self.mode = 0o644
+        self.uid = 0
+        self.gid = 0
+        self.size = 0
+        self.mtime = 0
+        self.chksum = 0
+        self.type = REGTYPE
+        self.linkname = ''
+        self.uname = ''
+        self.gname = ''
+        self.devmajor = 0
+        self.devminor = 0
+        self.offset = 0
+        self.offset_data = 0
+        self.pax_headers = {}
+
+    @property
+    def path(self):
+        return self.name
+
+    @path.setter
+    def path(self, name):
+        self.name = name
+
+    @property
+    def linkpath(self):
+        return self.linkname
+
+    @linkpath.setter
+    def linkpath(self, linkname):
+        self.linkname = linkname
+
+    def __repr__(self):
+        return '<%s %r at %#x>' % (self.__class__.__name__, self.name, id(self))
+
+    def replace(self, *, name=_KEEP, mtime=_KEEP, mode=_KEEP, linkname=_KEEP, uid=_KEEP, gid=_KEEP, uname=_KEEP,
+                gname=_KEEP, deep=True):
+        new = TarInfo(self.name)
+        for k in ('mode', 'uid', 'gid', 'size', 'mtime', 'chksum', 'type', 'linkname', 'uname', 'gname', 'devmajor',
+                  'devminor', 'offset', 'offset_data'):
+            setattr(new, k, getattr(self, k))
+        new.pax_headers = dict(self.pax_headers) if deep else self.pax_headers
+        for k, v in (('name', name), ('mtime', mtime), ('mode', mode), ('linkname', linkname), ('uid', uid),
+                     ('gid', gid), ('uname', uname), ('gname', gname)):
+            if v is not _KEEP:
+                setattr(new, k, v)
+        return new
+
+    def get_info(self):
+        info = {'name': self.name, 'mode': self.mode & 0o7777, 'uid': self.uid, 'gid': self.gid, 'size': self.size,
+                'mtime': self.mtime, 'chksum': self.chksum, 'type': self.type, 'linkname': self.linkname,
+                'uname': self.uname, 'gname': self.gname, 'devmajor': self.devmajor, 'devminor': self.devminor}
+        if info['type'] == DIRTYPE and not info['name'].endswith('/'):
+            info['name'] += '/'
+        return info
+
+    def tobuf(self, format=DEFAULT_FORMAT, encoding=ENCODING, errors='strict'):
+        info = self.get_info()
+        if format == USTAR_FORMAT:
+            return self.create_ustar_header(info, encoding, errors)
+        if format == GNU_FORMAT:
+            return self.create_gnu_header(info, encoding, errors)
+        if format == PAX_FORMAT:
+            return self.create_pax_header(info, encoding)
+        raise ValueError('invalid format')
+
+    def create_ustar_header(self, info, encoding, errors):
+        info['magic'] = POSIX_MAGIC
+        if len(info['linkname'].encode(encoding, errors)) > LENGTH_LINK:
+            raise ValueError('linkname is too long')
+        if len(info['name'].encode(encoding, errors)) > LENGTH_NAME:
+            info['prefix'], info['name'] = self._posix_split_name(info['name'], encoding, errors)
+        return self._create_header(info, USTAR_FORMAT, encoding, errors)
+
+    def create_gnu_header(self, info, encoding, errors):
+        info['magic'] = GNU_MAGIC
+        buf = b''
+        if len(info['linkname'].encode(encoding, errors)) > LENGTH_LINK:
+            buf += self._create_gnu_long_header(info['linkname'], GNUTYPE_LONGLINK, encoding, errors)
+        if len(info['name'].encode(encoding, errors)) > LENGTH_NAME:
+            buf += self._create_gnu_long_header(info['name'], GNUTYPE_LONGNAME, encoding, errors)
+        return buf + self._create_header(info, GNU_FORMAT, encoding, errors)
+
+    def create_pax_header(self, info, encoding):
+        info['magic'] = POSIX_MAGIC
+        pax_headers = dict(self.pax_headers)
+        for name, hname, length in (('name', 'path', LENGTH_NAME), ('linkname', 'linkpath', LENGTH_LINK),
+                                    ('uname', 'uname', 32), ('gname', 'gname', 32)):
+            if hname in pax_headers:
+                continue
+            val = info[name]
+            try:
+                val.encode('ascii')
+            except UnicodeEncodeError:
+                pax_headers[hname] = val
+                continue
+            if len(val) > length:
+                pax_headers[hname] = val
+        for name, digits in (('uid', 8), ('gid', 8), ('size', 12), ('mtime', 12)):
+            if name in pax_headers:
+                info[name] = 0
+                continue
+            val = info[name]
+            frac = isinstance(val, float) and val != int(val)
+            if not 0 <= val < 8 ** (digits - 1) or frac:
+                pax_headers[name] = str(val)
+                info[name] = 0
+            else:
+                info[name] = int(val)
+        if pax_headers:
+            buf = self._create_pax_generic_header(pax_headers, XHDTYPE, encoding)
+        else:
+            buf = b''
+        return buf + self._create_header(info, USTAR_FORMAT, encoding, 'strict')
+
+    @staticmethod
+    def _create_payload(payload):
+        blocks, remainder = divmod(len(payload), BLOCKSIZE)
+        if remainder > 0:
+            payload += (BLOCKSIZE - remainder) * NUL
+        return payload
+
+    @classmethod
+    def _create_gnu_long_header(cls, name, type, encoding, errors):
+        name = name.encode(encoding, errors) + NUL
+        info = {'name': '././@LongLink', 'type': type, 'size': len(name), 'magic': GNU_MAGIC}
+        return cls._create_header(info, USTAR_FORMAT, encoding, errors) + cls._create_payload(name)
+
+    @classmethod
+    def _create_pax_generic_header(cls, pax_headers, type, encoding):
+        binary = False
+        records = b''
+        for keyword, value in pax_headers.items():
+            keyword = keyword.encode('utf-8')
+            value = value.encode('utf-8') if isinstance(value, str) else str(value).encode('utf-8')
+            l = len(keyword) + len(value) + 3
+            n = p = 0
+            while True:
+                n = l + len(str(p))
+                if n == p:
+                    break
+                p = n
+            records += str(p).encode('ascii') + b' ' + keyword + b'=' + value + b'\n'
+        info = {'name': '././@PaxHeader', 'type': type, 'size': len(records), 'magic': POSIX_MAGIC}
+        return cls._create_header(info, USTAR_FORMAT, 'ascii', 'replace') + cls._create_payload(records)
+
+    @staticmethod
+    def _create_header(info, format, encoding, errors):
+        has_device_fields = info.get('type') in (CHRTYPE, BLKTYPE)
+        if has_device_fields:
+            devmajor = itn(info.get('devmajor', 0), 8, format)
+            devminor = itn(info.get('devminor', 0), 8, format)
+        else:
+            devmajor = NUL * 8
+            devminor = NUL * 8
+        parts = [stn(info.get('name', '').encode(encoding, errors), 100),
+                 itn(info.get('mode', 0) & 0o7777, 8, format),
+                 itn(info.get('uid', 0), 8, format),
+                 itn(info.get('gid', 0), 8, format),
+                 itn(info.get('size', 0), 12, format),
+                 itn(info.get('mtime', 0), 12, format),
+                 b'        ',
+                 info.get('type', REGTYPE),
+                 stn(info.get('linkname', '').encode(encoding, errors), 100),
+                 info.get('magic', POSIX_MAGIC),
+                 stn(info.get('uname', '').encode(encoding, errors), 32),
+                 stn(info.get('gname', '').encode(encoding, errors), 32),
+                 devmajor, devminor,
+                 stn(info.get('prefix', '').encode(encoding, errors), 155)]
+        buf = b''.join(parts)
+        buf = buf + NUL * (BLOCKSIZE - len(buf))
+        chksum = calc_chksums(buf)[0]
+        return buf[:148] + ('%06o' % chksum).encode('ascii') + b'\0 ' + buf[156:]
+
+    @staticmethod
+    def _posix_split_name(name, encoding, errors):
+        raw = name.encode(encoding, errors)
+        prefix = raw[:LENGTH_PREFIX + 1]
+        while prefix and prefix[-1:] != b'/':
+            prefix = prefix[:-1]
+        rest = raw[len(prefix):]
+        prefix = prefix[:-1]
+        if not prefix or len(rest) > LENGTH_NAME:
+            raise ValueError('name is too long')
+        return prefix.decode(encoding, errors), rest.decode(encoding, errors)
+
+    @classmethod
+    def frombuf(cls, buf, encoding=ENCODING, errors='replace'):
+        if len(buf) == 0:
+            raise EmptyHeaderError('empty header')
+        if len(buf) != BLOCKSIZE:
+            raise TruncatedHeaderError('truncated header')
+        if buf.count(NUL) == BLOCKSIZE:
+            raise EOFHeaderError('end of file header')
+        chksum = nti(buf[148:156])
+        if chksum not in calc_chksums(buf):
+            raise InvalidHeaderError('bad checksum')
+        obj = cls()
+        obj.name = nts(buf[0:100])
+        obj.mode = nti(buf[100:108])
+        obj.uid = nti(buf[108:116])
+        obj.gid = nti(buf[116:124])
+        obj.size = nti(buf[124:136])
+        obj.mtime = nti(buf[136:148])
+        obj.chksum = chksum
+        obj.type = buf[156:157]
+        obj.linkname = nts(buf[157:257])
+        obj.uname = nts(buf[265:297])
+        obj.gname = nts(buf[297:329])
+        obj.devmajor = nti(buf[329:337]) if buf[329:337].strip(NUL + b' ') else 0
+        obj.devminor = nti(buf[337:345]) if buf[337:345].strip(NUL + b' ') else 0
+        prefix = nts(buf[345:500])
+        if obj.type == AREGTYPE and obj.name.endswith('/'):
+            obj.type = DIRTYPE
+        if obj.type in (GNUTYPE_LONGNAME, GNUTYPE_LONGLINK, XHDTYPE, XGLTYPE, SOLARIS_XHDTYPE):
+            prefix = ''
+        if prefix and buf[257:263] == b'ustar\x00':
+            obj.name = prefix + '/' + obj.name
+        if obj.isdir():
+            obj.name = obj.name.rstrip('/')
+        return obj
+
+    def isreg(self):
+        return self.type in REGULAR_TYPES
+
+    isfile = isreg
+
+    def isdir(self):
+        return self.type == DIRTYPE
+
+    def issym(self):
+        return self.type == SYMTYPE
+
+    def islnk(self):
+        return self.type == LNKTYPE
+
+    def ischr(self):
+        return self.type == CHRTYPE
+
+    def isblk(self):
+        return self.type == BLKTYPE
+
+    def isfifo(self):
+        return self.type == FIFOTYPE
+
+    def isdev(self):
+        return self.type in (CHRTYPE, BLKTYPE, FIFOTYPE)
+
+
+def _parse_pax(data):
+    out = {}
+    pos = 0
+    while pos < len(data):
+        sp = data.find(b' ', pos)
+        if sp < 0:
+            break
+        try:
+            length = int(data[pos:sp])
+        except ValueError:
+            raise InvalidHeaderError('invalid header')
+        if length <= 0:
+            break
+        rec = data[sp + 1:pos + length - 1]
+        eq = rec.find(b'=')
+        if eq < 0:
+            raise InvalidHeaderError('invalid header')
+        out[rec[:eq].decode('utf-8')] = rec[eq + 1:].decode('utf-8', 'replace')
+        pos += length
+    return out
+
+
+def fully_trusted_filter(member, dest_path):
+    return member
+
+
+def _strip_abs(member, dest_path):
+    name = member.name
+    if name.startswith('/') or os.path.isabs(name):
+        name = name.lstrip('/')
+        if os.path.isabs(name):
+            raise AbsolutePathError(member)
+    return name
+
+
+def _check_dest(member, dest_path, name):
+    target = os.path.realpath(os.path.join(dest_path, name))
+    if os.path.commonpath([target, dest_path]) != dest_path:
+        raise OutsideDestinationError(member, target)
+    return target
+
+
+def _link_check(member, dest_path, name):
+    if member.islnk():
+        if member.linkname.startswith('/') or os.path.isabs(member.linkname):
+            raise AbsoluteLinkError(member)
+        target = os.path.realpath(os.path.join(dest_path, member.linkname))
+    elif member.issym():
+        if member.linkname.startswith('/') or os.path.isabs(member.linkname):
+            raise AbsoluteLinkError(member)
+        target = os.path.realpath(os.path.join(dest_path, os.path.dirname(name), member.linkname))
+    else:
+        return
+    if os.path.commonpath([target, dest_path]) != dest_path:
+        raise LinkOutsideDestinationError(member, target)
+
+
+def tar_filter(member, dest_path):
+    dest_path = os.path.realpath(dest_path)
+    name = _strip_abs(member, dest_path)
+    _check_dest(member, dest_path, name)
+    _link_check(member, dest_path, name)
+    new = {}
+    if name != member.name:
+        new['name'] = name
+    if member.mode is not None:
+        mode = member.mode & 0o755
+        mode = member.mode & ~0o022 & 0o7777
+        if mode != member.mode:
+            new['mode'] = mode
+    if member.uid is not None:
+        new['uid'] = None
+    if member.gid is not None:
+        new['gid'] = None
+    if member.uname is not None:
+        new['uname'] = None
+    if member.gname is not None:
+        new['gname'] = None
+    return member.replace(**new, deep=False) if new else member
+
+
+def data_filter(member, dest_path):
+    dest_path = os.path.realpath(dest_path)
+    name = _strip_abs(member, dest_path)
+    _check_dest(member, dest_path, name)
+    _link_check(member, dest_path, name)
+    new = {}
+    if name != member.name:
+        new['name'] = name
+    mode = member.mode
+    if mode is not None:
+        mode = mode & 0o755
+        if member.isreg() or member.islnk():
+            if not mode & 0o100:
+                mode &= ~0o111
+            mode |= 0o600
+        elif member.isdir() or member.issym():
+            mode = None
+        else:
+            raise SpecialFileError(member)
+        if mode != member.mode:
+            new['mode'] = mode
+    elif not (member.isreg() or member.islnk() or member.isdir() or member.issym()):
+        raise SpecialFileError(member)
+    new['uid'] = None
+    new['gid'] = None
+    new['uname'] = None
+    new['gname'] = None
+    return member.replace(**new, deep=False)
+
+
+_FILTERS = {'fully_trusted': fully_trusted_filter, 'tar': tar_filter, 'data': data_filter}
+
+
+class TarFile:
+    OPEN_METH = {'tar': 'taropen', 'gz': 'gzopen'}
+    format = DEFAULT_FORMAT
+    encoding = ENCODING
+    errors = 'strict'
+    extraction_filter = None
+
+    def __init__(self, name=None, mode='r', fileobj=None, format=None, tarinfo=None, dereference=None,
+                 ignore_zeros=None, encoding=None, errors='surrogateescape', pax_headers=None, debug=None,
+                 errorlevel=None, copybufsize=None, stream=False):
+        modes = {'r': 'rb', 'a': 'r+b', 'w': 'wb', 'x': 'xb'}
+        if mode not in modes:
+            raise ValueError("mode must be 'r', 'a', 'w' or 'x'")
+        self.mode = mode
+        self._mode = modes[mode]
+        self._real = None
+        self._compress = None
+        self._level = 9
+        self._own = False
+        if not fileobj:
+            if self.mode == 'a' and not os.path.exists(name):
+                self.mode = 'w'
+                self._mode = 'wb'
+            fileobj = _builtin_open(name, self._mode)
+            self._own = True
+        self.fileobj = fileobj
+        self._extfileobj = not self._own
+        if name is None and hasattr(fileobj, 'name') and isinstance(fileobj.name, (str, bytes)):
+            name = fileobj.name
+        self.name = os.path.abspath(name) if name else None
+        if format is not None:
+            self.format = format
+        if tarinfo is not None:
+            self.tarinfo = tarinfo
+        else:
+            self.tarinfo = TarInfo
+        self.dereference = bool(dereference)
+        self.ignore_zeros = bool(ignore_zeros)
+        if encoding is not None:
+            self.encoding = encoding
+        self.errorlevel = 1 if errorlevel is None else errorlevel
+        self.pax_headers = pax_headers or {}
+        self.copybufsize = copybufsize
+        self.closed = False
+        self.members = []
+        self._loaded = False
+        self.offset = self.fileobj.tell()
+        self.inodes = {}
+        try:
+            if self.mode == 'r':
+                self.firstmember = None
+                self._load_all(True)
+            elif self.mode == 'a':
+                try:
+                    self.fileobj.seek(0)
+                    self._load_all(False)
+                    self.fileobj.seek(self.offset)
+                except ReadError:
+                    self.fileobj.seek(0)
+                    self.offset = 0
+            if self.mode in ('w', 'x'):
+                self._loaded = True
+                if self.pax_headers:
+                    buf = self.tarinfo.create_pax_global_header(self.pax_headers.copy()) if False else b''
+                    self.fileobj.write(buf)
+                    self.offset += len(buf)
+        except BaseException:
+            if self._own:
+                self.fileobj.close()
+            self.closed = True
+            raise
+
+    # ---- opening ----
+
+    @classmethod
+    def open(cls, name=None, mode='r', fileobj=None, bufsize=RECORDSIZE, **kwargs):
+        if not name and not fileobj:
+            raise ValueError('nothing to open')
+        if name is not None:
+            name = os.fspath(name)
+        if mode in ('r', 'r:*') or mode.startswith('r|'):
+            if mode.startswith('r|'):
+                comp = mode[2:] or '*'
+            else:
+                comp = '*'
+            if comp == 'tar':
+                comp = ''
+            if comp not in ('*', '', 'gz'):
+                raise CompressionError('%s module is not available' % {'bz2': 'bz2', 'xz': 'lzma'}.get(comp, comp))
+            return cls._open_read(name, fileobj, comp, kwargs)
+        if ':' in mode or '|' in mode:
+            sep = ':' if ':' in mode else '|'
+            filemode, comp = mode.split(sep, 1)
+            filemode = filemode or 'r'
+            comp = comp or 'tar'
+            if comp == 'tar':
+                comp = ''
+            if filemode not in ('r', 'w', 'a', 'x'):
+                raise ValueError('mode must be r, w, a or x')
+            if filemode == 'r':
+                return cls._open_read(name, fileobj, comp if comp else '', kwargs)
+            if comp == '':
+                return cls(name, filemode, fileobj, **kwargs)
+            if comp != 'gz':
+                raise CompressionError('%s module is not available' % {'bz2': 'bz2', 'xz': 'lzma'}.get(comp, comp))
+            if filemode == 'a':
+                raise ValueError('mode must be r, w or x for compressed archives')
+            return cls._open_write_gz(name, filemode, fileobj, kwargs)
+        if mode in ('a', 'w', 'x'):
+            return cls(name, mode, fileobj, **kwargs)
+        raise ValueError('undiscernible mode')
+
+    @classmethod
+    def _open_read(cls, name, fileobj, comp, kwargs):
+        own = False
+        if fileobj is None:
+            fileobj = _builtin_open(name, 'rb')
+            own = True
+        try:
+            start = fileobj.tell()
+            head = fileobj.read(6)
+            fileobj.seek(start)
+            auto = comp == '*'
+            if comp == '*':
+                if head[:2] == b'\x1f\x8b':
+                    comp = 'gz'
+                elif head[:3] == b'BZh' or head[:6] == b'\xfd7zXZ\x00':
+                    raise ReadError('file could not be opened successfully: unsupported compression (bzip2/xz)')
+                else:
+                    comp = ''
+            if comp == 'gz':
+                try:
+                    data = gzip.decompress(fileobj.read())
+                except (OSError, EOFError) as e:
+                    raise ReadError('not a gzip file' if 'Not a gzipped' in str(e) else str(e))
+                inner = io.BytesIO(data)
+                inner.name = name
+                tf = cls(name, 'r', inner, **kwargs)
+                tf._own = own
+                tf._extfileobj = False
+                tf._real = fileobj if own else None
+                tf.fileobj = inner
+                if own:
+                    fileobj.close()
+                    tf._real = None
+                    tf._own = False
+                return tf
+            try:
+                tf = cls(name, 'r', fileobj, **kwargs)
+            except ReadError as e:
+                if auto:
+                    raise ReadError('file could not be opened successfully:\n- method gz: ReadError(%r)\n- method bz2: '
+                                    'ReadError(%r)\n- method xz: ReadError(%r)\n- method tar: ReadError(%r)' %
+                                    ('not a gzip file', 'not a bzip2 file', 'not an lzma file', str(e)))
+                raise
+            tf._own = own
+            tf._extfileobj = not own
+            return tf
+        except BaseException:
+            if own:
+                fileobj.close()
+            raise
+
+    @classmethod
+    def _open_write_gz(cls, name, filemode, fileobj, kwargs):
+        level = kwargs.pop('compresslevel', 9)
+        target = fileobj
+        own = False
+        if target is None:
+            target = _builtin_open(name, 'wb' if filemode == 'w' else 'xb')
+            own = True
+        buf = io.BytesIO()
+        tf = cls(name, filemode, buf, **kwargs)
+        tf._real = target
+        tf._real_own = own
+        tf._compress = 'gz'
+        tf._level = level
+        tf._own = False
+        tf._extfileobj = True
+        return tf
+
+    taropen = classmethod(lambda cls, name, mode='r', fileobj=None, **kwargs: cls(name, mode, fileobj, **kwargs))
+
+    @classmethod
+    def gzopen(cls, name, mode='r', fileobj=None, compresslevel=9, **kwargs):
+        if mode not in ('r', 'w', 'x'):
+            raise ValueError("mode must be 'r', 'w' or 'x'")
+        if mode == 'r':
+            return cls._open_read(name, fileobj, 'gz', kwargs)
+        return cls._open_write_gz(name, mode, fileobj, dict(kwargs, compresslevel=compresslevel))
+
+    # ---- reading headers ----
+
+    def _load_all(self, first):
+        f = self.fileobj
+        pos = self.offset
+        count = 0
+        while True:
+            f.seek(pos)
+            try:
+                ti = self._read_member(f, pos)
+            except EOFHeaderError:
+                if self.ignore_zeros:
+                    pos += BLOCKSIZE
+                    continue
+                break
+            except EmptyHeaderError:
+                if pos == 0 and first:
+                    raise ReadError('empty file')
+                break
+            except TruncatedHeaderError as e:
+                if pos == 0:
+                    raise ReadError(str(e))
+                raise ReadError(str(e))
+            except InvalidHeaderError as e:
+                if self.ignore_zeros:
+                    pos += BLOCKSIZE
+                    continue
+                if pos == 0:
+                    raise ReadError(str(e))
+                raise ReadError(str(e))
+            self.members.append(ti)
+            count += 1
+            skip = ti.size if (ti.isreg() or ti.type not in SUPPORTED_TYPES) else 0
+            pos = ti.offset_data + ((skip + BLOCKSIZE - 1) // BLOCKSIZE) * BLOCKSIZE
+        self.offset = pos if self.mode == 'a' else pos
+        self._end_offset = pos
+        self._loaded = True
+
+    def _read_member(self, f, pos):
+        pending = {}
+        longname = longlink = None
+        while True:
+            f.seek(pos)
+            buf = f.read(BLOCKSIZE)
+            ti = TarInfo.frombuf(buf, self.encoding, self.errors)
+            ti.offset = pos
+            data_pos = pos + BLOCKSIZE
+            if ti.type in (GNUTYPE_LONGNAME, GNUTYPE_LONGLINK):
+                f.seek(data_pos)
+                data = f.read(ti.size)
+                if len(data) != ti.size:
+                    raise TruncatedHeaderError('unexpected end of data')
+                if ti.type == GNUTYPE_LONGNAME:
+                    longname = nts(data)
+                else:
+                    longlink = nts(data)
+                pos = data_pos + ((ti.size + BLOCKSIZE - 1) // BLOCKSIZE) * BLOCKSIZE
+                continue
+            if ti.type in (XHDTYPE, SOLARIS_XHDTYPE, XGLTYPE):
+                f.seek(data_pos)
+                data = f.read(ti.size)
+                if len(data) != ti.size:
+                    raise TruncatedHeaderError('unexpected end of data')
+                recs = _parse_pax(data)
+                if ti.type == XGLTYPE:
+                    self.pax_headers.update(recs)
+                else:
+                    pending.update(recs)
+                pos = data_pos + ((ti.size + BLOCKSIZE - 1) // BLOCKSIZE) * BLOCKSIZE
+                continue
+            break
+        ti.offset = pos if (longname is None and longlink is None and not pending) else ti.offset
+        ti.offset_data = data_pos
+        if longname is not None:
+            ti.name = longname
+        if longlink is not None:
+            ti.linkname = longlink
+        if pending:
+            for k, v in pending.items():
+                if k == 'path':
+                    ti.name = v
+                elif k == 'linkpath':
+                    ti.linkname = v
+                elif k in ('uid', 'gid', 'size'):
+                    setattr(ti, k, int(float(v)))
+                elif k == 'mtime':
+                    ti.mtime = float(v)
+                elif k in ('uname', 'gname'):
+                    setattr(ti, k, v)
+            ti.pax_headers = pending
+            if ti.isdir():
+                ti.name = ti.name.rstrip('/')
+        if ti.size < 0:
+            raise InvalidHeaderError('invalid header')
+        return ti
+
+    # ---- member access ----
+
+    def getmembers(self):
+        self._check()
+        self._iter_pos = len(self.members)
+        return self.members
+
+    def getnames(self):
+        return [m.name for m in self.getmembers()]
+
+    def _getmember(self, name, normalize=True):
+        members = self.members
+        if normalize:
+            name = os.path.normpath(name)
+        for m in reversed(members):
+            n = os.path.normpath(m.name) if normalize else m.name
+            if name == n:
+                return m
+        return None
+
+    def getmember(self, name):
+        self._check()
+        m = self._getmember(name.rstrip('/'))
+        if m is None:
+            raise KeyError('filename %r not found' % name)
+        return m
+
+    def next(self):
+        self._check('ra')
+        if not hasattr(self, '_iter_pos'):
+            self._iter_pos = 0
+        if self._iter_pos < len(self.members):
+            m = self.members[self._iter_pos]
+            self._iter_pos += 1
+            return m
+        return None
+
+    def __iter__(self):
+        self._check()
+        for m in list(self.members):
+            yield m
+
+    def __enter__(self):
+        self._check()
+        return self
+
+    def __exit__(self, type, value, traceback):
+        if type is None:
+            self.close()
+        else:
+            if not self._extfileobj and self._own:
+                self.fileobj.close()
+            self._abort()
+
+    def _abort(self):
+        self.closed = True
+        if self._real is not None and getattr(self, '_real_own', False):
+            self._real.close()
+
+    def _check(self, mode=None):
+        if self.closed:
+            raise OSError('%s is closed' % self.__class__.__name__)
+        if mode is not None and self.mode not in mode:
+            raise OSError('bad operation for mode %r' % self.mode)
+
+    # ---- listing ----
+
+    def list(self, verbose=True, *, members=None):
+        self._check()
+        if members is None:
+            members = self
+        for ti in members:
+            if verbose:
+                print(stat.filemode(ti.mode) if False else _tar_filemode(ti), end=' ')
+                print('%s/%s' % (ti.uname or ti.uid, ti.gname or ti.gid), end=' ')
+                if ti.ischr() or ti.isblk():
+                    print('%10s' % ('%d,%d' % (ti.devmajor, ti.devminor)), end=' ')
+                else:
+                    print('%10d' % ti.size, end=' ')
+                days, rem = divmod(int(ti.mtime), 86400)
+                y, mo, d = _civil(days)
+                print('%d-%02d-%02d %02d:%02d:%02d' % (y, mo, d, rem // 3600, rem % 3600 // 60, rem % 60), end=' ')
+            print(ti.name + ('/' if ti.isdir() else ''), end=' ')
+            if verbose:
+                if ti.issym():
+                    print('->', ti.linkname, end=' ')
+                if ti.islnk():
+                    print('link to', ti.linkname, end=' ')
+            print()
+
+    # ---- writing ----
+
+    def gettarinfo(self, name=None, arcname=None, fileobj=None):
+        self._check('awx')
+        if fileobj is not None:
+            name = fileobj.name
+        if arcname is None:
+            arcname = name
+        drv, arcname = os.path.splitdrive(arcname)
+        arcname = arcname.replace(os.sep, '/')
+        arcname = arcname.lstrip('/')
+        ti = self.tarinfo()
+        if fileobj is None:
+            if not self.dereference:
+                st = os.lstat(name)
+            else:
+                st = os.stat(name)
+        else:
+            st = os.fstat(fileobj.fileno())
+        stmd = st.st_mode
+        if stat.S_ISREG(stmd):
+            inode = (st.st_ino, st.st_dev)
+            if not self.dereference and st.st_nlink > 1 and inode in self.inodes and arcname != self.inodes[inode]:
+                typ = LNKTYPE
+                ti.linkname = self.inodes[inode]
+            else:
+                typ = REGTYPE
+                if inode[0]:
+                    self.inodes[inode] = arcname
+        elif stat.S_ISDIR(stmd):
+            typ = DIRTYPE
+        elif stat.S_ISFIFO(stmd):
+            typ = FIFOTYPE
+        elif stat.S_ISLNK(stmd):
+            typ = SYMTYPE
+            ti.linkname = os.readlink(name)
+        elif stat.S_ISCHR(stmd):
+            typ = CHRTYPE
+        elif stat.S_ISBLK(stmd):
+            typ = BLKTYPE
+        else:
+            return None
+        ti.name = arcname
+        ti.mode = stmd
+        ti.uid = st.st_uid
+        ti.gid = st.st_gid
+        ti.size = st.st_size if typ == REGTYPE else 0
+        ti.mtime = st.st_mtime
+        ti.type = typ
+        return ti
+
+    def add(self, name, arcname=None, recursive=True, *, filter=None):
+        self._check('awx')
+        name = os.fspath(name)
+        if arcname is None:
+            arcname = name
+        if self.name is not None and os.path.abspath(name) == self.name:
+            return
+        ti = self.gettarinfo(name, arcname)
+        if ti is None:
+            return
+        if filter is not None:
+            ti = filter(ti)
+            if ti is None:
+                return
+        if ti.isreg():
+            with _builtin_open(name, 'rb') as f:
+                self.addfile(ti, f)
+        elif ti.isdir():
+            self.addfile(ti)
+            if recursive:
+                for f in sorted(os.listdir(name)):
+                    self.add(os.path.join(name, f), os.path.join(arcname, f), recursive, filter=filter)
+        else:
+            self.addfile(ti)
+
+    def addfile(self, tarinfo, fileobj=None):
+        self._check('awx')
+        tarinfo = tarinfo.replace(deep=False)
+        buf = tarinfo.tobuf(self.format, self.encoding, self.errors)
+        self.fileobj.write(buf)
+        self.offset += len(buf)
+        if fileobj is not None:
+            _copy_n(fileobj, self.fileobj, tarinfo.size)
+            blocks, remainder = divmod(tarinfo.size, BLOCKSIZE)
+            if remainder > 0:
+                self.fileobj.write(NUL * (BLOCKSIZE - remainder))
+                blocks += 1
+            self.offset += blocks * BLOCKSIZE
+        self.members.append(tarinfo)
+
+    # ---- extraction ----
+
+    def _get_filter(self, filter):
+        if filter is None:
+            filter = self.extraction_filter
+            if filter is None:
+                return data_filter
+            if isinstance(filter, str):
+                raise TypeError('String names are not supported for TarFile.extraction_filter. Use a function such as tarfile.data_filter directly.')
+            return filter
+        if callable(filter):
+            return filter
+        try:
+            return _FILTERS[filter]
+        except KeyError:
+            raise ValueError('filter %r not found' % (filter,))
+
+    def extractall(self, path='.', members=None, *, numeric_owner=False, filter=None):
+        self._check('r')
+        filter_function = self._get_filter(filter)
+        if members is None:
+            members = self
+        directories = []
+        for member in members:
+            ti = self._get_extract_tarinfo(member, filter_function, path)
+            if ti is None:
+                continue
+            if ti.isdir():
+                directories.append(ti)
+            self._extract_one(ti, path, set_attrs=not ti.isdir(), numeric_owner=numeric_owner)
+        directories.sort(key=lambda a: a.name, reverse=True)
+        for ti in directories:
+            dirpath = os.path.join(path, ti.name)
+            self._set_attrs(ti, dirpath)
+
+    def extract(self, member, path='', set_attrs=True, *, numeric_owner=False, filter=None):
+        self._check('r')
+        filter_function = self._get_filter(filter)
+        ti = self._get_extract_tarinfo(member, filter_function, path)
+        if ti is not None:
+            self._extract_one(ti, path, set_attrs, numeric_owner)
+
+    def _get_extract_tarinfo(self, member, filter_function, path):
+        if isinstance(member, str):
+            ti = self.getmember(member)
+        else:
+            ti = member
+        try:
+            ti = filter_function(ti, path)
+        except (OSError, FilterError) as e:
+            self._handle_fatal_error(e)
+        except ExtractError as e:
+            self._handle_nonfatal_error(e)
+        if ti is None:
+            return None
+        if ti.islnk():
+            ti = ti.replace(deep=False)
+            ti._link_target = os.path.join(path, ti.linkname)
+        return ti
+
+    def _handle_fatal_error(self, e):
+        if self.errorlevel > 0:
+            raise e
+
+    def _handle_nonfatal_error(self, e):
+        if self.errorlevel > 1:
+            raise e
+
+    def _extract_one(self, ti, path, set_attrs, numeric_owner):
+        try:
+            self._extract_member(ti, os.path.join(path, ti.name), set_attrs=set_attrs, numeric_owner=numeric_owner)
+        except OSError as e:
+            self._handle_fatal_error(e)
+        except ExtractError as e:
+            self._handle_nonfatal_error(e)
+
+    def _extract_member(self, ti, targetpath, set_attrs=True, numeric_owner=False):
+        targetpath = targetpath.rstrip('/')
+        targetpath = targetpath.replace('/', os.sep)
+        upperdirs = os.path.dirname(targetpath)
+        if upperdirs and not os.path.exists(upperdirs):
+            os.makedirs(upperdirs, exist_ok=True)
+        if ti.isreg():
+            self._make_file(ti, targetpath)
+        elif ti.isdir():
+            try:
+                os.mkdir(targetpath, 0o700)
+            except FileExistsError:
+                if not os.path.isdir(targetpath):
+                    raise
+        elif ti.issym():
+            if os.path.lexists(targetpath):
+                os.unlink(targetpath)
+            os.symlink(ti.linkname, targetpath)
+        elif ti.islnk():
+            target = getattr(ti, '_link_target', None)
+            if target is None:
+                target = ti.linkname
+            if not os.path.exists(target):
+                src = self._getmember(ti.linkname)
+                if src is None:
+                    raise KeyError('linkname %r not found' % ti.linkname)
+                self._make_file(src, targetpath)
+            else:
+                if os.path.lexists(targetpath):
+                    os.unlink(targetpath)
+                os.link(target, targetpath)
+        else:
+            raise ExtractError('special files are not supported (%r)' % ti.name)
+        if set_attrs and not ti.issym():
+            self._set_attrs(ti, targetpath)
+
+    def _make_file(self, ti, targetpath):
+        src = self.fileobj
+        pos = src.tell()
+        try:
+            src.seek(ti.offset_data)
+            with _builtin_open(targetpath, 'wb') as out:
+                _copy_n(src, out, ti.size)
+        finally:
+            src.seek(pos)
+
+    def _set_attrs(self, ti, targetpath):
+        if ti.mode is not None:
+            os.chmod(targetpath, ti.mode & 0o7777)
+        if ti.mtime is not None and not ti.issym():
+            os.utime(targetpath, (ti.mtime, ti.mtime))
+
+    def extractfile(self, member):
+        self._check('r')
+        if isinstance(member, str):
+            ti = self.getmember(member)
+        else:
+            ti = member
+        if ti.isreg() or ti.type not in SUPPORTED_TYPES:
+            src = self.fileobj
+            pos = src.tell()
+            try:
+                src.seek(ti.offset_data)
+                data = src.read(ti.size)
+            finally:
+                src.seek(pos)
+            if len(data) != ti.size:
+                raise ReadError('unexpected end of data')
+            f = io.BytesIO(data)
+            f.name = ti.name
+            return f
+        if ti.issym() or ti.islnk():
+            return self.extractfile(self._find_link_target(ti))
+        return None
+
+    def _find_link_target(self, ti):
+        if ti.issym():
+            linkname = '/'.join(filter(None, (os.path.dirname(ti.name), ti.linkname)))
+        else:
+            linkname = ti.linkname
+        member = self._getmember(linkname)
+        if member is None:
+            raise KeyError('linkname %r not found' % linkname)
+        return member
+
+    # ---- closing ----
+
+    def close(self):
+        if self.closed:
+            return
+        self.closed = True
+        try:
+            if self.mode in ('a', 'w', 'x'):
+                self.fileobj.write(NUL * (BLOCKSIZE * 2))
+                self.offset += BLOCKSIZE * 2
+                blocks, remainder = divmod(self.offset, RECORDSIZE)
+                if remainder > 0:
+                    self.fileobj.write(NUL * (RECORDSIZE - remainder))
+                if self._compress == 'gz':
+                    self._real.write(gzip.compress(self.fileobj.getvalue(), self._level))
+                elif hasattr(self.fileobj, 'flush'):
+                    self.fileobj.flush()
+        finally:
+            if self._own:
+                self.fileobj.close()
+            if self._real is not None and getattr(self, '_real_own', False):
+                self._real.close()
+
+
+def _tar_filemode(ti):
+    t = {DIRTYPE: 'd', SYMTYPE: 'l', CHRTYPE: 'c', BLKTYPE: 'b', FIFOTYPE: 'p'}.get(ti.type, '-')
+    return t + stat.filemode(ti.mode)[1:]
+
+
+def is_tarfile(name):
+    try:
+        if hasattr(name, 'read'):
+            pos = name.tell()
+            try:
+                TarFile.open(fileobj=name).close()
+            finally:
+                name.seek(pos)
+        else:
+            TarFile.open(name).close()
+        return True
+    except TarError:
+        return False
+
+
+open = TarFile.open

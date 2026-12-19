@@ -1,0 +1,45 @@
+19572 813260148 2055465245 377866949 74318268 5
+-1 True b''
+0 True b''
+1 True b''
+2 True b''
+3 True b''
+4 True b''
+5 True b''
+6 True b''
+7 True b''
+8 True b''
+9 True b''
+9 True
+10 True
+15 True
+-9 True
+-15 True
+25 True
+31 True
+True True True
+789c030000000001 7801010000ffff00000001 1f8b080000000000000303000000000000000000 0300
+789c4b040000620062 7801010100feff6100620062 1f8b08000000000000034b040043beb7e801000000 4b0400
+789ccb48cdc9c90700062c0215 7801010500faff68656c6c6f062c0215 1f8b0800000000000003cb48cdc9c9070086a6103605000000 cb48cdc9c90700
+789ccbc854c880220015e103a5 7801010b00f4ff686920686920686920686915e103a5 1f8b0800000000000003cbc854c88022003026747a0b000000 cbc854c8802200
+True
+1f8b0800 True
+b'abc' False
+b'def' True b''
+True True b'trailing' b''
+100 False
+True
+error: Error -3 while decompressing data: incorrect header check
+error: Error -5 while decompressing data: incomplete or truncated stream
+error: Error -3 while decompressing data: incorrect data check
+error: Error -3 while decompressing data: invalid block type
+error: Error -3 while decompressing data: invalid stored block lengths
+error: Error -5 while decompressing data: incomplete or truncated stream
+error: Error -5 while decompressing data: incomplete or truncated stream
+error: Error -5 while decompressing data: incomplete or truncated stream
+TypeError a bytes-like object is required, not 'str'
+error Bad compression level
+error Bad compression level
+error Error -2 while preparing to decompress data: inconsistent stream state
+ValueError Invalid initialization option
+True 15 8 9

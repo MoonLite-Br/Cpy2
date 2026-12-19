@@ -92,14 +92,71 @@ static Value b_print(VM *vm, const CallArgs *a) {
   if (!val_is_err(endv) && endv.tag != V_NONE && !(end = arg_str(vm, endv, "end"))) return VAL_ERR;
   Value filev = args_get(a, a->npos, "file");
   FILE *out = stdout;
+  Value writer = VAL_NONE;  /* a Python-level object with write(), used when file is not a native stream */
   if (!val_is_err(filev) && filev.tag != V_NONE) {
     bool closed = false;
     FILE *fp = io_file_handle(filev, &closed);
-    if (!fp) return vm_raise(vm, EXC_AttributeError, "'%s' object has no attribute 'write'", val_type_name(vm, filev));
-    if (closed) return vm_raise(vm, EXC_ValueError, "I/O operation on closed file.%s", "");
-    out = fp;
+    if (fp) {
+      if (closed) return vm_raise(vm, EXC_ValueError, "I/O operation on closed file.%s", "");
+      out = fp;
+    } else {
+      Value wn = str_from_cstr("write");
+      writer = val_getattr(vm, filev, as_str(wn));
+      val_decref(wn);
+      if (val_is_err(writer)) return VAL_ERR;
+    }
   }
   if (out == stderr) fflush(stdout);
+  if (!val_is_none(writer)) {
+    /* like CPython, write() is called once per piece: each argument, each separator, then the end string */
+    Value res = VAL_NONE;
+    for (size_t i = 0; i <= a->npos && !val_is_err(res); i++) {
+      Value piece;
+      if (i < a->npos) {
+        if (i) {
+          Value sp = sep ? str_new(sep->data, sep->len) : str_from_cstr(" ");
+          Value r = vm_call1(vm, writer, sp);
+          val_decref(sp);
+          if (val_is_err(r)) {
+            res = VAL_ERR;
+            break;
+          }
+          val_decref(r);
+        }
+        piece = val_str(vm, a->pos[i]);
+      } else {
+        piece = end ? str_new(end->data, end->len) : str_from_cstr("\n");
+      }
+      if (val_is_err(piece)) {
+        res = VAL_ERR;
+        break;
+      }
+      Value r = vm_call1(vm, writer, piece);
+      val_decref(piece);
+      if (val_is_err(r)) res = VAL_ERR;
+      else val_decref(r);
+    }
+    if (val_is_err(res)) {
+      val_decref(writer);
+      return VAL_ERR;
+    }
+    val_decref(writer);
+    Value fl2 = args_get(a, a->npos, "flush");
+    if (!val_is_err(fl2) && val_truthy(vm, fl2) > 0) {
+      Value fn = str_from_cstr("flush");
+      Value f = val_getattr(vm, filev, as_str(fn));
+      val_decref(fn);
+      if (val_is_err(f)) {
+        vm_clear_error(vm);
+      } else {
+        Value rr = vm_call0(vm, f);
+        val_decref(f);
+        if (val_is_err(rr)) return VAL_ERR;
+        val_decref(rr);
+      }
+    }
+    return VAL_NONE;
+  }
   Buf b = {0};
   for (size_t i = 0; i < a->npos; i++) {
     if (i) {
@@ -116,10 +173,11 @@ static Value b_print(VM *vm, const CallArgs *a) {
   }
   if (end) buf_add(&b, end->data, end->len);
   else buf_putc(&b, '\n');
+  Value fl = args_get(a, a->npos, "flush");
+  bool do_flush = !val_is_err(fl) && val_truthy(vm, fl) > 0;
   if (b.len) fwrite(b.p, 1, b.len, out);
   buf_free(&b);
-  Value fl = args_get(a, a->npos, "flush");
-  if (!val_is_err(fl) && val_truthy(vm, fl) > 0) fflush(out);
+  if (do_flush) fflush(out);
   return VAL_NONE;
 }
 
@@ -831,6 +889,7 @@ void types_init(VM *vm) {
   types_io_init(vm);
   types_bytes_init(vm);
   types_descr_init(vm);
+  types_generic_dunders_init(vm);
 }
 
 void builtins_init(VM *vm) {

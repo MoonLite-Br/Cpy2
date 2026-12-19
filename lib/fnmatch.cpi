@@ -1,0 +1,75 @@
+"""fnmatch - Unix shell-style wildcard matching."""
+
+import os
+import posixpath
+import re
+
+__all__ = ['filter', 'fnmatch', 'fnmatchcase', 'translate']
+
+_cache = {}
+
+
+def _compile(pat):
+    r = _cache.get(pat)
+    if r is None:
+        if len(_cache) > 256:
+            _cache.clear()
+        r = re.compile(translate(pat)).match
+        _cache[pat] = r
+    return r
+
+
+def fnmatch(name, pat):
+    name = os.path.normcase(name)
+    pat = os.path.normcase(pat)
+    return fnmatchcase(name, pat)
+
+
+def filter(names, pat):
+    pat = os.path.normcase(pat)
+    match = _compile(pat)
+    return [name for name in names if match(os.path.normcase(name))]
+
+
+def fnmatchcase(name, pat):
+    return _compile(pat)(name) is not None
+
+
+def translate(pat):
+    res = []
+    i = 0
+    n = len(pat)
+    while i < n:
+        c = pat[i]
+        i += 1
+        if c == '*':
+            while i < n and pat[i] == '*':
+                i += 1
+            res.append('.*')
+        elif c == '?':
+            res.append('.')
+        elif c == '[':
+            j = i
+            if j < n and pat[j] == '!':
+                j += 1
+            if j < n and pat[j] == ']':
+                j += 1
+            while j < n and pat[j] != ']':
+                j += 1
+            if j >= n:
+                res.append('\\[')
+            else:
+                stuff = pat[i:j]
+                i = j + 1
+                stuff = stuff.replace('\\', '\\\\').replace('[', '\\[')
+                if stuff[0] == '!':
+                    stuff = '^' + stuff[1:]
+                elif stuff[0] in ('^', '['):
+                    stuff = '\\' + stuff
+                if stuff == '^':
+                    res.append('(?!)')
+                else:
+                    res.append('[' + stuff + ']')
+        else:
+            res.append(re.escape(c))
+    return '(?s:' + ''.join(res) + ')\\Z'

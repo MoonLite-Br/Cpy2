@@ -1,0 +1,39 @@
+0 [(0, b'5', 0), (1, b'5', 0), (2, b'5', 0)] 13 
+0 13 0
+1 [(0, b'5', 0), (1, b'5', 0), (2, b'5', 0)] 13 b'uni'
+1 13 0
+2 [(0, b'5', 0), (1, b'5', 0), (2, b'5', 0)] 13 b'uni'
+2 13 0
+b'1' s/hl b'hard' True
+2 LONG
+s/ 
+s/dddddddddddddddddddddddddddddd/ 
+s/dddddddddddddddddddddddddddddd/dddddddddddddddddddddddddddddd/ 
+s/dddddddddddddddddddddddddddddd/dddddddddddddddddddddddddddddd/dddddddddddddddddddddddddddddd/ 
+s/dddddddddddddddddddddddddddddd/dddddddddddddddddddddddddddddd/dddddddddddddddddddddddddddddd/dddddddddddddddddddddddddddddd/ 
+s/dddddddddddddddddddddddddddddd/dddddddddddddddddddddddddddddd/dddddddddddddddddddddddddddddd/dddddddddddddddddddddddddddddd/dddddddddddddddddddddddddddddd/ 
+s/dddddddddddddddddddddddddddddd/dddddddddddddddddddddddddddddd/dddddddddddddddddddddddddddddd/dddddddddddddddddddddddddddddd/dddddddddddddddddddddddddddddd/fyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy.txt 
+s/deep/ 
+s/deep/dir/ 
+s/f.txt 
+s/hl 
+s/hl2 
+s/é ü.txt 
+gnu.tar 13 4 0o644
+gnu.tgz 13 4 0o644
+True False
+ReadError file could not be opened successfully:
+- method gz: ReadError('not a gzip file')
+- method bz2: ReadError('not a bzip2 file')
+- method xz: ReadError('not an lzma file')
+- method tar: ReadError('truncated header')
+10240 b'mem.txt\x00'
+['mem.txt', 'lnk'] 1700000000 b'hello' None
+['one', 'two'] ['one', 'two']
+['s', 's/dddddddddddddddddddddddddddddd', 's/dddddddddddddddddddddddddddddd/dddddddddddddddddddddddddddddd', 's/dddddddddddddddddddddddddddddd/dddddddddddddddddddddddddddddd/dddddddddddddddddddddddddddddd']
+True True
+['dddddddddddddddddddddddddddddd', 'deep', 'f.txt'] ['s'] None
+0
+b'onetwo' b'onetwo'
+EOF Compressed file ended before the end-of-stream marker was reached
+bad CRC check

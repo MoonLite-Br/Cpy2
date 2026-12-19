@@ -1,0 +1,19 @@
+300000 0
+'out\nerr\n' 0 0
+['bar', '/tmp'] 0
+got hello
+ 0
+['a\n', 'b\n', 'c\n']
+-15
+-9 -9
+Command '['sh', '-c', 'exit 4']' returned non-zero exit status 4. 4 ['sh', '-c', 'exit 4']
+b'o\n' b'o\n'
+0.2 sleep 5
+TE Command '['sleep', '5']' timed out after 0.1 seconds
+FNF /nonexistent_dir_zz
+7 0 (3, 'hi')
+é None
+CompletedProcess(args=['true'], returncode=0) CompletedProcess(args=['echo', 'a'], returncode=0, stdout=b'a\n')
+True
+-9
+Command '['sh', '-c', 'kill -15 $$']' died with <Signals.SIGTERM: 15>.

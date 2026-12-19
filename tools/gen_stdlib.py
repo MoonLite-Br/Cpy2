@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Embed lib/*.cpi into src/stdlib_data.c (byte arrays)."""
 from pathlib import Path
 
 def main():
@@ -13,7 +12,7 @@ def main():
     ]
     for i, f in enumerate(files):
         data = f.read_bytes()
-        lines.append(f"static const char stdlib_src_{i}[] = {{\n")
+        lines.append(f"static const unsigned char stdlib_src_{i}[] = {{\n")
         chunk = []
         for j, b in enumerate(data):
             chunk.append(str(b))
@@ -25,7 +24,7 @@ def main():
     lines.append("static const StdlibModule cpy2_stdlib[] = {\n")
     for i, f in enumerate(files):
         rel = f.relative_to(lib).with_suffix("").as_posix().replace("/", ".")
-        lines.append(f'  {{"{rel}", stdlib_src_{i}}},\n')
+        lines.append(f'  {{"{rel}", (const char *)stdlib_src_{i}}},\n')
     lines.append("  {NULL, NULL}\n};\n\n")
     lines.append("const StdlibModule *cpy2_stdlib_find(const char *name) {\n")
     lines.append("  for (const StdlibModule *m = cpy2_stdlib; m->name; m++)\n")

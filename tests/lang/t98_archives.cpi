@@ -24,6 +24,6 @@ print(gzip.open(d + '/g.gz').read()[:9], gzip.decompress(gzip.compress(b'abc')))
 evil = d + '/evil.tar'
 with tarfile.open(evil, 'w') as t:
     ti = tarfile.TarInfo('../../escape.txt'); ti.size = 3; t.addfile(ti, io.BytesIO(b'bad'))
-try: tarfile.open(evil).extractall(d + '/safe')
+try: tarfile.open(evil).extractall(d + '/safe', filter='data')
 except tarfile.OutsideDestinationError as e: print('blocked:', 'outside the destination' in str(e))
 shutil.rmtree(d)

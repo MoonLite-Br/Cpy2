@@ -1,0 +1,384 @@
+"""posixpath - pathname manipulation for POSIX systems (this is os.path)."""
+
+import os
+import stat
+
+__all__ = ['normcase', 'isabs', 'join', 'splitdrive', 'splitroot', 'split', 'splitext', 'basename', 'dirname',
+           'commonprefix', 'getsize', 'getmtime', 'getatime', 'getctime', 'islink', 'exists', 'lexists', 'isdir',
+           'isfile', 'ismount', 'expanduser', 'expandvars', 'normpath', 'abspath', 'samefile', 'sameopenfile',
+           'samestat', 'curdir', 'pardir', 'sep', 'pathsep', 'defpath', 'altsep', 'extsep', 'devnull', 'realpath',
+           'supports_unicode_filenames', 'relpath', 'commonpath', 'isjunction']
+
+curdir = '.'
+pardir = '..'
+extsep = '.'
+sep = '/'
+pathsep = ':'
+defpath = '/bin:/usr/bin'
+altsep = None
+devnull = '/dev/null'
+supports_unicode_filenames = False
+
+
+def _fspath(p):
+    if isinstance(p, (str, bytes)):
+        return p
+    m = getattr(type(p), '__fspath__', None)
+    if m is None:
+        raise TypeError("expected str, bytes or os.PathLike object, not " + type(p).__name__)
+    r = m(p)
+    if not isinstance(r, (str, bytes)):
+        raise TypeError("expected %s.__fspath__() to return str or bytes, not %s" % (type(p).__name__, type(r).__name__))
+    return r
+
+
+def _s(p):
+    p = _fspath(p)
+    if isinstance(p, bytes):
+        raise TypeError("bytes paths are not supported")
+    return p
+
+
+def normcase(s):
+    return _fspath(s)
+
+
+def isabs(s):
+    return _s(s).startswith('/')
+
+
+def join(a, *p):
+    a = _s(a)
+    path = a
+    for b in p:
+        b = _s(b)
+        if b.startswith('/'):
+            path = b
+        elif not path or path.endswith('/'):
+            path += b
+        else:
+            path += '/' + b
+    return path
+
+
+def split(p):
+    p = _s(p)
+    i = p.rfind('/') + 1
+    head, tail = p[:i], p[i:]
+    if head and head != '/' * len(head):
+        head = head.rstrip('/')
+    return head, tail
+
+
+def splitext(p):
+    p = _s(p)
+    sep_index = p.rfind('/')
+    dot_index = p.rfind('.')
+    if dot_index > sep_index:
+        i = sep_index + 1
+        while i < dot_index:
+            if p[i] != '.':
+                return p[:dot_index], p[dot_index:]
+            i += 1
+    return p, ''
+
+
+def splitdrive(p):
+    return '', _s(p)
+
+
+def splitroot(p):
+    p = _s(p)
+    if not p.startswith('/'):
+        return '', '', p
+    if p.startswith('//') and not p.startswith('///'):
+        return '', '//', p[2:]
+    return '', '/', p[1:]
+
+
+def basename(p):
+    p = _s(p)
+    return p[p.rfind('/') + 1:]
+
+
+def dirname(p):
+    p = _s(p)
+    i = p.rfind('/') + 1
+    head = p[:i]
+    if head and head != '/' * len(head):
+        head = head.rstrip('/')
+    return head
+
+
+def isjunction(path):
+    return False
+
+
+def lexists(path):
+    try:
+        os.lstat(path)
+    except (OSError, ValueError):
+        return False
+    return True
+
+
+def exists(path):
+    try:
+        os.stat(path)
+    except (OSError, ValueError):
+        return False
+    return True
+
+
+def isfile(path):
+    try:
+        st = os.stat(path)
+    except (OSError, ValueError):
+        return False
+    return stat.S_ISREG(st.st_mode)
+
+
+def isdir(s):
+    try:
+        st = os.stat(s)
+    except (OSError, ValueError):
+        return False
+    return stat.S_ISDIR(st.st_mode)
+
+
+def islink(path):
+    try:
+        st = os.lstat(path)
+    except (OSError, ValueError, AttributeError):
+        return False
+    return stat.S_ISLNK(st.st_mode)
+
+
+def getsize(filename):
+    return os.stat(filename).st_size
+
+
+def getmtime(filename):
+    return os.stat(filename).st_mtime
+
+
+def getatime(filename):
+    return os.stat(filename).st_atime
+
+
+def getctime(filename):
+    return os.stat(filename).st_ctime
+
+
+def samestat(s1, s2):
+    return s1.st_ino == s2.st_ino and s1.st_dev == s2.st_dev
+
+
+def samefile(f1, f2):
+    return samestat(os.stat(f1), os.stat(f2))
+
+
+def sameopenfile(fp1, fp2):
+    return samestat(os.fstat(fp1), os.fstat(fp2))
+
+
+def ismount(path):
+    try:
+        s1 = os.lstat(path)
+    except (OSError, ValueError):
+        return False
+    if stat.S_ISLNK(s1.st_mode):
+        return False
+    try:
+        s2 = os.lstat(join(path, '..'))
+    except (OSError, ValueError):
+        return False
+    if s1.st_dev != s2.st_dev:
+        return True
+    return s1.st_ino == s2.st_ino
+
+
+def expanduser(path):
+    path = _fspath(path)
+    if not path.startswith('~'):
+        return path
+    i = path.find('/', 1)
+    if i < 0:
+        i = len(path)
+    if i == 1:
+        userhome = os.environ.get('HOME')
+        if userhome is None:
+            return path
+    else:
+        return path
+    userhome = userhome.rstrip('/')
+    return (userhome + path[i:]) or '/'
+
+
+def expandvars(path):
+    path = _fspath(path)
+    if '$' not in path:
+        return path
+    out = []
+    i = 0
+    n = len(path)
+    while i < n:
+        c = path[i]
+        if c != '$':
+            out.append(c)
+            i += 1
+            continue
+        if i + 1 < n and path[i + 1] == '{':
+            j = path.find('}', i + 2)
+            if j > 0:
+                name = path[i + 2:j]
+                if name and all(ch.isalnum() or ch == '_' for ch in name):
+                    if name in os.environ:
+                        out.append(os.environ[name])
+                    else:
+                        out.append(path[i:j + 1])
+                    i = j + 1
+                    continue
+            out.append(c)
+            i += 1
+            continue
+        j = i + 1
+        while j < n and (path[j].isalnum() or path[j] == '_'):
+            j += 1
+        name = path[i + 1:j]
+        if not name:
+            out.append(c)
+            i += 1
+            continue
+        if name in os.environ:
+            out.append(os.environ[name])
+        else:
+            out.append(path[i:j])
+        i = j
+    return ''.join(out)
+
+
+def normpath(path):
+    path = _s(path)
+    if not path:
+        return '.'
+    initial_slashes = 1 if path.startswith('/') else 0
+    if initial_slashes and path.startswith('//') and not path.startswith('///'):
+        initial_slashes = 2
+    comps = path.split('/')
+    new_comps = []
+    for comp in comps:
+        if comp == '' or comp == '.':
+            continue
+        if (comp != '..' or (not initial_slashes and not new_comps) or (new_comps and new_comps[-1] == '..')):
+            new_comps.append(comp)
+        elif new_comps:
+            new_comps.pop()
+    path = '/'.join(new_comps)
+    if initial_slashes:
+        path = '/' * initial_slashes + path
+    return path or '.'
+
+
+def abspath(path):
+    path = _s(path)
+    if not path.startswith('/'):
+        path = join(os.getcwd(), path)
+    return normpath(path)
+
+
+def realpath(filename, *, strict=False):
+    filename = _s(filename)
+    path, ok = _joinrealpath(filename[:0], filename, strict, {})
+    return abspath(path)
+
+
+def _joinrealpath(path, rest, strict, seen):
+    if rest.startswith('/'):
+        rest = rest[1:]
+        path = '/'
+    while rest:
+        name, _, rest = rest.partition('/')
+        if not name or name == '.':
+            continue
+        if name == '..':
+            if path:
+                path, name = split(path)
+                if name == '..':
+                    path = join(path, '..', '..')
+            else:
+                path = '..'
+            continue
+        newpath = join(path, name)
+        try:
+            st = os.lstat(newpath)
+        except OSError:
+            if strict:
+                raise
+            is_link = False
+        else:
+            is_link = stat.S_ISLNK(st.st_mode)
+        if not is_link:
+            path = newpath
+            continue
+        if newpath in seen:
+            path = seen[newpath]
+            if path is not None:
+                continue
+            if strict:
+                os.stat(newpath)
+            else:
+                return join(newpath, rest), False
+        seen[newpath] = None
+        path, ok = _joinrealpath(path, os.readlink(newpath), strict, seen)
+        if not ok:
+            return join(path, rest), False
+        seen[newpath] = path
+    return path, True
+
+
+def relpath(path, start=None):
+    if not path:
+        raise ValueError("no path specified")
+    path = _s(path)
+    start = '.' if start is None else _s(start)
+    start_list = [x for x in abspath(start).split('/') if x]
+    path_list = [x for x in abspath(path).split('/') if x]
+    i = len(commonprefix([start_list, path_list]))
+    rel_list = ['..'] * (len(start_list) - i) + path_list[i:]
+    if not rel_list:
+        return '.'
+    return join(*rel_list)
+
+
+def commonprefix(m):
+    if not m:
+        return ''
+    if not isinstance(m[0], (list, tuple)):
+        m = tuple(map(_fspath, m))
+    s1 = min(m)
+    s2 = max(m)
+    for i, c in enumerate(s1):
+        if c != s2[i]:
+            return s1[:i]
+    return s1
+
+
+def commonpath(paths):
+    paths = tuple(map(_s, paths))
+    if not paths:
+        raise ValueError('commonpath() arg is an empty iterable')
+    absflags = set([p[:1] == '/' for p in paths])
+    if len(absflags) != 1:
+        raise ValueError("Can't mix absolute and relative paths")
+    isabs_ = list(absflags)[0]
+    split_paths = [[c for c in p.split('/') if c and c != '.'] for p in paths]
+    s1 = min(split_paths)
+    s2 = max(split_paths)
+    common = s1
+    for i, c in enumerate(s1):
+        if c != s2[i]:
+            common = s1[:i]
+            break
+    prefix = '/' if isabs_ else ''
+    return prefix + '/'.join(common)

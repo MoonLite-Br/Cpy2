@@ -1,0 +1,56 @@
+import tarfile, zipfile, gzip, os, io, tempfile, subprocess, shutil
+d = tempfile.mkdtemp()
+os.makedirs(d + '/s/deep/dir'); open(d + '/s/f.txt', 'w').write('data'); open(d + '/s/é ü.txt', 'w').write('uni')
+open(d + '/s/hl', 'w').write('hard'); os.link(d + '/s/hl', d + '/s/hl2')
+longdir = '/'.join(['d' * 30] * 5)
+os.makedirs(d + '/s/' + longdir); open(d + '/s/' + longdir + '/f' + 'y' * 40 + '.txt', 'w').write('LONG')
+for fmt in (tarfile.USTAR_FORMAT, tarfile.GNU_FORMAT, tarfile.PAX_FORMAT):
+    p = d + '/t%d.tar' % fmt
+    try:
+        with tarfile.open(p, 'w', format=fmt) as t: t.add(d + '/s', arcname='s')
+    except ValueError as e: print(fmt, 'ValueError', e); continue
+    with tarfile.open(p) as t:
+        print(fmt, [(m.name.count('/'), m.type, m.size) for m in t.getmembers()][:3], len(t.getnames()), t.extractfile('s/é ü.txt').read() if fmt != 0 else '')
+    r = subprocess.run(['tar', 'tf', p], capture_output=True, text=True)
+    print(fmt, len(r.stdout.splitlines()), r.returncode)
+with tarfile.open(d + '/t2.tar') as t:
+    m = t.getmember('s/hl2'); print(m.type, m.linkname, t.extractfile('s/hl2').read(), t.getmember('s/deep').isdir())
+    t.extractall(d + '/o', filter='data')
+    print(os.stat(d + '/o/s/hl').st_nlink, open(d + '/o/s/' + longdir + '/f' + 'y' * 40 + '.txt').read())
+    t.list(verbose=False)
+subprocess.run(['tar', 'cf', d + '/gnu.tar', '-C', d, 's'])
+subprocess.run(['tar', 'czf', d + '/gnu.tgz', '-C', d, 's'])
+for n in ('gnu.tar', 'gnu.tgz'):
+    with tarfile.open(d + '/' + n) as t: print(n, len(t.getnames()), t.getmember('s/f.txt').size, oct(t.getmember('s/f.txt').mode))
+print(tarfile.is_tarfile(d + '/gnu.tgz'), tarfile.is_tarfile(d + '/s/f.txt'))
+try: tarfile.open(d + '/s/f.txt')
+except tarfile.ReadError as e: print('ReadError', e)
+buf = io.BytesIO()
+with tarfile.open(fileobj=buf, mode='w') as t:
+    ti = tarfile.TarInfo('mem.txt'); ti.size = 5; ti.mtime = 1700000000; ti.mode = 0o600
+    t.addfile(ti, io.BytesIO(b'hello'))
+    ti = tarfile.TarInfo('lnk'); ti.type = tarfile.SYMTYPE; ti.linkname = 'mem.txt'; t.addfile(ti)
+print(len(buf.getvalue()), buf.getvalue()[:8])
+buf.seek(0)
+with tarfile.open(fileobj=buf) as t:
+    print(t.getnames(), t.getmember('mem.txt').mtime, t.extractfile('lnk').read(), t.next())
+with tarfile.open(d + '/ap.tar', 'w') as t: t.add(d + '/s/f.txt', 'one')
+with tarfile.open(d + '/ap.tar', 'a') as t: t.add(d + '/s/f.txt', 'two')
+print(tarfile.open(d + '/ap.tar').getnames(), subprocess.run(['tar', 'tf', d + '/ap.tar'], capture_output=True, text=True).stdout.split())
+with tarfile.open(d + '/flt.tar', 'w') as t:
+    t.add(d + '/s', 's', filter=lambda ti: None if ti.name.endswith('.txt') else ti)
+print(sorted(tarfile.open(d + '/flt.tar').getnames())[:4])
+# shutil archives
+print(shutil.make_archive(d + '/arc', 'zip', d + '/s').endswith('arc.zip'), shutil.make_archive(d + '/arc', 'gztar', d, 's').endswith('arc.tar.gz'))
+shutil.unpack_archive(d + '/arc.zip', d + '/uz'); shutil.unpack_archive(d + '/arc.tar.gz', d + '/ut')
+print(sorted(os.listdir(d + '/uz'))[:3], sorted(os.listdir(d + '/ut')), zipfile.ZipFile(d + '/arc.zip').testzip())
+print(subprocess.run(['unzip', '-tq', d + '/arc.zip'], capture_output=True, text=True).returncode)
+# gzip multi-member + corrupt
+a = gzip.compress(b'one', mtime=0) + gzip.compress(b'two', mtime=0)
+print(gzip.decompress(a), gzip.GzipFile(fileobj=io.BytesIO(a)).read())
+try: gzip.decompress(a[:-3])
+except EOFError as e: print('EOF', e)
+bad = bytearray(gzip.compress(b'zzz')); bad[-6] ^= 1
+try: gzip.decompress(bytes(bad))
+except gzip.BadGzipFile as e: print('bad', str(e)[:9])
+shutil.rmtree(d)

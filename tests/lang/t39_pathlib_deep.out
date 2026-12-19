@@ -1,0 +1,22 @@
+c.d ['.d', '.txt'] /a/b/z.txt /a/b/c.d /a / 3
+b False
+../b
+VE '/a' is not in the subpath of '/b'
+[PurePosixPath('/a'), PurePosixPath('a'), PurePosixPath('b')]
+True True
+file:///x%20y/%C3%A9   ..
+/c/d //a /a
+y.py PosixPath True
+FEE
+FEE2
+5 héllo 6 True True
+héllo!
+True True True
+['one/two.txt'] ['.', 'one']
+['one/two.txt']
+[('.', ['one'], ['l']), ('one', [], ['two.txt'])]
+moved.txt False True
+again.txt
+FNF
+True True 1
+True True True

@@ -2,7 +2,7 @@
 
 A small scripting language with Python-inspired syntax, written in C11. Source files end in `.cpi`.
 
-> **Status: pre-alpha (2.0.0-dev.8).** Self-contained binary with **embedded** stdlib (hashlib, hmac, struct, re, …).
+> **Status: pre-alpha (2.0.0-dev.9).** Embedded stdlib (pathlib, zlib, subprocess, …); self-contained binary.
 > Mature 1.x: [Cpy](https://github.com/MoonLite-Br/Cpy).
 
 
@@ -43,4 +43,4 @@ Licence: MIT (see `LICENSE`).
 
 ## Embedded standard library
 
-`make` runs `tools/gen_stdlib.py` → `src/stdlib_data.c`. No external `lib/` needed at runtime.
+`make` runs `tools/gen_stdlib.py` → `src/stdlib_data.c`. No external `lib/` at runtime.

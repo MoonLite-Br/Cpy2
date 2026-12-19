@@ -1,0 +1,438 @@
+"""shutil - high-level file operations: copying, moving, removing trees, which(), disk usage."""
+
+import os
+import sys
+import stat
+import fnmatch
+
+__all__ = ['copyfileobj', 'copyfile', 'copymode', 'copystat', 'copy', 'copy2', 'copytree', 'move', 'rmtree', 'Error',
+           'SpecialFileError', 'SameFileError', 'ExecError', 'ReadError', 'RegistryError', 'ignore_patterns',
+           'which', 'disk_usage', 'get_terminal_size', 'chown', 'make_archive', 'unpack_archive', 'get_archive_formats',
+           'get_unpack_formats']
+
+
+class Error(OSError):
+    pass
+
+
+class SameFileError(Error):
+    pass
+
+
+class SpecialFileError(OSError):
+    pass
+
+
+class ExecError(OSError):
+    pass
+
+
+class ReadError(OSError):
+    pass
+
+
+class RegistryError(Exception):
+    pass
+
+
+COPY_BUFSIZE = 1024 * 1024
+
+
+def copyfileobj(fsrc, fdst, length=0):
+    if not length:
+        length = COPY_BUFSIZE
+    while True:
+        buf = fsrc.read(length)
+        if not buf:
+            break
+        fdst.write(buf)
+
+
+def _samefile(src, dst):
+    try:
+        return os.path.samefile(src, dst)
+    except OSError:
+        return False
+
+
+def copyfile(src, dst, *, follow_symlinks=True):
+    src = os.fspath(src)
+    dst = os.fspath(dst)
+    if _samefile(src, dst):
+        raise SameFileError("{!r} and {!r} are the same file".format(src, dst))
+    for fn in (src, dst):
+        try:
+            st = os.stat(fn)
+        except OSError:
+            pass
+        else:
+            if stat.S_ISFIFO(st.st_mode):
+                raise SpecialFileError("`%s` is a named pipe" % fn)
+    if not follow_symlinks and os.path.islink(src):
+        os.symlink(os.readlink(src), dst)
+    else:
+        with open(src, 'rb') as fsrc:
+            with open(dst, 'wb') as fdst:
+                copyfileobj(fsrc, fdst)
+    return dst
+
+
+def copymode(src, dst, *, follow_symlinks=True):
+    if not follow_symlinks and os.path.islink(src) and os.path.islink(dst):
+        return
+    st = os.stat(src)
+    os.chmod(dst, stat.S_IMODE(st.st_mode))
+
+
+def copystat(src, dst, *, follow_symlinks=True):
+    if not follow_symlinks and os.path.islink(src):
+        return
+    st = os.stat(src)
+    os.utime(dst, ns=(st.st_atime_ns, st.st_mtime_ns))
+    os.chmod(dst, stat.S_IMODE(st.st_mode))
+
+
+def copy(src, dst, *, follow_symlinks=True):
+    if os.path.isdir(dst):
+        dst = os.path.join(dst, os.path.basename(os.fspath(src)))
+    copyfile(src, dst, follow_symlinks=follow_symlinks)
+    copymode(src, dst, follow_symlinks=follow_symlinks)
+    return dst
+
+
+def copy2(src, dst, *, follow_symlinks=True):
+    if os.path.isdir(dst):
+        dst = os.path.join(dst, os.path.basename(os.fspath(src)))
+    copyfile(src, dst, follow_symlinks=follow_symlinks)
+    copystat(src, dst, follow_symlinks=follow_symlinks)
+    return dst
+
+
+def ignore_patterns(*patterns):
+    def _ignore_patterns(path, names):
+        ignored_names = []
+        for pattern in patterns:
+            ignored_names.extend(fnmatch.filter(names, pattern))
+        return set(ignored_names)
+    return _ignore_patterns
+
+
+def copytree(src, dst, symlinks=False, ignore=None, copy_function=copy2, ignore_dangling_symlinks=False,
+             dirs_exist_ok=False):
+    src = os.fspath(src)
+    dst = os.fspath(dst)
+    entries = list(os.scandir(src))
+    if ignore is not None:
+        ignored_names = ignore(src, [x.name for x in entries])
+    else:
+        ignored_names = set()
+    os.makedirs(dst, exist_ok=dirs_exist_ok)
+    errors = []
+    for srcentry in entries:
+        if srcentry.name in ignored_names:
+            continue
+        srcname = os.path.join(src, srcentry.name)
+        dstname = os.path.join(dst, srcentry.name)
+        try:
+            if srcentry.is_symlink():
+                linkto = os.readlink(srcname)
+                if symlinks:
+                    os.symlink(linkto, dstname)
+                    copystat(srcname, dstname, follow_symlinks=False)
+                else:
+                    if not os.path.exists(linkto) and ignore_dangling_symlinks:
+                        continue
+                    if srcentry.is_dir():
+                        copytree(srcname, dstname, symlinks, ignore, copy_function, ignore_dangling_symlinks,
+                                 dirs_exist_ok)
+                    else:
+                        copy_function(srcname, dstname)
+            elif srcentry.is_dir():
+                copytree(srcname, dstname, symlinks, ignore, copy_function, ignore_dangling_symlinks, dirs_exist_ok)
+            else:
+                copy_function(srcname, dstname)
+        except Error as err:
+            errors.extend(err.args[0])
+        except OSError as why:
+            errors.append((srcname, dstname, str(why)))
+    try:
+        copystat(src, dst)
+    except OSError as why:
+        errors.append((src, dst, str(why)))
+    if errors:
+        raise Error(errors)
+    return dst
+
+
+def _rmtree_walk(path, onexc):
+    try:
+        entries = list(os.scandir(path))
+    except OSError as err:
+        onexc(os.scandir, path, err)
+        entries = []
+    for entry in entries:
+        fullname = entry.path
+        try:
+            is_dir = entry.is_dir(follow_symlinks=False)
+        except OSError:
+            is_dir = False
+        if is_dir:
+            _rmtree_walk(fullname, onexc)
+        else:
+            try:
+                os.unlink(fullname)
+            except OSError as err:
+                onexc(os.unlink, fullname, err)
+    try:
+        os.rmdir(path)
+    except OSError as err:
+        onexc(os.rmdir, path, err)
+
+
+def rmtree(path, ignore_errors=False, onerror=None, *, onexc=None, dir_fd=None):
+    path = os.fspath(path)
+    if onexc is None and onerror is not None:
+        def onexc(func, p, exc):
+            onerror(func, p, (type(exc), exc, exc.__traceback__))
+    if ignore_errors:
+        def onexc(func, p, exc):
+            pass
+    elif onexc is None:
+        def onexc(func, p, exc):
+            raise exc
+    try:
+        orig_st = os.lstat(path)
+    except Exception as err:
+        onexc(os.lstat, path, err)
+        return
+    if stat.S_ISLNK(orig_st.st_mode):
+        onexc(os.path.islink, path, OSError("Cannot call rmtree on a symbolic link"))
+        return
+    if not stat.S_ISDIR(orig_st.st_mode):
+        onexc(os.rmdir, path, NotADirectoryError(20, "Not a directory", path))
+        return
+    _rmtree_walk(path, onexc)
+
+
+def _basename(path):
+    path = os.fspath(path)
+    return os.path.basename(path.rstrip('/'))
+
+
+def _destinsrc(src, dst):
+    src = os.path.abspath(src)
+    dst = os.path.abspath(dst)
+    if not src.endswith('/'):
+        src += '/'
+    if not dst.endswith('/'):
+        dst += '/'
+    return dst.startswith(src)
+
+
+def move(src, dst, copy_function=copy2):
+    src = os.fspath(src)
+    dst = os.fspath(dst)
+    real_dst = dst
+    if os.path.isdir(dst):
+        if _samefile(src, dst):
+            os.rename(src, dst)
+            return
+        real_dst = os.path.join(dst, _basename(src))
+        if os.path.exists(real_dst):
+            raise Error("Destination path '%s' already exists" % real_dst)
+    try:
+        os.rename(src, real_dst)
+    except OSError:
+        if os.path.islink(src):
+            linkto = os.readlink(src)
+            os.symlink(linkto, real_dst)
+            os.unlink(src)
+        elif os.path.isdir(src):
+            if _destinsrc(src, dst):
+                raise Error("Cannot move a directory '%s' into itself '%s'." % (src, dst))
+            copytree(src, real_dst, copy_function=copy_function, symlinks=True)
+            rmtree(src)
+        else:
+            copy_function(src, real_dst)
+            os.unlink(src)
+    return real_dst
+
+
+def which(cmd, mode=os.F_OK | os.X_OK, path=None):
+    def _access_check(fn, mode):
+        return os.path.exists(fn) and os.access(fn, mode) and not os.path.isdir(fn)
+
+    if os.path.dirname(cmd):
+        if _access_check(cmd, mode):
+            return cmd
+        return None
+    if path is None:
+        path = os.environ.get("PATH", None)
+        if path is None:
+            path = os.defpath
+    if not path:
+        return None
+    seen = set()
+    for d in path.split(os.pathsep):
+        normdir = os.path.normcase(d)
+        if normdir not in seen:
+            seen.add(normdir)
+            name = os.path.join(d, cmd)
+            if _access_check(name, mode):
+                return name
+    return None
+
+
+class _DiskUsage(tuple):
+    def __new__(cls, total, used, free):
+        return tuple.__new__(cls, (total, used, free))
+
+    total = property(lambda self: self[0])
+    used = property(lambda self: self[1])
+    free = property(lambda self: self[2])
+
+    def __repr__(self):
+        return "usage(total=%d, used=%d, free=%d)" % tuple(self)
+
+
+def disk_usage(path):
+    st = os.statvfs(path)
+    free = st.f_bavail * st.f_frsize
+    total = st.f_blocks * st.f_frsize
+    used = (st.f_blocks - st.f_bfree) * st.f_frsize
+    return _DiskUsage(total, used, free)
+
+
+class _TerminalSize(tuple):
+    def __new__(cls, columns, lines):
+        return tuple.__new__(cls, (columns, lines))
+
+    columns = property(lambda self: self[0])
+    lines = property(lambda self: self[1])
+
+
+def get_terminal_size(fallback=(80, 24)):
+    try:
+        columns = int(os.environ['COLUMNS'])
+    except (KeyError, ValueError):
+        columns = 0
+    try:
+        lines = int(os.environ['LINES'])
+    except (KeyError, ValueError):
+        lines = 0
+    if columns <= 0 or lines <= 0:
+        try:
+            size = os.get_terminal_size(1)
+        except (AttributeError, ValueError, OSError):
+            size = (0, 0)
+        if columns <= 0:
+            columns = size[0]
+        if lines <= 0:
+            lines = size[1]
+    if columns <= 0:
+        columns = fallback[0]
+    if lines <= 0:
+        lines = fallback[1]
+    return _TerminalSize(columns, lines)
+
+
+def chown(path, user=None, group=None):
+    if user is None and group is None:
+        raise ValueError("user and/or group must be set")
+    if not isinstance(user, int) and user is not None or not isinstance(group, int) and group is not None:
+        raise LookupError("user/group names are not supported; use numeric ids")
+    os.chown(path, -1 if user is None else user, -1 if group is None else group)
+
+
+# ---- archives ----
+
+_ARCHIVE_FORMATS = {'zip': ('.zip', 'ZIP file'), 'tar': ('.tar', 'uncompressed tar file'),
+                    'gztar': ('.tar.gz', "gzip'ed tar-file")}
+
+
+def get_archive_formats():
+    return sorted([(name, desc) for name, (ext, desc) in _ARCHIVE_FORMATS.items()])
+
+
+def get_unpack_formats():
+    return [('gztar', ['.tar.gz', '.tgz'], "gzip'ed tar-file"), ('tar', ['.tar'], 'uncompressed tar file'),
+            ('zip', ['.zip'], 'ZIP file')]
+
+
+def make_archive(base_name, format, root_dir=None, base_dir=None, verbose=0, dry_run=0, owner=None, group=None, logger=None):
+    base_name = os.fspath(base_name)
+    if format not in _ARCHIVE_FORMATS:
+        raise ValueError('unknown archive format %r' % format)
+    if root_dir is None:
+        root_dir = os.curdir
+    else:
+        root_dir = os.fspath(root_dir)
+    if base_dir is None:
+        base_dir = os.curdir
+    base_dir = os.path.normpath(base_dir)
+    ext = _ARCHIVE_FORMATS[format][0]
+    archive_name = os.path.abspath(base_name) + ext
+    archive_dir = os.path.dirname(archive_name)
+    if archive_dir and not os.path.exists(archive_dir):
+        os.makedirs(archive_dir)
+    if dry_run:
+        return archive_name
+    if format == 'zip':
+        import zipfile
+        with zipfile.ZipFile(archive_name, 'w', compression=zipfile.ZIP_DEFLATED) as zf:
+            if base_dir != os.curdir:
+                zf.write(os.path.join(root_dir, base_dir), base_dir)
+            for dirpath, dirnames, filenames in os.walk(os.path.join(root_dir, base_dir)):
+                dirnames.sort()
+                rel = os.path.relpath(dirpath, root_dir)
+                arcdir = os.path.normpath(rel)
+                for name in dirnames:
+                    zf.write(os.path.join(dirpath, name), os.path.join(arcdir, name))
+                for name in sorted(filenames):
+                    path = os.path.normpath(os.path.join(dirpath, name))
+                    if os.path.isfile(path):
+                        zf.write(path, os.path.normpath(os.path.join(arcdir, name)))
+    else:
+        import tarfile
+        mode = 'w:gz' if format == 'gztar' else 'w'
+        tar = tarfile.open(archive_name, mode)
+        try:
+            tar.add(os.path.join(root_dir, base_dir), base_dir)
+        finally:
+            tar.close()
+    return archive_name
+
+
+def unpack_archive(filename, extract_dir=None, format=None, *, filter=None):
+    filename = os.fspath(filename)
+    if extract_dir is None:
+        extract_dir = os.getcwd()
+    extract_dir = os.fspath(extract_dir)
+    if format is None:
+        for name, exts, desc in get_unpack_formats():
+            for ext in exts:
+                if filename.endswith(ext):
+                    format = name
+                    break
+            if format:
+                break
+        if format is None:
+            raise ReadError('Unknown archive format %r' % filename)
+    if format == 'zip':
+        import zipfile
+        if not zipfile.is_zipfile(filename):
+            raise ReadError('%s is not a zip file' % filename)
+        with zipfile.ZipFile(filename) as zf:
+            zf.extractall(extract_dir)
+    elif format in ('tar', 'gztar'):
+        import tarfile
+        try:
+            tar = tarfile.open(filename)
+        except tarfile.TarError:
+            raise ReadError('%s is not a compressed or uncompressed tar file' % filename)
+        try:
+            tar.extractall(extract_dir, filter=filter)
+        finally:
+            tar.close()
+    else:
+        raise ValueError('Unknown unpack format %r' % format)

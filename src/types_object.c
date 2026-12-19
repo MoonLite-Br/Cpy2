@@ -228,6 +228,146 @@ Value object_new_fn(VM *vm, const CallArgs *a) {
   return instance_new((Class *)a->pos[0].u.o);
 }
 
+
+/* ---- operator dunders for the builtin types ----
+ * Every builtin type answers x.__add__(y), x.__len__() and friends by running the same operation the syntax would
+ * (val_binop, val_compare, ...). They are native functions, so user-class dispatch (which only honours Python-level
+ * functions) never sees them. Existing per-type dunders are kept. */
+
+#define GEN_BIN(fname, op) \
+  static Value gd_##fname(VM *vm, const CallArgs *a) { \
+    if (args_count(vm, a, "operator", 2, 2) < 0) return VAL_ERR; \
+    return val_binop(vm, op, a->pos[0], a->pos[1], false); \
+  } \
+  static Value gd_r##fname(VM *vm, const CallArgs *a) { \
+    if (args_count(vm, a, "operator", 2, 2) < 0) return VAL_ERR; \
+    return val_binop(vm, op, a->pos[1], a->pos[0], false); \
+  }
+GEN_BIN(add, B_ADD)
+GEN_BIN(sub, B_SUB)
+GEN_BIN(mul, B_MUL)
+GEN_BIN(truediv, B_DIV)
+GEN_BIN(floordiv, B_FLOORDIV)
+GEN_BIN(mod, B_MOD)
+GEN_BIN(pow, B_POW)
+GEN_BIN(lshift, B_LSHIFT)
+GEN_BIN(rshift, B_RSHIFT)
+GEN_BIN(and, B_BITAND)
+GEN_BIN(or, B_BITOR)
+GEN_BIN(xor, B_BITXOR)
+
+#define GEN_CMP(fname, op) \
+  static Value gd_##fname(VM *vm, const CallArgs *a) { \
+    if (args_count(vm, a, "comparison", 2, 2) < 0) return VAL_ERR; \
+    return val_compare(vm, a->pos[0], a->pos[1], op); \
+  }
+GEN_CMP(lt, C_LT)
+GEN_CMP(le, C_LE)
+GEN_CMP(gt, C_GT)
+GEN_CMP(ge, C_GE)
+
+#define GEN_UN(fname, op) \
+  static Value gd_##fname(VM *vm, const CallArgs *a) { \
+    if (args_count(vm, a, "operator", 1, 1) < 0) return VAL_ERR; \
+    return val_unop(vm, op, a->pos[0]); \
+  }
+GEN_UN(neg, U_NEG)
+GEN_UN(pos, U_POS)
+GEN_UN(invert, U_INVERT)
+
+static Value gd_len(VM *vm, const CallArgs *a) {
+  if (args_count(vm, a, "__len__", 1, 1) < 0) return VAL_ERR;
+  int64_t n = val_len(vm, a->pos[0]);
+  return n < 0 ? VAL_ERR : val_int(n);
+}
+
+static Value gd_getitem(VM *vm, const CallArgs *a) {
+  if (args_count(vm, a, "__getitem__", 2, 2) < 0) return VAL_ERR;
+  return val_getitem(vm, a->pos[0], a->pos[1]);
+}
+
+static Value gd_contains(VM *vm, const CallArgs *a) {
+  if (args_count(vm, a, "__contains__", 2, 2) < 0) return VAL_ERR;
+  int r = val_contains(vm, a->pos[0], a->pos[1]);
+  return r < 0 ? VAL_ERR : val_bool(r > 0);
+}
+
+static Value gd_iter(VM *vm, const CallArgs *a) {
+  if (args_count(vm, a, "__iter__", 1, 1) < 0) return VAL_ERR;
+  return val_iter(vm, a->pos[0]);
+}
+
+static Value gd_bool(VM *vm, const CallArgs *a) {
+  if (args_count(vm, a, "__bool__", 1, 1) < 0) return VAL_ERR;
+  int r = val_truthy(vm, a->pos[0]);
+  return r < 0 ? VAL_ERR : val_bool(r > 0);
+}
+
+static Value gd_int(VM *vm, const CallArgs *a) {
+  if (args_count(vm, a, "__int__", 1, 1) < 0) return VAL_ERR;
+  return type_call(vm, vm->int_class, a->pos, 1, NULL, NULL, 0);
+}
+
+static Value gd_float(VM *vm, const CallArgs *a) {
+  if (args_count(vm, a, "__float__", 1, 1) < 0) return VAL_ERR;
+  return type_call(vm, vm->float_class, a->pos, 1, NULL, NULL, 0);
+}
+
+static Value gd_format(VM *vm, const CallArgs *a) {
+  if (args_count(vm, a, "__format__", 1, 2) < 0) return VAL_ERR;
+  Str *spec = NULL;
+  if (a->npos == 2 && !(spec = arg_str(vm, a->pos[1], "__format__"))) return VAL_ERR;
+  return val_format(vm, a->pos[0], spec);
+}
+
+static void add_missing(VM *vm, Class *cls, const MethodDef *defs, size_t n) {
+  for (size_t i = 0; i < n; i++) {
+    Value have = class_lookup_cstr(cls, defs[i].name);
+    if (!val_is_err(have) && !val_is_none(have)) {
+      /* inherited from object is fine to shadow; a type's own definition is kept */
+      Value own = dict_get_cstr(cls->dict, defs[i].name);
+      if (!val_is_err(own)) continue;
+    }
+    register_methods(vm, cls, &defs[i], 1);
+  }
+}
+
+void types_generic_dunders_init(VM *vm) {
+  static const MethodDef arith[] = {
+      {"__add__", gd_add}, {"__radd__", gd_radd}, {"__sub__", gd_sub}, {"__rsub__", gd_rsub}, {"__mul__", gd_mul},
+      {"__rmul__", gd_rmul}, {"__truediv__", gd_truediv}, {"__rtruediv__", gd_rtruediv},
+      {"__floordiv__", gd_floordiv}, {"__rfloordiv__", gd_rfloordiv}, {"__mod__", gd_mod}, {"__rmod__", gd_rmod},
+      {"__pow__", gd_pow}, {"__rpow__", gd_rpow}, {"__lshift__", gd_lshift}, {"__rlshift__", gd_rlshift},
+      {"__rshift__", gd_rshift}, {"__rrshift__", gd_rrshift}, {"__and__", gd_and}, {"__rand__", gd_rand},
+      {"__or__", gd_or}, {"__ror__", gd_ror}, {"__xor__", gd_xor}, {"__rxor__", gd_rxor},
+      {"__neg__", gd_neg}, {"__pos__", gd_pos}, {"__invert__", gd_invert},
+  };
+  static const MethodDef cmp[] = {{"__lt__", gd_lt}, {"__le__", gd_le}, {"__gt__", gd_gt}, {"__ge__", gd_ge}};
+  static const MethodDef seqs[] = {{"__len__", gd_len}, {"__getitem__", gd_getitem}, {"__contains__", gd_contains},
+                                   {"__iter__", gd_iter}};
+  static const MethodDef misc[] = {{"__bool__", gd_bool}, {"__format__", gd_format}};
+  static const MethodDef nums[] = {{"__int__", gd_int}, {"__float__", gd_float}};
+  static const MethodDef idx[] = {{"__index__", gd_int}};
+  Class *ordered[] = {vm->int_class, vm->float_class, vm->bool_class, vm->str_class, vm->list_class,
+                      vm->tuple_class, vm->bytes_class, vm->bytearray_class, vm->set_class, vm->frozenset_class};
+  Class *seq_types[] = {vm->str_class, vm->list_class, vm->tuple_class, vm->dict_class, vm->bytes_class,
+                        vm->bytearray_class, vm->set_class, vm->frozenset_class};
+  Class *num_types[] = {vm->int_class, vm->float_class, vm->bool_class};
+  Class *arith_types[] = {vm->int_class, vm->float_class, vm->bool_class, vm->str_class, vm->list_class,
+                          vm->tuple_class, vm->bytes_class, vm->bytearray_class, vm->dict_class, vm->set_class,
+                          vm->frozenset_class};
+  for (size_t i = 0; i < sizeof arith_types / sizeof *arith_types; i++) add_missing(vm, arith_types[i], arith, sizeof arith / sizeof *arith);
+  for (size_t i = 0; i < sizeof ordered / sizeof *ordered; i++) add_missing(vm, ordered[i], cmp, 4);
+  for (size_t i = 0; i < sizeof seq_types / sizeof *seq_types; i++) add_missing(vm, seq_types[i], seqs, 4);
+  for (size_t i = 0; i < sizeof seq_types / sizeof *seq_types; i++) add_missing(vm, seq_types[i], misc, 2);
+  for (size_t i = 0; i < sizeof num_types / sizeof *num_types; i++) {
+    add_missing(vm, num_types[i], misc, 2);
+    add_missing(vm, num_types[i], nums, 2);
+  }
+  add_missing(vm, vm->int_class, idx, 1);
+  add_missing(vm, vm->bool_class, idx, 1);
+}
+
 void types_object_init(VM *vm) {
   static const MethodDef object_defs[] = {{"__init__", o_init}, {"__repr__", o_repr}, {"__str__", o_str},
                                           {"__eq__", o_eq},     {"__ne__", o_ne},     {"__hash__", o_hash},

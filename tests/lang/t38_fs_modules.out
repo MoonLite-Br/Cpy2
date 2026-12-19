@@ -1,0 +1,63 @@
+'/a/b/../c' /a/c ('/a/b/..', 'c') ('/a/b/../c', '') c /a/b/..
+'a//b/./c/' a/b/c ('a//b/./c', '') ('a//b/./c/', '')  a//b/./c
+'//x///y' //x/y ('//x', 'y') ('//x///y', '') y //x
+'' . ('', '') ('', '')  
+'.' . ('', '.') ('.', '') . 
+'..' .. ('', '..') ('..', '') .. 
+'../..' ../.. ('..', '..') ('../..', '') .. ..
+'/..' / ('/', '..') ('/..', '') .. /
+'a/../..' .. ('a/..', '..') ('a/../..', '') .. a/..
+'/' / ('/', '') ('/', '')  /
+/c/d a/b x ('.bashrc', '') ('a.b/c', '') ('x.', '.y')
+../b/c . /usr/l /usr
+True /a x~ $NOPE_Q ${NOPE_Q} $
+True True True False ['a.py', 'c.py'] False True True
+['a.txt'] ['a.txt', 'd/c.txt', 'd/e/f/y.txt'] ['d/c.txt', 'd/e']
+['d/e'] [] ['b.py', 'd/e/x.py'] a[*]b[[]c]
+/ ['.hid.txt', 'a.txt', 'b.py']
+/d ['c.txt']
+/d/e ['x.py']
+/d/e/f ['y.txt']
+True
+['c.txt', 'e/f/y.txt']
+a.txt True
+True False
+same file
+exists True
+False True None True
+[('lstat', '/missing', 'FileNotFoundError')]
+y.txt 2 5 True 5 True True
+1000.0 2000.0 2000000000000 2000 10 True
+7
+True False 5 True True
+5 None
+b'hel' 5 b'' 5
+b'pipe'
+FileNotFoundError ENOENT /nope
+FileExistsError EEXIST /d
+OSError ENOTEMPTY /d
+NotADirectoryError ENOTDIR /y.txt
+FileNotFoundError ENOENT /nope
+IsADirectoryError EISDIR /d
+OSError EINVAL /y.txt
+FileExistsError EEXIST /d
+True b'a' b dflt True True posix / : True
+v v v None
+2 17 ENOENT No such file or directory 493 drwxr-xr-x True True
+True
+False
+True True x
+False
+True True
+b'abc'
+True tmp True
+l1
+ l2
+  6
+['l1\n', 'l2\n'] l1
+l2
+
+[b'ab\n', b'cd'] 5
+b'aZZZd'
+b'aZ'
+'a-b\ntail'

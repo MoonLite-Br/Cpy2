@@ -1,0 +1,253 @@
+"""zlib - compression compatible with gzip, built on the DEFLATE engine in the interpreter."""
+
+import _zlib
+
+__all__ = ['compress', 'decompress', 'compressobj', 'decompressobj', 'crc32', 'adler32', 'error', 'MAX_WBITS',
+           'DEFLATED', 'DEF_MEM_LEVEL', 'DEF_BUF_SIZE', 'ZLIB_VERSION', 'ZLIB_RUNTIME_VERSION']
+
+ZLIB_VERSION = '1.3.1'
+ZLIB_RUNTIME_VERSION = '1.3.1'
+MAX_WBITS = 15
+DEFLATED = 8
+DEF_MEM_LEVEL = 8
+DEF_BUF_SIZE = 16384
+Z_NO_COMPRESSION = 0
+Z_BEST_SPEED = 1
+Z_BEST_COMPRESSION = 9
+Z_DEFAULT_COMPRESSION = -1
+Z_FILTERED = 1
+Z_HUFFMAN_ONLY = 2
+Z_RLE = 3
+Z_FIXED = 4
+Z_DEFAULT_STRATEGY = 0
+Z_NO_FLUSH = 0
+Z_PARTIAL_FLUSH = 1
+Z_SYNC_FLUSH = 2
+Z_FULL_FLUSH = 3
+Z_FINISH = 4
+Z_BLOCK = 5
+Z_TREES = 6
+
+crc32 = _zlib.crc32
+adler32 = _zlib.adler32
+
+
+class error(Exception):
+    pass
+
+
+def _check_bytes(data):
+    if not isinstance(data, (bytes, bytearray)):
+        raise TypeError("a bytes-like object is required, not '%s'" % type(data).__name__)
+    return data
+
+
+def _framing(wbits):
+    """-> (kind, window bits): kind is 'raw', 'zlib' or 'gzip'."""
+    if 9 <= wbits <= 15:
+        return 'zlib', wbits
+    if -15 <= wbits <= -9:
+        return 'raw', -wbits
+    if 25 <= wbits <= 31:
+        return 'gzip', wbits - 16
+    raise ValueError("Invalid initialization option")
+
+
+def _header(kind, wbits, level):
+    if kind == 'raw':
+        return b''
+    if kind == 'zlib':
+        if level < 2 and level != -1:
+            flags = 0
+        elif level < 6 and level != -1:
+            flags = 1
+        elif level == 6 or level == -1:
+            flags = 2
+        else:
+            flags = 3
+        h = ((8 + ((wbits - 8) << 4)) << 8) | (flags << 6)
+        h += 31 - h % 31
+        return bytes([h >> 8, h & 255])
+    xfl = 2 if level == 9 else (4 if 0 <= level < 2 else 0)
+    return bytes([0x1f, 0x8b, 8, 0, 0, 0, 0, 0, xfl, 3])
+
+
+def _trailer(kind, adler, crc, total):
+    if kind == 'zlib':
+        return adler.to_bytes(4, 'big')
+    if kind == 'gzip':
+        return crc.to_bytes(4, 'little') + (total & 0xffffffff).to_bytes(4, 'little')
+    return b''
+
+
+def _check_level(level):
+    if not isinstance(level, int):
+        raise TypeError("'%s' object cannot be interpreted as an integer" % type(level).__name__)
+    if level < -1 or level > 9:
+        raise error("Bad compression level")
+
+
+def compress(data, /, level=-1, wbits=15):
+    _check_bytes(data)
+    _check_level(level)
+    try:
+        kind, wb = _framing(wbits)
+    except ValueError:
+        raise error("Bad compression level")
+    if wb == 8:
+        wb = 9
+    body = _zlib.deflate_raw(data, level, wb, 8, 0, 1)
+    return _header(kind, wb, level) + body + _trailer(kind, _zlib.adler32(data), _zlib.crc32(data), len(data))
+
+
+_ERRMSG = {-3: "Error -3 while decompressing data: %s", -5: "Error -5 while decompressing data: %s"}
+
+
+def _raise_inflate(status, msg):
+    if msg == 'need dictionary':
+        raise error("Error 2 while decompressing data")
+    raise error("Error -3 while decompressing data: " + msg)
+
+
+def decompress(data, /, wbits=15, bufsize=16384):
+    _check_bytes(data)
+    if bufsize < 0:
+        raise ValueError("bufsize must be non-negative")
+    if not (wbits == 0 or 8 <= wbits <= 15 or -15 <= wbits <= -8 or 24 <= wbits <= 31 or 40 <= wbits <= 47):
+        raise error("Error -2 while preparing to decompress data: inconsistent stream state")
+    status, out, used, msg = _zlib.inflate(data, wbits)
+    if status == 0:
+        return out
+    if status == 1:
+        raise error("Error -5 while decompressing data: incomplete or truncated stream")
+    _raise_inflate(status, msg)
+
+
+class _Compress:
+    def __init__(self, level, wbits, mem_level, strategy):
+        self._level = level
+        self._kind, self._wbits = _framing(wbits)
+        if self._wbits == 8:
+            self._wbits = 9
+        self._mem = mem_level
+        self._strategy = strategy
+        self._buf = bytearray()
+        self._started = False
+        self._finished = False
+        self._adler = 1
+        self._crc = 0
+        self._total = 0
+
+    def _head(self):
+        if self._started:
+            return b''
+        self._started = True
+        return _header(self._kind, self._wbits, self._level)
+
+    def compress(self, data, /):
+        _check_bytes(data)
+        if self._finished:
+            raise error("Error -2 while compressing data: inconsistent stream state")
+        self._buf += data
+        self._adler = _zlib.adler32(data, self._adler)
+        self._crc = _zlib.crc32(data, self._crc)
+        self._total += len(data)
+        return self._head()
+
+    def flush(self, mode=Z_FINISH, /):
+        if self._finished:
+            if mode == Z_FINISH:
+                raise error("Error -2 while flushing: inconsistent stream state")
+            return b''
+        if mode == Z_NO_FLUSH:
+            return b''
+        out = self._head()
+        data = bytes(self._buf)
+        self._buf = bytearray()
+        if mode == Z_FINISH:
+            out += _zlib.deflate_raw(data, self._level, self._wbits, self._mem, self._strategy, 1)
+            out += _trailer(self._kind, self._adler, self._crc, self._total)
+            self._finished = True
+        else:
+            out += _zlib.deflate_raw(data, self._level, self._wbits, self._mem, self._strategy, 0)
+        return out
+
+    def copy(self):
+        other = _Compress(self._level, 15, self._mem, self._strategy)
+        other.__dict__.update(self.__dict__)
+        other._buf = bytearray(self._buf)
+        return other
+
+
+def compressobj(level=-1, method=DEFLATED, wbits=15, memLevel=DEF_MEM_LEVEL, strategy=Z_DEFAULT_STRATEGY, zdict=None):
+    _check_level(level)
+    if method != DEFLATED:
+        raise ValueError("Invalid initialization option")
+    if not 1 <= memLevel <= 9:
+        raise ValueError("Invalid initialization option")
+    if not 0 <= strategy <= 4:
+        raise ValueError("Invalid initialization option")
+    if zdict is not None:
+        raise error("Error -2 while setting zdict: preset dictionaries are not supported")
+    _framing(wbits)
+    return _Compress(level, wbits, memLevel, strategy)
+
+
+class _Decompress:
+    def __init__(self, wbits):
+        self._wbits = wbits
+        self._buf = bytearray()
+        self._emitted = 0
+        self._pending = b''
+        self.unused_data = b''
+        self.unconsumed_tail = b''
+        self._done = False
+        self.eof = False
+        self.needs_input = True
+
+    def decompress(self, data, /, max_length=0):
+        _check_bytes(data)
+        if max_length < 0:
+            raise ValueError("max_length must be non-negative")
+        if self._done:
+            self.unused_data += data
+            data = b''
+        else:
+            self._buf += data
+            status, out, used, msg = _zlib.inflate(bytes(self._buf), self._wbits)
+            if status == -1:
+                _raise_inflate(status, msg)
+            self._pending += out[self._emitted:]
+            self._emitted = len(out)
+            if status == 0:
+                self._done = True
+                self.unused_data = bytes(self._buf[used:])
+                self._buf = bytearray()
+        if max_length and len(self._pending) > max_length:
+            res = self._pending[:max_length]
+            self._pending = self._pending[max_length:]
+        else:
+            res = self._pending
+            self._pending = b''
+        self.eof = self._done and not self._pending
+        self.needs_input = not self._done and not self._pending
+        return res
+
+    def flush(self, length=16384, /):
+        res = self._pending
+        self._pending = b''
+        return res
+
+    def copy(self):
+        other = _Decompress(self._wbits)
+        other.__dict__.update(self.__dict__)
+        other._buf = bytearray(self._buf)
+        return other
+
+
+def decompressobj(wbits=MAX_WBITS, zdict=None):
+    if zdict is not None:
+        raise error("Error -2 while setting zdict: preset dictionaries are not supported")
+    if not (wbits == 0 or 8 <= wbits <= 15 or -15 <= wbits <= -8 or 24 <= wbits <= 31 or 40 <= wbits <= 47):
+        raise ValueError("Invalid initialization option")
+    return _Decompress(wbits)

@@ -1,0 +1,54 @@
+import zlib
+data = (b'The quick brown fox jumps over the lazy dog. ' * 300) + bytes(range(256)) * 12 + b'\x00' * 3000
+print(len(data), zlib.crc32(data), zlib.adler32(data), zlib.crc32(b'more', 7), zlib.adler32(b'more', 9), zlib.crc32(b'', 5))
+# every level and framing must round-trip
+for lv in range(-1, 10):
+    print(lv, zlib.decompress(zlib.compress(data, lv)) == data, zlib.decompress(zlib.compress(b'', lv)))
+for wb in (9, 10, 15, -9, -15, 25, 31):
+    print(wb, zlib.decompress(zlib.compress(data, 6, wb), wb) == data)
+print(zlib.decompress(zlib.compress(data, 6, 31), 47) == data, zlib.decompress(zlib.compress(data), 47) == data,
+      zlib.decompress(zlib.compress(data), 0) == data)
+# tiny inputs are identical across implementations
+for d in (b'', b'a', b'hello', b'hi hi hi hi'):
+    print(zlib.compress(d).hex(), zlib.compress(d, 0).hex(), zlib.compress(d, wbits=31).hex(), zlib.compress(d, 6, -15).hex())
+# streaming compression
+c = zlib.compressobj(6)
+parts = [c.compress(data[i:i + 1000]) for i in range(0, len(data), 1000)]
+parts.append(c.flush())
+print(zlib.decompress(b''.join(parts)) == data)
+c = zlib.compressobj(9, zlib.DEFLATED, 31)
+blob = c.compress(data) + c.flush()
+print(blob[:4].hex(), zlib.decompress(blob, 31) == data)
+c = zlib.compressobj()
+a = c.compress(b'abc') + c.flush(zlib.Z_SYNC_FLUSH)
+d = zlib.decompressobj()
+print(d.decompress(a), d.eof)
+b = c.compress(b'def') + c.flush()
+print(d.decompress(b), d.eof, d.unused_data)
+# streaming decompression
+blob = zlib.compress(data) + b'trailing'
+d = zlib.decompressobj()
+out = b''
+for i in range(0, len(blob), 97):
+    out += d.decompress(blob[i:i + 97])
+print(out == data, d.eof, d.unused_data, d.flush())
+d = zlib.decompressobj()
+out = d.decompress(zlib.compress(data), 100)
+print(len(out), d.eof)
+while not d.eof:
+    out += d.decompress(d.unconsumed_tail, 5000)
+print(out == data)
+# errors
+for bad in (b'junk', zlib.compress(b'hello')[:-1], zlib.compress(b'hello')[:-4] + b'\0\0\0\0', b'\x78\x9c\x07\x00',
+            b'\x78\x9c\x00\x00\x00\x00\x00', b'\x78\x9c\xfd\xff', b'', b'\x78'):
+    try:
+        print(zlib.decompress(bad))
+    except zlib.error as e:
+        print('error:', e)
+for f in (lambda: zlib.compress('x'), lambda: zlib.compress(b'x', 10), lambda: zlib.compress(b'x', wbits=40),
+          lambda: zlib.decompress(b'x', 99), lambda: zlib.compressobj(1, 9)):
+    try:
+        f()
+    except Exception as e:
+        print(type(e).__name__, e)
+print(zlib.decompress(zlib.compress(b'x' * 100000)) == b'x' * 100000, zlib.MAX_WBITS, zlib.DEFLATED, zlib.Z_BEST_COMPRESSION)

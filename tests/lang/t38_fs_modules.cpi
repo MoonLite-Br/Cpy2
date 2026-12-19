@@ -1,0 +1,82 @@
+import os, io, stat, shutil, tempfile, fnmatch, glob, errno, posixpath
+
+# posixpath
+for p in ['/a/b/../c', 'a//b/./c/', '//x///y', '', '.', '..', '../..', '/..', 'a/../..', '/']:
+    print(repr(p), posixpath.normpath(p), posixpath.split(p), posixpath.splitext(p), posixpath.basename(p), posixpath.dirname(p))
+print(posixpath.join('a', 'b', '/c', 'd'), posixpath.join('a/', 'b'), posixpath.join('', 'x'), posixpath.splitext('.bashrc'), posixpath.splitext('a.b/c'), posixpath.splitext('x..y'))
+print(posixpath.relpath('/a/b/c', '/a/d'), posixpath.relpath('/a', '/a'), posixpath.commonprefix(['/usr/lib', '/usr/local']), posixpath.commonpath(['/usr/lib', '/usr/local/x']))
+print(posixpath.isabs('/x'), posixpath.abspath('/a/./b/..'), posixpath.expanduser('x~'), posixpath.expandvars('$NOPE_Q ${NOPE_Q} $'))
+# fnmatch / glob
+print(fnmatch.fnmatch('abc.txt', '*.txt'), fnmatch.fnmatch('abc.txt', 'a?c.*'), fnmatch.fnmatch('abc', '[a-b]bc'), fnmatch.fnmatch('abc', '[!a]bc'),
+      fnmatch.filter(['a.py', 'b.pyc', 'c.py'], '*.py'), fnmatch.fnmatchcase('A', 'a'), fnmatch.fnmatch('a[', 'a['), fnmatch.fnmatch('a.b', 'a.b'))
+T = tempfile.mkdtemp(prefix='cpy_t38_')
+os.makedirs(T + '/d/e/f')
+for n in ['a.txt', 'b.py', 'd/c.txt', 'd/e/x.py', 'd/e/f/y.txt', '.hid.txt']:
+    with open(T + '/' + n, 'w') as fh:
+        fh.write(n)
+rel = lambda l: sorted(x[len(T) + 1:] for x in l)
+print(rel(glob.glob(T + '/*.txt')), rel(glob.glob(T + '/**/*.txt', recursive=True)), rel(glob.glob(T + '/d/*')))
+print(rel(glob.glob(T + '/*/e')), glob.glob('*.nope_xyz'), sorted(glob.glob('**/*.py', root_dir=T, recursive=True)), glob.escape('a*b[c]'))
+# walk
+for root, dirs, files in os.walk(T):
+    dirs.sort()
+    print(root[len(T):] or '/', sorted(files))
+print([r[len(T):] for r, d, f in os.walk(T, topdown=False)][:3] == ['/d/e/f', '/d/e', '/d'])
+# shutil
+shutil.copytree(T + '/d', T + '/d2', ignore=shutil.ignore_patterns('*.py'))
+print(sorted(os.path.relpath(os.path.join(r, f), T + '/d2') for r, ds, fs in os.walk(T + '/d2') for f in fs))
+shutil.copy(T + '/a.txt', T + '/d2/a_copy.txt')
+shutil.copy2(T + '/a.txt', T + '/a2.txt')
+print(open(T + '/d2/a_copy.txt').read(), os.stat(T + '/a2.txt').st_mtime_ns == os.stat(T + '/a.txt').st_mtime_ns)
+print(shutil.move(T + '/a2.txt', T + '/d2') == T + '/d2/a2.txt', os.path.exists(T + '/a2.txt'))
+try:
+    shutil.copyfile(T + '/a.txt', T + '/a.txt')
+except shutil.SameFileError as e:
+    print('same file')
+try:
+    shutil.copytree(T + '/d', T + '/d2')
+except FileExistsError as e:
+    print('exists', e.errno == errno.EEXIST)
+shutil.rmtree(T + '/d2')
+print(os.path.exists(T + '/d2'), shutil.which('sh') is not None, shutil.which('no_such_cmd_xyz'), shutil.disk_usage('/').total > 0)
+errs = []
+shutil.rmtree(T + '/missing', onerror=lambda f, p, e: errs.append((f.__name__, p[len(T):], e[0].__name__)))
+print(errs)
+shutil.rmtree(T + '/missing', ignore_errors=True)
+# os functions
+os.rename(T + '/a.txt', T + '/z.txt'); os.replace(T + '/z.txt', T + '/y.txt')
+os.symlink('y.txt', T + '/ln'); os.link(T + '/y.txt', T + '/hl')
+st = os.stat(T + '/y.txt')
+print(os.readlink(T + '/ln'), st.st_nlink, st.st_size, os.path.samefile(T + '/ln', T + '/y.txt'), os.lstat(T + '/ln').st_size, stat.S_ISLNK(os.lstat(T + '/ln').st_mode), os.path.realpath(T + '/ln') == os.path.realpath(T + '/y.txt'))
+os.utime(T + '/y.txt', (1000, 2000)); st = os.stat(T + '/y.txt'); print(st.st_atime, st.st_mtime, st.st_mtime_ns, st[8], len(st), st.st_mode == st[0])
+os.utime(T + '/y.txt', ns=(5, 7)); print(os.stat(T + '/y.txt').st_mtime_ns)
+print(os.access(T + '/y.txt', os.R_OK), os.access(T + '/nope', os.F_OK), os.path.getsize(T + '/y.txt'), os.path.isfile(T + '/ln'), os.path.lexists(T + '/ln'))
+fd = os.open(T + '/raw.bin', os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+print(os.write(fd, b'hello'), os.fsync(fd)); os.close(fd)
+fd = os.open(T + '/raw.bin', os.O_RDONLY); print(os.read(fd, 3), os.lseek(fd, 0, os.SEEK_END), os.read(fd, 9), os.fstat(fd).st_size); os.close(fd)
+r, w = os.pipe(); os.write(w, b'pipe'); os.close(w); print(os.read(r, 10)); os.close(r)
+for f in (lambda: os.stat(T + '/nope'), lambda: os.mkdir(T + '/d'), lambda: os.rmdir(T + '/d'), lambda: os.listdir(T + '/y.txt'), lambda: os.open(T + '/nope', os.O_RDONLY),
+          lambda: os.remove(T + '/d'), lambda: os.readlink(T + '/y.txt'), lambda: os.makedirs(T + '/d')):
+    try:
+        f()
+    except OSError as e:
+        print(type(e).__name__, errno.errorcode[e.errno], e.filename[len(T):] if e.filename else None)
+print(os.fspath(T) == T, os.fsencode('a'), os.fsdecode(b'b'), os.getenv('NOPE_Q', 'dflt'), 'PATH' in os.environ, os.cpu_count() >= 1, os.name, os.sep, os.pathsep, os.linesep == '\n')
+os.environ['CPY_T38'] = 'v'; print(os.getenv('CPY_T38'), os.environ.get('CPY_T38'), os.environ.pop('CPY_T38'), os.getenv('CPY_T38'))
+print(errno.ENOENT, errno.EEXIST, errno.errorcode[2], os.strerror(2), stat.S_IMODE(0o100755), stat.filemode(0o040755), stat.S_ISDIR(0o040755), stat.S_ISREG(0o100644))
+# tempfile
+with tempfile.TemporaryDirectory() as td:
+    print(os.path.isdir(td))
+print(os.path.exists(td))
+with tempfile.NamedTemporaryFile('w', suffix='.txt', dir=T) as nf:
+    nf.write('x'); nf.flush(); print(nf.name.endswith('.txt'), os.path.exists(nf.name), open(nf.name).read())
+print(os.path.exists(nf.name))
+fd, p = tempfile.mkstemp(dir=T, prefix='q'); os.close(fd); print(os.path.basename(p).startswith('q'), os.path.dirname(p) == T)
+tf = tempfile.TemporaryFile(); tf.write(b'abc'); tf.seek(0); print(tf.read()); tf.close()
+print(tempfile.gettempdir() != '', tempfile.gettempprefix(), os.path.dirname(tempfile.mkdtemp(dir=T)) == T)
+# io
+sio = io.StringIO('l1\nl2\n'); print(sio.readline(), sio.read(), sio.read(), sio.tell()); sio.seek(0); print(list(sio), sio.getvalue())
+bio = io.BytesIO(b'ab\ncd'); print(bio.readlines(), bio.tell()); bio.seek(1); bio.write(b'ZZZ'); print(bio.getvalue()); bio.truncate(2); print(bio.getvalue())
+with io.StringIO() as s2:
+    print('a', 'b', sep='-', file=s2); s2.write('tail'); print(repr(s2.getvalue()))
+shutil.rmtree(T)

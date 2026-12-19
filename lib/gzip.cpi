@@ -1,0 +1,242 @@
+"""gzip - read and write gzip files (RFC 1952). Data is buffered in memory: read mode decompresses on open,
+write mode compresses when the file is closed."""
+
+import io
+import os
+import struct
+import time
+import zlib
+
+__all__ = ['BadGzipFile', 'GzipFile', 'open', 'compress', 'decompress']
+
+READ, WRITE = 1, 2
+_FTEXT, _FHCRC, _FEXTRA, _FNAME, _FCOMMENT = 1, 2, 4, 8, 16
+
+_open = open
+
+
+class BadGzipFile(OSError):
+    pass
+
+
+def _parse_header(data, pos):
+    """Parses a member header at pos; returns (position of deflate data, name or None)."""
+    if len(data) - pos < 10:
+        raise EOFError('Compressed file ended before the end-of-stream marker was reached')
+    if data[pos:pos + 2] != b'\x1f\x8b':
+        raise BadGzipFile('Not a gzipped file (%r)' % bytes(data[pos:pos + 2]))
+    if data[pos + 2] != 8:
+        raise BadGzipFile('Unknown compression method')
+    flag = data[pos + 3]
+    p = pos + 10
+    if flag & _FEXTRA:
+        if len(data) < p + 2:
+            raise EOFError('Compressed file ended before the end-of-stream marker was reached')
+        xlen = data[p] | (data[p + 1] << 8)
+        p += 2 + xlen
+    name = None
+    if flag & _FNAME:
+        end = data.find(b'\x00', p)
+        if end < 0:
+            raise EOFError('Compressed file ended before the end-of-stream marker was reached')
+        name = bytes(data[p:end]).decode('latin-1')
+        p = end + 1
+    if flag & _FCOMMENT:
+        end = data.find(b'\x00', p)
+        if end < 0:
+            raise EOFError('Compressed file ended before the end-of-stream marker was reached')
+        p = end + 1
+    if flag & _FHCRC:
+        p += 2
+    return p, name
+
+
+def decompress(data):
+    data = bytes(data)
+    out = []
+    pos = 0
+    while pos < len(data):
+        if data[pos:pos + 1] == b'\x00' and not any(data[pos:]):
+            break  # trailing zero padding
+        p, _ = _parse_header(data, pos)
+        d = zlib.decompressobj(-15)
+        try:
+            chunk = d.decompress(data[p:])
+        except zlib.error as e:
+            raise BadGzipFile(str(e))
+        if not d.eof:
+            raise EOFError('Compressed file ended before the end-of-stream marker was reached')
+        rest = d.unused_data
+        if len(rest) < 8:
+            raise EOFError('Compressed file ended before the end-of-stream marker was reached')
+        crc, size = struct.unpack('<II', rest[:8])
+        if crc != zlib.crc32(chunk):
+            raise BadGzipFile('CRC check failed %s != %s' % (hex(crc), hex(zlib.crc32(chunk))))
+        if size != (len(chunk) & 0xffffffff):
+            raise BadGzipFile('Incorrect length of data produced')
+        out.append(chunk)
+        pos = len(data) - len(rest) + 8
+    return b''.join(out)
+
+
+def _member(data, level, mtime, name=None):
+    flag = _FNAME if name else 0
+    xfl = 2 if level == 9 else 4 if level == 1 else 0
+    head = struct.pack('<BBBBLBB', 0x1f, 0x8b, 8, flag, int(mtime) & 0xffffffff, xfl, 255)
+    if name:
+        head += name.encode('latin-1', 'replace') + b'\x00'
+    c = zlib.compressobj(level, zlib.DEFLATED, -15)
+    body = c.compress(data) + c.flush()
+    return head + body + struct.pack('<II', zlib.crc32(data), len(data) & 0xffffffff)
+
+
+def compress(data, compresslevel=9, *, mtime=None):
+    return _member(bytes(data), compresslevel, time.time() if mtime is None else mtime)
+
+
+class GzipFile(io.BytesIO):
+    myfileobj = None
+
+    def __init__(self, filename=None, mode=None, compresslevel=9, fileobj=None, mtime=None):
+        if mode and ('t' in mode or 'U' in mode):
+            raise ValueError('Invalid mode: %r' % (mode,))
+        if mode and 'b' not in mode:
+            mode += 'b'
+        if fileobj is None:
+            fileobj = self.myfileobj = _open(filename, mode or 'rb')
+        if filename is None:
+            filename = getattr(fileobj, 'name', '')
+            if not isinstance(filename, (str, bytes)):
+                filename = ''
+        else:
+            filename = os.fspath(filename)
+        if mode is None:
+            mode = getattr(fileobj, 'mode', 'rb')
+        if mode.startswith('r'):
+            self._gmode = READ
+        elif mode.startswith(('w', 'a', 'x')):
+            self._gmode = WRITE
+        else:
+            raise ValueError('Invalid mode: {!r}'.format(mode))
+        self.name = filename
+        self.mode = self._gmode
+        self.fileobj = fileobj
+        self.compresslevel = compresslevel
+        self.mtime = mtime
+        self._level = compresslevel
+        if self._gmode == READ:
+            raw = fileobj.read()
+            io.BytesIO.__init__(self, decompress(raw) if raw else b'')
+            self._pos = 0
+            if raw:
+                _, hdr = _parse_header(raw, 0)
+                self.name = hdr or self.name
+        else:
+            io.BytesIO.__init__(self)
+        self._finished = False
+
+    @property
+    def filename(self):
+        return self.name
+
+    def writable(self):
+        self._checkClosed()
+        return self._gmode == WRITE
+
+    def readable(self):
+        self._checkClosed()
+        return self._gmode == READ
+
+    def write(self, data):
+        self._checkClosed()
+        if self._gmode != WRITE:
+            raise OSError(9, 'write() on read-only GzipFile object')
+        return io.BytesIO.write(self, bytes(data))
+
+    def peek(self, n):
+        pos = self._pos
+        out = self.read(n)
+        self._pos = pos
+        return out
+
+    def rewind(self):
+        self._pos = 0
+
+    def flush(self, zlib_mode=None):
+        self._checkClosed()
+
+    def close(self):
+        if self._closed:
+            return
+        try:
+            if self._gmode == WRITE and not self._finished:
+                self._finished = True
+                base = os.path.basename(self.name) if isinstance(self.name, str) else ''
+                if base.endswith('.gz'):
+                    base = base[:-3]
+                mtime = time.time() if self.mtime is None else self.mtime
+                self.fileobj.write(_member(bytes(self._data), self._level, mtime, base or None))
+        finally:
+            io.BytesIO.close(self)
+            fo = self.fileobj
+            self.fileobj = None
+            if self.myfileobj is not None:
+                self.myfileobj.close()
+                self.myfileobj = None
+            elif fo is not None and self._gmode == WRITE:
+                pass
+
+
+class _TextWriter(io.IOBase):
+    def __init__(self, gz, encoding, errors, newline):
+        self._gz = gz
+        self.encoding = encoding or 'utf-8'
+        self.errors = errors or 'strict'
+        self._nl = newline
+
+    @property
+    def closed(self):
+        return self._gz.closed
+
+    @property
+    def name(self):
+        return self._gz.name
+
+    def write(self, s):
+        if not isinstance(s, str):
+            raise TypeError('write() argument must be str, not %s' % type(s).__name__)
+        self._gz.write(s.encode(self.encoding, self.errors))
+        return len(s)
+
+    def writable(self):
+        return True
+
+    def readable(self):
+        return False
+
+    def close(self):
+        self._gz.close()
+
+
+def open(filename, mode='rb', compresslevel=9, encoding=None, errors=None, newline=None):
+    if 't' in mode:
+        if 'b' in mode:
+            raise ValueError('Invalid mode: %r' % (mode,))
+    elif encoding is not None or errors is not None or newline is not None:
+        raise ValueError("Argument 'encoding' not supported in binary mode")
+    gz_mode = mode.replace('t', '')
+    if isinstance(filename, (str, bytes)) or hasattr(filename, '__fspath__'):
+        binary = GzipFile(filename, gz_mode, compresslevel)
+    elif hasattr(filename, 'read') or hasattr(filename, 'write'):
+        binary = GzipFile(None, gz_mode, compresslevel, filename)
+    else:
+        raise TypeError('filename must be a str or bytes object, or a file')
+    if 't' not in mode:
+        return binary
+    if mode.startswith('r'):
+        text = binary.read().decode(encoding or 'utf-8', errors or 'strict')
+        if newline is None or newline == '':
+            text = text.replace('\r\n', '\n').replace('\r', '\n') if newline is None else text
+        binary.close()
+        return io.StringIO(text, newline=newline if newline is not None else '\n')
+    return _TextWriter(binary, encoding, errors, newline)

@@ -101,11 +101,24 @@ Value float_from_str(VM *vm, Str *s) {
 
 /* ---- int ---- */
 
+static Value int_new_impl(VM *vm, const CallArgs *a, Value x);
+
+/* int(b'12') parses bytes like a str; everything else goes straight to int_new_impl. */
 static Value int_new_fn(VM *vm, const CallArgs *a) {
+  if (a->npos >= 2 && val_is_bytes_like(a->pos[1])) {
+    Bytes *b = as_bytes(a->pos[1]);
+    Value s = str_new((const char *)b->data, b->len);
+    Value r = int_new_impl(vm, a, s);
+    val_decref(s);
+    return r;
+  }
+  return int_new_impl(vm, a, a->npos >= 2 ? a->pos[1] : VAL_NONE);
+}
+
+static Value int_new_impl(VM *vm, const CallArgs *a, Value x) {
   size_t n = a->npos - 1;
   Value basev = args_get(a, 2, "base");
   if (n == 0) return val_int(0);
-  Value x = a->pos[1];
   int64_t base = 10;
   bool has_base = !val_is_err(basev);
   if (has_base) {
@@ -326,6 +339,13 @@ static Value i_from_bytes(VM *vm, const CallArgs *a) {  /* classmethod: pos[0] i
 static Value float_new_fn(VM *vm, const CallArgs *a) {
   if (a->npos == 1) return val_float(0.0);
   Value x = a->pos[1];
+  if (val_is_bytes_like(x)) {
+    Bytes *b = as_bytes(x);
+    Value sv = str_new((const char *)b->data, b->len);
+    Value r = float_from_str(vm, as_str(sv));
+    val_decref(sv);
+    return r;
+  }
   if (x.tag == V_FLOAT) return x;
   if (x.tag == V_INT || x.tag == V_BOOL) return val_float((double)x.u.i);
   if (val_is_obj(x, K_BIGINT)) {

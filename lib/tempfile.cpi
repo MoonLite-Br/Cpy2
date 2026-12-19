@@ -1,0 +1,261 @@
+"""tempfile - temporary files and directories."""
+
+import os
+import io
+
+__all__ = ['NamedTemporaryFile', 'TemporaryFile', 'SpooledTemporaryFile', 'TemporaryDirectory', 'mkstemp', 'mkdtemp',
+           'mktemp', 'TMP_MAX', 'gettempprefix', 'tempdir', 'gettempdir', 'gettempprefixb', 'gettempdirb']
+
+TMP_MAX = 10000
+template = "tmp"
+tempdir = None
+_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789_"
+
+
+def gettempprefix():
+    return template
+
+
+def gettempprefixb():
+    return template.encode()
+
+
+def _candidate_tempdir_list():
+    dirlist = []
+    for envname in 'TMPDIR', 'TEMP', 'TMP':
+        d = os.environ.get(envname)
+        if d:
+            dirlist.append(d)
+    prefix = os.environ.get('PREFIX')
+    if prefix:
+        dirlist.append(os.path.join(prefix, 'tmp'))
+    dirlist.extend(['/tmp', '/var/tmp', '/usr/tmp'])
+    try:
+        dirlist.append(os.getcwd())
+    except OSError:
+        dirlist.append(os.curdir)
+    return dirlist
+
+
+def _writable_dir(d):
+    try:
+        if not os.path.isdir(d):
+            return False
+        name = os.path.join(d, 'cpy2-probe-' + _names())
+        fd = os.open(name, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600)
+        os.close(fd)
+        os.unlink(name)
+        return True
+    except OSError:
+        return False
+
+
+def gettempdir():
+    global tempdir
+    if tempdir is None:
+        for d in _candidate_tempdir_list():
+            d = os.path.abspath(d)
+            if _writable_dir(d):
+                tempdir = d
+                break
+        else:
+            raise FileNotFoundError(2, "No usable temporary directory found in %s" % _candidate_tempdir_list())
+    return tempdir
+
+
+def gettempdirb():
+    return gettempdir().encode()
+
+
+def _names():
+    return ''.join([_CHARS[b % 37] for b in os.urandom(8)])
+
+
+def _prepare(suffix, prefix, dir):
+    if suffix is None:
+        suffix = ''
+    if prefix is None:
+        prefix = template
+    if dir is None:
+        dir = gettempdir()
+    return os.fspath(prefix), os.fspath(suffix), os.fspath(dir)
+
+
+def _mkstemp_inner(dir, pre, suf, flags):
+    for seq in range(TMP_MAX):
+        file = os.path.join(dir, pre + _names() + suf)
+        try:
+            fd = os.open(file, flags, 0o600)
+        except FileExistsError:
+            continue
+        return fd, os.path.abspath(file)
+    raise FileExistsError(17, "No usable temporary file name found")
+
+
+def mkstemp(suffix=None, prefix=None, dir=None, text=False):
+    prefix, suffix, dir = _prepare(suffix, prefix, dir)
+    return _mkstemp_inner(dir, prefix, suffix, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW)
+
+
+def mkdtemp(suffix=None, prefix=None, dir=None):
+    prefix, suffix, dir = _prepare(suffix, prefix, dir)
+    for seq in range(TMP_MAX):
+        file = os.path.join(dir, prefix + _names() + suffix)
+        try:
+            os.mkdir(file, 0o700)
+        except FileExistsError:
+            continue
+        return os.path.abspath(file)
+    raise FileExistsError(17, "No usable temporary directory name found")
+
+
+def mktemp(suffix='', prefix=template, dir=None):
+    if dir is None:
+        dir = gettempdir()
+    for seq in range(TMP_MAX):
+        file = os.path.join(dir, prefix + _names() + suffix)
+        if not os.path.lexists(file):
+            return file
+    raise FileExistsError(17, "No usable temporary filename found")
+
+
+class _TemporaryFileWrapper:
+    def __init__(self, file, name, delete=True):
+        self.file = file
+        self.name = name
+        self.delete = delete
+        self._closed = False
+
+    def __getattr__(self, name):
+        if name == 'file':
+            raise AttributeError(name)
+        return getattr(self.file, name)
+
+    def __enter__(self):
+        self.file.__enter__()
+        return self
+
+    def __exit__(self, exc, value, tb):
+        self.file.__exit__(exc, value, tb)
+        self._cleanup()
+        return None
+
+    def close(self):
+        self.file.close()
+        self._cleanup()
+
+    def _cleanup(self):
+        if not self._closed:
+            self._closed = True
+            if self.delete:
+                try:
+                    os.unlink(self.name)
+                except OSError:
+                    pass
+
+    def __iter__(self):
+        return iter(self.file)
+
+    def write(self, data):
+        return self.file.write(data)
+
+    def read(self, *args):
+        return self.file.read(*args)
+
+    def seek(self, *args):
+        return self.file.seek(*args)
+
+    def tell(self):
+        return self.file.tell()
+
+    def flush(self):
+        return self.file.flush()
+
+
+def NamedTemporaryFile(mode='w+b', buffering=-1, encoding=None, newline=None, suffix=None, prefix=None, dir=None,
+                       delete=True, *, errors=None, delete_on_close=True):
+    prefix, suffix, dir = _prepare(suffix, prefix, dir)
+    fd, name = _mkstemp_inner(dir, prefix, suffix, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW)
+    os.close(fd)
+    file = open(name, mode.replace('x', 'w') if 'x' in mode else mode)
+    return _TemporaryFileWrapper(file, name, delete)
+
+
+def TemporaryFile(mode='w+b', buffering=-1, encoding=None, newline=None, suffix=None, prefix=None, dir=None, *,
+                  errors=None):
+    prefix, suffix, dir = _prepare(suffix, prefix, dir)
+    fd, name = _mkstemp_inner(dir, prefix, suffix, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW)
+    os.close(fd)
+    file = open(name, mode)
+    os.unlink(name)
+    return file
+
+
+class SpooledTemporaryFile(io.IOBase):
+    def __init__(self, max_size=0, mode='w+b', buffering=-1, encoding=None, newline=None, suffix=None, prefix=None,
+                 dir=None, *, errors=None):
+        self._max_size = max_size
+        self._mode = mode
+        self._binary = 'b' in mode
+        self._file = io.BytesIO() if self._binary else io.StringIO()
+        self._rolled = False
+
+    @property
+    def closed(self):
+        return self._file.closed
+
+    def close(self):
+        self._file.close()
+
+    def getvalue(self):
+        return self._file.getvalue()
+
+    def write(self, s):
+        return self._file.write(s)
+
+    def read(self, *args):
+        return self._file.read(*args)
+
+    def readline(self, *args):
+        return self._file.readline(*args)
+
+    def seek(self, *args):
+        return self._file.seek(*args)
+
+    def tell(self):
+        return self._file.tell()
+
+    def truncate(self, size=None):
+        return self._file.truncate(size)
+
+    def flush(self):
+        pass
+
+    def rollover(self):
+        self._rolled = True
+
+    @property
+    def mode(self):
+        return self._mode
+
+
+class TemporaryDirectory:
+    def __init__(self, suffix=None, prefix=None, dir=None, ignore_cleanup_errors=False, *, delete=True):
+        self.name = mkdtemp(suffix, prefix, dir)
+        self._ignore_cleanup_errors = ignore_cleanup_errors
+        self._delete = delete
+
+    def __repr__(self):
+        return "<{} {!r}>".format(self.__class__.__name__, self.name)
+
+    def __enter__(self):
+        return self.name
+
+    def __exit__(self, exc, value, tb):
+        if self._delete:
+            self.cleanup()
+
+    def cleanup(self):
+        if os.path.exists(self.name):
+            import shutil
+            shutil.rmtree(self.name, self._ignore_cleanup_errors)

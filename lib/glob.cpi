@@ -1,0 +1,151 @@
+"""glob - filename pattern expansion."""
+
+import os
+import re
+import fnmatch
+
+__all__ = ['glob', 'iglob', 'escape', 'has_magic']
+
+_magic_check = re.compile('([*?[])')
+
+
+def glob(pathname, *, root_dir=None, dir_fd=None, recursive=False, include_hidden=False):
+    return list(iglob(pathname, root_dir=root_dir, dir_fd=dir_fd, recursive=recursive, include_hidden=include_hidden))
+
+
+def iglob(pathname, *, root_dir=None, dir_fd=None, recursive=False, include_hidden=False):
+    pathname = os.fspath(pathname)
+    if root_dir is not None:
+        root_dir = os.fspath(root_dir)
+    else:
+        root_dir = pathname[:0]
+    it = _iglob(pathname, root_dir, dir_fd, recursive, False, include_hidden)
+    if not pathname or recursive and _isrecursive(pathname[:2]):
+        try:
+            s = next(it)
+            if s:
+                it = _chain((s,), it)
+        except StopIteration:
+            pass
+    return it
+
+
+def _chain(first, rest):
+    for x in first:
+        yield x
+    for x in rest:
+        yield x
+
+
+def _iglob(pathname, root_dir, dir_fd, recursive, dironly, include_hidden):
+    dirname, basename = os.path.split(pathname)
+    if not has_magic(pathname):
+        if basename:
+            if _lexists(_join(root_dir, pathname), dir_fd):
+                yield pathname
+        else:
+            if _isdir(_join(root_dir, dirname), dir_fd):
+                yield pathname
+        return
+    if not dirname:
+        if recursive and _isrecursive(basename):
+            for x in _glob2(root_dir, basename, dir_fd, dironly, include_hidden):
+                yield x
+        else:
+            for x in _glob1(root_dir, basename, dir_fd, dironly, include_hidden):
+                yield x
+        return
+    if dirname != pathname and has_magic(dirname):
+        dirs = _iglob(dirname, root_dir, dir_fd, recursive, True, include_hidden)
+    else:
+        dirs = [dirname]
+    if has_magic(basename):
+        if recursive and _isrecursive(basename):
+            glob_in_dir = _glob2
+        else:
+            glob_in_dir = _glob1
+    else:
+        glob_in_dir = _glob0
+    for dirname in dirs:
+        for name in glob_in_dir(_join(root_dir, dirname), basename, dir_fd, dironly, include_hidden):
+            yield os.path.join(dirname, name)
+
+
+def _glob1(dirname, pattern, dir_fd, dironly, include_hidden):
+    names = _listdir(dirname, dir_fd, dironly)
+    if include_hidden or not _ishidden(pattern):
+        names = [x for x in names if include_hidden or not _ishidden(x)]
+    return fnmatch.filter(names, pattern)
+
+
+def _glob0(dirname, basename, dir_fd, dironly, include_hidden):
+    if basename:
+        if _lexists(_join(dirname, basename), dir_fd):
+            return [basename]
+    else:
+        if _isdir(dirname, dir_fd):
+            return [basename]
+    return []
+
+
+def _glob2(dirname, pattern, dir_fd, dironly, include_hidden):
+    yield pattern[:0]
+    for x in _rlistdir(dirname, dir_fd, dironly, include_hidden):
+        yield x
+
+
+def _listdir(dirname, dir_fd, dironly):
+    try:
+        entries = list(os.scandir(dirname or '.'))
+    except OSError:
+        return []
+    names = []
+    for entry in entries:
+        try:
+            if not dironly or entry.is_dir():
+                names.append(entry.name)
+        except OSError:
+            pass
+    return names
+
+
+def _rlistdir(dirname, dir_fd, dironly, include_hidden):
+    names = _listdir(dirname, dir_fd, dironly)
+    for x in names:
+        if include_hidden or not _ishidden(x):
+            yield x
+            path = _join(dirname, x) if dirname else x
+            for y in _rlistdir(path, dir_fd, dironly, include_hidden):
+                yield _join(x, y)
+
+
+def _lexists(pathname, dir_fd):
+    return os.path.lexists(pathname)
+
+
+def _isdir(pathname, dir_fd):
+    return os.path.isdir(pathname)
+
+
+def _join(dirname, basename):
+    if not dirname or not basename:
+        return dirname or basename
+    return os.path.join(dirname, basename)
+
+
+def has_magic(s):
+    return _magic_check.search(s) is not None
+
+
+def _ishidden(path):
+    return path[:1] == '.'
+
+
+def _isrecursive(pattern):
+    return pattern == '**'
+
+
+def escape(pathname):
+    drive, pathname = os.path.splitdrive(pathname)
+    pathname = _magic_check.sub(r'[\1]', pathname)
+    return drive + pathname

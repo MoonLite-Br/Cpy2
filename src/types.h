@@ -17,6 +17,7 @@ void types_str_init(VM *vm);
 void types_seq_init(VM *vm);
 void types_num_init(VM *vm);
 void types_object_init(VM *vm);
+void types_generic_dunders_init(VM *vm);
 void types_gen_init(VM *vm);
 void types_io_init(VM *vm);
 void types_bytes_init(VM *vm);
@@ -41,13 +42,15 @@ void mod_set(VM *vm, Value mod, const char *name, Value v);       /* steals v */
 void mod_def(VM *vm, Value mod, const char *name, NativeFn fn);
 Value mod_math_init(VM *vm);
 Value mod_sys_init(VM *vm);
-Value mod_os_init(VM *vm);
+Value mod_posix_init(VM *vm);
+void posix_proc_init(VM *vm, Value m);
 Value mod_time_init(VM *vm);
 Value mod_random_init(VM *vm);
 Value mod_re_init(VM *vm);
 Value object_new_fn(VM *vm, const CallArgs *a);
 Value mod_fp_init(VM *vm);
 Value mod_hashlib_init(VM *vm);
+Value mod_zlib_init(VM *vm);
 void builtins_funcs_init(VM *vm);
 
 /* format.c */

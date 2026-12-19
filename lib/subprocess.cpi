@@ -1,0 +1,491 @@
+"""subprocess - spawn child processes and talk to them through pipes (POSIX)."""
+
+import os
+import sys
+import time
+import posix
+
+__all__ = ['Popen', 'PIPE', 'STDOUT', 'DEVNULL', 'CalledProcessError', 'TimeoutExpired', 'SubprocessError',
+           'CompletedProcess', 'run', 'call', 'check_call', 'check_output', 'getoutput', 'getstatusoutput']
+
+PIPE = -1
+STDOUT = -2
+DEVNULL = -3
+
+_SIGNAMES = {1: 'SIGHUP', 2: 'SIGINT', 3: 'SIGQUIT', 4: 'SIGILL', 6: 'SIGABRT', 8: 'SIGFPE', 9: 'SIGKILL',
+             11: 'SIGSEGV', 13: 'SIGPIPE', 14: 'SIGALRM', 15: 'SIGTERM'}
+
+
+class SubprocessError(Exception):
+    pass
+
+
+class CalledProcessError(SubprocessError):
+    def __init__(self, returncode, cmd, output=None, stderr=None):
+        self.returncode = returncode
+        self.cmd = cmd
+        self.output = output
+        self.stderr = stderr
+
+    def __str__(self):
+        if self.returncode and self.returncode < 0:
+            name = _SIGNAMES.get(-self.returncode)
+            if name:
+                return "Command '%s' died with <Signals.%s: %d>." % (self.cmd, name, -self.returncode)
+            return "Command '%s' died with unknown signal %d." % (self.cmd, -self.returncode)
+        return "Command '%s' returned non-zero exit status %d." % (self.cmd, self.returncode)
+
+    @property
+    def stdout(self):
+        return self.output
+
+    @stdout.setter
+    def stdout(self, value):
+        self.output = value
+
+
+class TimeoutExpired(SubprocessError):
+    def __init__(self, cmd, timeout, output=None, stderr=None):
+        self.cmd = cmd
+        self.timeout = timeout
+        self.output = output
+        self.stderr = stderr
+
+    def __str__(self):
+        return "Command '%s' timed out after %s seconds" % (self.cmd, self.timeout)
+
+    @property
+    def stdout(self):
+        return self.output
+
+    @stdout.setter
+    def stdout(self, value):
+        self.output = value
+
+
+class CompletedProcess:
+    def __init__(self, args, returncode, stdout=None, stderr=None):
+        self.args = args
+        self.returncode = returncode
+        self.stdout = stdout
+        self.stderr = stderr
+
+    def __repr__(self):
+        parts = ['args=%r' % (self.args,), 'returncode=%r' % (self.returncode,)]
+        if self.stdout is not None:
+            parts.append('stdout=%r' % (self.stdout,))
+        if self.stderr is not None:
+            parts.append('stderr=%r' % (self.stderr,))
+        return 'CompletedProcess(%s)' % ', '.join(parts)
+
+    def check_returncode(self):
+        if self.returncode:
+            raise CalledProcessError(self.returncode, self.args, self.stdout, self.stderr)
+
+
+class _Pipe:
+    """A file object over a pipe descriptor (binary, or text when an encoding is given)."""
+
+    def __init__(self, fd, writable, encoding=None, errors=None):
+        self._fd = fd
+        self._writable = writable
+        self._encoding = encoding
+        self._errors = errors or 'strict'
+        self._buf = b''
+        self._eof = False
+        self.closed = False
+
+    @property
+    def name(self):
+        return self._fd
+
+    def fileno(self):
+        return self._fd
+
+    def readable(self):
+        return not self._writable
+
+    def writable(self):
+        return self._writable
+
+    def _fill(self, n=65536):
+        if self._eof:
+            return False
+        chunk = posix.read(self._fd, n)
+        if not chunk:
+            self._eof = True
+            return False
+        self._buf += chunk
+        return True
+
+    def _out(self, data):
+        if self._encoding is None:
+            return data
+        text = data.decode(self._encoding, self._errors)
+        return text.replace('\r\n', '\n').replace('\r', '\n')
+
+    def read(self, size=-1):
+        if self.closed:
+            raise ValueError('I/O operation on closed file')
+        if size is None or size < 0:
+            while self._fill():
+                pass
+            data, self._buf = self._buf, b''
+        else:
+            while len(self._buf) < size and self._fill():
+                pass
+            data, self._buf = self._buf[:size], self._buf[size:]
+        return self._out(data)
+
+    def readline(self):
+        if self.closed:
+            raise ValueError('I/O operation on closed file')
+        while True:
+            i = self._buf.find(b'\n')
+            if i >= 0:
+                line, self._buf = self._buf[:i + 1], self._buf[i + 1:]
+                return self._out(line)
+            if not self._fill():
+                line, self._buf = self._buf, b''
+                return self._out(line)
+
+    def readlines(self):
+        return list(self)
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        line = self.readline()
+        if not line:
+            raise StopIteration
+        return line
+
+    def write(self, data):
+        if self.closed:
+            raise ValueError('I/O operation on closed file')
+        if self._encoding is not None:
+            if not isinstance(data, str):
+                raise TypeError('write() argument must be str, not %s' % type(data).__name__)
+            raw = data.encode(self._encoding, self._errors)
+        else:
+            raw = bytes(data)
+        view = raw
+        while view:
+            n = posix.write(self._fd, view)
+            view = view[n:]
+        return len(data)
+
+    def flush(self):
+        pass
+
+    def close(self):
+        if not self.closed:
+            self.closed = True
+            posix.close(self._fd)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, t, v, tb):
+        self.close()
+
+
+def _sh():
+    return '/bin/sh' if os.path.exists('/bin/sh') else '/system/bin/sh'
+
+
+class Popen:
+    def __init__(self, args, bufsize=-1, executable=None, stdin=None, stdout=None, stderr=None, preexec_fn=None,
+                 close_fds=True, shell=False, cwd=None, env=None, universal_newlines=None, startupinfo=None,
+                 creationflags=0, restore_signals=True, start_new_session=False, pass_fds=(), *, text=None,
+                 encoding=None, errors=None, user=None, group=None, extra_groups=None, umask=-1, pipesize=-1, process_group=None):
+        if preexec_fn is not None:
+            raise ValueError('preexec_fn is not supported')
+        if pass_fds:
+            raise ValueError('pass_fds is not supported')
+        if user is not None or group is not None or extra_groups is not None or umask != -1 or process_group is not None:
+            raise ValueError('user, group, extra_groups, umask and process_group are not supported')
+        self.args = args
+        self.returncode = None
+        self.pid = None
+        self.stdin = self.stdout = self.stderr = None
+        self._input = None
+        self._comm_out = None
+        self._comm_err = None
+        self._text = bool(text) or bool(universal_newlines) or encoding is not None or errors is not None
+        self._encoding = (encoding or 'utf-8') if self._text else None
+        self._errors = errors
+        if isinstance(args, (str, bytes)) or hasattr(args, '__fspath__'):
+            argv = [args]
+        else:
+            argv = list(args)
+        argv = [os.fsdecode(a) if not isinstance(a, str) else a for a in argv]
+        if shell:
+            argv = [_sh(), '-c'] + argv
+            if executable is None:
+                executable = argv[0]
+        if executable is not None:
+            exe = os.fsdecode(executable)
+            if not argv:
+                raise IndexError('list index out of range')
+            search_argv0 = exe
+        else:
+            if not argv:
+                raise IndexError('list index out of range')
+            search_argv0 = argv[0]
+        envl = None
+        if env is not None:
+            envl = ['%s=%s' % (os.fsdecode(k), os.fsdecode(v)) for k, v in env.items()]
+        if cwd is not None:
+            cwd = os.fsdecode(cwd)
+        to_close = []
+        child_fds = [-1, -1, -1]
+        parent_fds = [None, None, None]
+        try:
+            for i, spec in enumerate((stdin, stdout, stderr)):
+                if spec is None:
+                    continue
+                if spec == PIPE:
+                    r, w = posix.pipe()
+                    if i == 0:
+                        child_fds[0], parent_fds[0] = r, w
+                        to_close.append(r)
+                    else:
+                        child_fds[i], parent_fds[i] = w, r
+                        to_close.append(w)
+                elif spec == DEVNULL:
+                    fd = posix.open('/dev/null', posix.O_RDONLY if i == 0 else posix.O_WRONLY)
+                    child_fds[i] = fd
+                    to_close.append(fd)
+                elif spec == STDOUT and i == 2:
+                    child_fds[2] = -2
+                elif isinstance(spec, int):
+                    child_fds[i] = spec
+                else:
+                    child_fds[i] = spec.fileno()
+            if child_fds[2] == -2:
+                child_fds[2] = child_fds[1] if child_fds[1] >= 0 else 1
+            try:
+                sys.stdout.flush()
+                sys.stderr.flush()
+            except Exception:
+                pass
+            try:
+                self.pid = posix.spawn([search_argv0] + argv[1:] if executable is not None else argv, envl, cwd,
+                                       child_fds[0], child_fds[1], child_fds[2], 1 if close_fds else 0,
+                                       1 if start_new_session else 0, 1)
+            except BaseException:
+                for fd in parent_fds:
+                    if fd is not None:
+                        posix.close(fd)
+                raise
+        finally:
+            for fd in to_close:
+                posix.close(fd)
+        if parent_fds[0] is not None:
+            self.stdin = _Pipe(parent_fds[0], True, self._encoding, self._errors)
+        if parent_fds[1] is not None:
+            self.stdout = _Pipe(parent_fds[1], False, self._encoding, self._errors)
+        if parent_fds[2] is not None:
+            self.stderr = _Pipe(parent_fds[2], False, self._encoding, self._errors)
+
+    def __repr__(self):
+        return '<Popen: returncode: %s args: %r>' % (self.returncode, self.args)
+
+    def _set_status(self, status):
+        self.returncode = posix.waitstatus_to_exitcode(status)
+
+    def poll(self):
+        if self.returncode is None:
+            try:
+                pid, status = posix.waitpid(self.pid, posix.WNOHANG)
+            except ChildProcessError:
+                self.returncode = 0
+                return self.returncode
+            if pid == self.pid:
+                self._set_status(status)
+        return self.returncode
+
+    def wait(self, timeout=None):
+        if self.returncode is not None:
+            return self.returncode
+        if timeout is None:
+            try:
+                pid, status = posix.waitpid(self.pid, 0)
+                self._set_status(status)
+            except ChildProcessError:
+                self.returncode = 0
+            return self.returncode
+        end = time.monotonic() + timeout
+        delay = 0.0005
+        while True:
+            if self.poll() is not None:
+                return self.returncode
+            left = end - time.monotonic()
+            if left <= 0:
+                raise TimeoutExpired(self.args, timeout)
+            delay = min(delay * 2, 0.05, left)
+            time.sleep(delay)
+
+    def send_signal(self, sig):
+        self.poll()
+        if self.returncode is None:
+            posix.kill(self.pid, sig)
+
+    def terminate(self):
+        self.send_signal(15)
+
+    def kill(self):
+        self.send_signal(9)
+
+    def communicate(self, input=None, timeout=None):
+        if input is not None and self.stdin is None:
+            raise ValueError('stdin was not redirected')
+        nready = (self.stdin is not None) + (self.stdout is not None) + (self.stderr is not None)
+        if nready == 0:
+            self.wait(timeout)
+            return (None, None)
+        end = None if timeout is None else time.monotonic() + timeout
+        if self._input is None and input is not None:
+            if self._text and isinstance(input, str):
+                input = input.encode(self._encoding, self._errors or 'strict')
+            self._input = bytes(input)
+        if self._comm_out is None:
+            self._comm_out = []
+            self._comm_err = []
+            self._in_pos = 0
+        if self.stdin is not None and not self._input:
+            self.stdin.close()
+        while True:
+            want = []
+            if self.stdin is not None and not self.stdin.closed:
+                want.append((self.stdin.fileno(), posix.POLLOUT))
+            if self.stdout is not None and not self.stdout.closed:
+                want.append((self.stdout.fileno(), posix.POLLIN))
+            if self.stderr is not None and not self.stderr.closed:
+                want.append((self.stderr.fileno(), posix.POLLIN))
+            if not want:
+                break
+            ms = -1
+            if end is not None:
+                left = end - time.monotonic()
+                if left <= 0:
+                    raise self._timeout(timeout)
+                ms = int(left * 1000) + 1
+            for fd, ev in posix.poll(want, ms):
+                if self.stdin is not None and fd == self.stdin.fileno() and not self.stdin.closed:
+                    try:
+                        chunk = self._input[self._in_pos:self._in_pos + 4096]
+                        self._in_pos += posix.write(fd, chunk)
+                    except BrokenPipeError:
+                        self._in_pos = len(self._input)
+                    if self._in_pos >= len(self._input):
+                        self.stdin.close()
+                else:
+                    pipe = self.stdout if self.stdout is not None and fd == self.stdout.fileno() else self.stderr
+                    data = posix.read(fd, 32768)
+                    if not data:
+                        pipe.close()
+                    else:
+                        (self._comm_out if pipe is self.stdout else self._comm_err).append(data)
+        out = b''.join(self._comm_out) if self.stdout is not None else None
+        err = b''.join(self._comm_err) if self.stderr is not None else None
+        self.wait(None if end is None else max(end - time.monotonic(), 0))
+        self._comm_out = None
+        self._input = None
+        return (self._decode(out), self._decode(err))
+
+    def _decode(self, data):
+        if data is None or not self._text:
+            return data
+        return data.decode(self._encoding, self._errors or 'strict').replace('\r\n', '\n').replace('\r', '\n')
+
+    def _timeout(self, timeout):
+        out = b''.join(self._comm_out) if self.stdout is not None else None
+        err = b''.join(self._comm_err) if self.stderr is not None else None
+        return TimeoutExpired(self.args, timeout, out, err)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, value, tb):
+        for f in (self.stdout, self.stderr, self.stdin):
+            if f is not None and not f.closed:
+                f.close()
+        self.wait()
+
+
+def call(*popenargs, timeout=None, **kwargs):
+    with Popen(*popenargs, **kwargs) as p:
+        try:
+            return p.wait(timeout=timeout)
+        except BaseException:
+            p.kill()
+            raise
+
+
+def check_call(*popenargs, **kwargs):
+    retcode = call(*popenargs, **kwargs)
+    if retcode:
+        cmd = kwargs.get('args')
+        if cmd is None:
+            cmd = popenargs[0]
+        raise CalledProcessError(retcode, cmd)
+    return 0
+
+
+def run(*popenargs, input=None, capture_output=False, timeout=None, check=False, **kwargs):
+    if input is not None:
+        if kwargs.get('stdin') is not None:
+            raise ValueError('stdin and input arguments may not both be used.')
+        kwargs['stdin'] = PIPE
+    if capture_output:
+        if kwargs.get('stdout') is not None or kwargs.get('stderr') is not None:
+            raise ValueError('stdout and stderr arguments may not be used with capture_output.')
+        kwargs['stdout'] = PIPE
+        kwargs['stderr'] = PIPE
+    with Popen(*popenargs, **kwargs) as process:
+        try:
+            stdout, stderr = process.communicate(input, timeout=timeout)
+        except TimeoutExpired as exc:
+            process.kill()
+            out, err = process.communicate()
+            exc.output = out
+            exc.stderr = err
+            raise
+        except BaseException:
+            process.kill()
+            raise
+        retcode = process.poll()
+        if check and retcode:
+            raise CalledProcessError(retcode, process.args, output=stdout, stderr=stderr)
+    return CompletedProcess(process.args, retcode, stdout, stderr)
+
+
+def check_output(*popenargs, timeout=None, **kwargs):
+    for name in ('stdout',):
+        if name in kwargs:
+            raise ValueError('%s argument not allowed, it will be overridden.' % name)
+    if 'input' in kwargs and kwargs['input'] is None:
+        if kwargs.get('universal_newlines') or kwargs.get('text') or kwargs.get('encoding') or kwargs.get('errors'):
+            kwargs['input'] = ''
+        else:
+            kwargs['input'] = b''
+    return run(*popenargs, stdout=PIPE, timeout=timeout, check=True, **kwargs).stdout
+
+
+def getstatusoutput(cmd, *, encoding=None, errors=None):
+    try:
+        data = check_output(cmd, shell=True, text=True, stderr=STDOUT, encoding=encoding, errors=errors)
+        exitcode = 0
+    except CalledProcessError as ex:
+        data = ex.output
+        exitcode = ex.returncode
+    if data[-1:] == '\n':
+        data = data[:-1]
+    return exitcode, data
+
+
+def getoutput(cmd, *, encoding=None, errors=None):
+    return getstatusoutput(cmd, encoding=encoding, errors=errors)[1]
