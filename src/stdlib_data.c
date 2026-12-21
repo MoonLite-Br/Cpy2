@@ -33628,6 +33628,7 @@ static const StdlibModule cpy2_stdlib[] = {
   {"bisect", (const char *)stdlib_src_7},
   {"codecs", (const char *)stdlib_src_8},
   {"collections.__init__", (const char *)stdlib_src_9},
+  {"collections", (const char *)stdlib_src_9},
   {"collections.abc", (const char *)stdlib_src_10},
   {"contextlib", (const char *)stdlib_src_11},
   {"copy", (const char *)stdlib_src_12},
@@ -33646,6 +33647,7 @@ static const StdlibModule cpy2_stdlib[] = {
   {"itertools", (const char *)stdlib_src_25},
   {"json", (const char *)stdlib_src_26},
   {"logging.__init__", (const char *)stdlib_src_27},
+  {"logging", (const char *)stdlib_src_27},
   {"logging.handlers", (const char *)stdlib_src_28},
   {"operator", (const char *)stdlib_src_29},
   {"os", (const char *)stdlib_src_30},
@@ -33677,4 +33679,13 @@ const StdlibModule *cpy2_stdlib_find(const char *name) {
   for (const StdlibModule *m = cpy2_stdlib; m->name; m++)
     if (strcmp(m->name, name) == 0) return m;
   return NULL;
+}
+
+int cpy2_stdlib_is_package(const char *name) {
+  size_t n = strlen(name);
+  for (const StdlibModule *m = cpy2_stdlib; m->name; m++) {
+    size_t mlen = strlen(m->name);
+    if (mlen > n + 1 && strncmp(m->name, name, n) == 0 && m->name[n] == '.') return 1;
+  }
+  return 0;
 }

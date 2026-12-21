@@ -191,7 +191,12 @@ static Value find_embedded(VM *vm, const char *full) {
   Dict *d = ((ModuleObj *)m.u.o)->dict;
   mod_set(vm, m, "__name__", str_from_cstr(full));
   mod_set(vm, m, "__file__", str_from_cstr(vpath));
-  {
+  if (cpy2_stdlib_is_package(full)) {
+    mod_set(vm, m, "__package__", str_from_cstr(full));
+    Value p = list_new(1);
+    list_append(as_list(p), str_from_cstr("<stdlib>"));
+    mod_set(vm, m, "__path__", p);
+  } else {
     const char *dot = strrchr(full, '.');
     Value pkg = dot ? str_new(full, (size_t)(dot - full)) : str_from_cstr("");
     mod_set(vm, m, "__package__", pkg);
@@ -243,7 +248,9 @@ static Value load_one(VM *vm, const char *full, Value parent) {
       snprintf(extra, sizeof extra, "; '%s' is not a package", pname);
       return module_not_found(vm, full, extra);
     }
-    m = find_source(vm, full, leaf, path);
+    m = find_embedded(vm, full);
+    if (val_is_err(m) && val_is_err(vm->exc))
+      m = find_source(vm, full, leaf, path);
   }
   if (val_is_err(m)) {
     if (!val_is_err(vm->exc)) return VAL_ERR;
