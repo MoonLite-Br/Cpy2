@@ -1,0 +1,141 @@
+from dataclasses import *
+@dataclass
+class P:
+    x: int
+    y: int = 0
+    tags: list = field(default_factory=list)
+p = P(1)
+print(p, P(1, 2, ['a']), p == P(1), p == P(2), repr(p))
+p.tags.append('t'); print(p.tags, P(1).tags)
+print(fields(p)[0].name, [f.name for f in fields(P)], asdict(p), astuple(p), is_dataclass(p), is_dataclass(int))
+print(replace(p, y=5))
+try: P()
+except TypeError as e: print(e)
+try: P(1, 2, [], 4)
+except TypeError as e: print(e)
+try: P(1, z=3)
+except TypeError as e: print(e)
+try: P(1, x=3)
+except TypeError as e: print(e)
+@dataclass(frozen=True, order=True)
+class F:
+    a: int
+    b: str = 'b'
+f = F(1)
+try: f.a = 3
+except FrozenInstanceError as e: print(e)
+print(f < F(2), sorted([F(3), F(1)]), hash(f) == hash(F(1)), {f: 1}[F(1)])
+try:
+    @dataclass
+    class Bad:
+        a: int = 1
+        b: int
+except TypeError as e: print(e)
+try:
+    @dataclass
+    class Bad2:
+        a: list = []
+except ValueError as e: print(e)
+@dataclass
+class Post:
+    a: int
+    b: int = field(init=False)
+    c: InitVar[int] = 10
+    def __post_init__(self, c):
+        self.b = self.a + c
+print(Post(1), Post(1, 5), [f.name for f in fields(Post)])
+@dataclass
+class Child(P):
+    z: int = 9
+print(Child(1, 2, [], 3), [f.name for f in fields(Child)])
+@dataclass
+class K:
+    a: int
+    _: KW_ONLY
+    b: int = 2
+    c: int = 3
+print(K(1, c=5), K(1))
+try: K(1, 2)
+except TypeError as e: print(e)
+@dataclass
+class N:
+    p: P
+    items: list
+print(asdict(N(P(1), [P(2)])))
+C = make_dataclass('C', [('x', int), ('y', int, 5)])
+print(C(1), C(1) == C(1, 5))
+try: hash(P(1))
+except TypeError as e: print(e)
+@dataclass(unsafe_hash=True)
+class U:
+    a: int
+print(hash(U(1)) == hash(U(1)))
+@dataclass(eq=False)
+class E2:
+    a: int
+print(E2(1) == E2(1), repr(E2(3)))
+print(P.__match_args__, P.__init__.__qualname__)
+@dataclass
+class Q:
+    a: int
+    b: int
+    c: int
+try: Q()
+except TypeError as e: print(e)
+try: Q(1)
+except TypeError as e: print(e)
+try: Q(1, 2, 3, 4)
+except TypeError as e: print(e)
+@dataclass
+class R:
+    a: int
+    b: int = field(default=2, repr=False, compare=False)
+    c: str = field(default='c', metadata={'k': 'v'})
+print(R(1), R(1, 5) == R(1, 6), R(1, c='z'), fields(R)[2].metadata['k'])
+print(R(1) == (1, 2, 'c'), R(1) != 5)
+@dataclass
+class Node:
+    val: int
+    nxt: object = None
+n = Node(1); n.nxt = n
+print(repr(n))
+@dataclass(frozen=True)
+class FB:
+    a: int
+try:
+    @dataclass
+    class FC(FB):
+        b: int = 1
+except TypeError as e: print(e)
+@dataclass(frozen=True)
+class FD(FB):
+    b: int = 1
+fd = FD(1, 2)
+print(fd, replace(fd, b=9))
+try: del fd.a
+except FrozenInstanceError as e: print(e)
+try:
+    @dataclass(order=True, eq=False)
+    class OE:
+        a: int
+except ValueError as e: print(e)
+print(asdict(R(1), dict_factory=lambda kv: sorted(kv)), astuple(R(3, 4)))
+print(is_dataclass(R), is_dataclass(R(1)), R.__dataclass_params__.frozen)
+@dataclass
+class WithClassVar:
+    a: int = 1
+    reg = {}
+print(WithClassVar(), WithClassVar.reg, [f.name for f in fields(WithClassVar)])
+@dataclass
+class Base:
+    a: int
+    b: int = 2
+@dataclass
+class Derived(Base):
+    c: int = 3
+print(Derived(1), Derived(1, 5, 6), Derived.__annotations__)
+try:
+    @dataclass
+    class Wrong(Base):
+        d: int
+except TypeError as e: print(e)

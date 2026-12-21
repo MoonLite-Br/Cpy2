@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "types.h"
 #include "vm.h"
 
 /* ---- string helpers (code-point indexing over UTF-8) ---- */
@@ -150,10 +151,33 @@ static Value key_error(VM *vm, Value key) {
 
 static bool is_int(Value v) { return v.tag == V_INT || v.tag == V_BOOL; }
 
+/* Builtin sequences accept any object with __index__ as an index; returns a new reference to the key to use. */
+static Value index_coerce(VM *vm, Value obj, Value key) {
+  if (val_is_obj(key, K_INSTANCE) && obj.tag == V_OBJ &&
+      (obj.u.o->kind == K_LIST || obj.u.o->kind == K_TUPLE || obj.u.o->kind == K_STR || obj.u.o->kind == K_BYTES ||
+       obj.u.o->kind == K_BYTEARRAY || obj.u.o->kind == K_RANGE)) {
+    Value m = class_lookup_cstr(((Instance *)key.u.o)->cls, "__index__");
+    if (!val_is_err(m)) {
+      Value r = vm_call1(vm, m, key);
+      if (val_is_err(r)) return VAL_ERR;
+      if (r.tag != V_INT && r.tag != V_BOOL && !val_is_obj(r, K_BIGINT)) {
+        val_decref(r);
+        return vm_raise(vm, EXC_TypeError, "__index__ returned non-int (type %s)", val_type_name(vm, r));
+      }
+      return r;
+    }
+  }
+  return val_incref(key);
+}
+
 Value val_getitem(VM *vm, Value obj, Value key) {
   Value h = sub_hook(vm, obj, N_getitem);
   if (!val_is_err(h)) return vm_call2(vm, h, obj, key);
-  return val_getitem_raw(vm, obj, key);
+  Value k = index_coerce(vm, obj, key);
+  if (val_is_err(k)) return VAL_ERR;
+  Value r = val_getitem_raw(vm, obj, k);
+  val_decref(k);
+  return r;
 }
 
 Value val_getitem_raw(VM *vm, Value obj, Value key) {
@@ -241,6 +265,24 @@ Value val_getitem_raw(VM *vm, Value obj, Value key) {
         if (!val_is_err(m)) return vm_call2(vm, m, obj, key);
         break;
       }
+      case K_CLASS: {
+        Class *cls = (Class *)obj.u.o;
+        Value m = class_lookup_cstr(cls, "__class_getitem__");
+        if (val_is_obj(m, K_FUNC)) return vm_call2(vm, m, obj, key);
+        if (!val_is_err(m)) {
+          Value callee = descr_get(vm, m, VAL_ERR, cls);
+          if (val_is_err(callee)) return VAL_ERR;
+          Value r = vm_call1(vm, callee, key);
+          val_decref(callee);
+          return r;
+        }
+        /* list[int], dict[str, int]...: annotations only, the subscripted class is the class itself */
+        if (cls == vm->list_class || cls == vm->dict_class || cls == vm->set_class || cls == vm->tuple_class ||
+            cls == vm->frozenset_class || cls == vm->type_class) {
+          return val_incref(obj);
+        }
+        return vm_raise(vm, EXC_TypeError, "type '%s' is not subscriptable", cls->name->data);
+      }
       default: break;
     }
   }
@@ -292,7 +334,13 @@ static int list_set_slice(VM *vm, List *l, const Slice *sl, Value v) {
 
 int val_setitem(VM *vm, Value obj, Value key, Value v) {
   Value h = sub_hook(vm, obj, N_setitem);
-  if (val_is_err(h)) return val_setitem_raw(vm, obj, key, v);
+  if (val_is_err(h)) {
+    Value k = index_coerce(vm, obj, key);
+    if (val_is_err(k)) return -1;
+    int rc = val_setitem_raw(vm, obj, k, v);
+    val_decref(k);
+    return rc;
+  }
   Value args[3] = {obj, key, v};
   Value r = vm_call(vm, h, args, 3, NULL, NULL, 0);
   if (val_is_err(r)) return -1;
@@ -339,7 +387,13 @@ int val_setitem_raw(VM *vm, Value obj, Value key, Value v) {
 
 int val_delitem(VM *vm, Value obj, Value key) {
   Value h = sub_hook(vm, obj, N_delitem);
-  if (val_is_err(h)) return val_delitem_raw(vm, obj, key);
+  if (val_is_err(h)) {
+    Value k = index_coerce(vm, obj, key);
+    if (val_is_err(k)) return -1;
+    int rc = val_delitem_raw(vm, obj, k);
+    val_decref(k);
+    return rc;
+  }
   Value r = vm_call2(vm, h, obj, key);
   if (val_is_err(r)) return -1;
   val_decref(r);

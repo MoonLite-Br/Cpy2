@@ -1,0 +1,30 @@
+2024-02-29 datetime.date(2024, 2, 29) 3 4 datetime.IsoCalendarDate(year=2024, week=9, weekday=4) 738945 Thu Feb 29 00:00:00 2024 Thursday 29 February 2024 060
+2025-03-01 2023-12-31 8825 days, 0:00:00 2021-07-29 datetime.IsoCalendarDate(year=2025, week=1, weekday=1)
+2023-02-28 True True True 0001-01-01 9999-12-31
+2023-05-06 2021-01-03 2024/02/29 2024-02-29
+day is out of range for month
+month must be in 1..12
+9 days, 2:02:02.005001 datetime.timedelta(days=9, seconds=7322, microseconds=5001) 784922.005001 9 7322 5001
+0:00:00 datetime.timedelta(0) -1 day, 23:59:59 datetime.timedelta(days=-1, seconds=86399) -2 days, 23:59:59 2 days, 0:00:00
+2:30:00 0:20:00 2 1:00:00 (2, datetime.timedelta(seconds=3600))
+24.0 True False 999999999 days, 23:59:59.999999 -999999999 days, 0:00:00 0:00:00.000001
+0:00:00.500000 1 day, 12:00:00 0:00:06 0:00:00.000002 0:00:00.000004
+days=1000000000; must have magnitude <= 999999999
+13:45:07.123456 datetime.time(13, 45, 7, 123456) 13:45:07.123 13:45:07.123456 PM 01 01:00:00 datetime.time(1, 2) 00:00:00 23:59:59.999999 00:45:07.123456 True
+12:34:56.789000 05:06:00 10:00:00+05:30 datetime.time(1, 0, tzinfo=datetime.timezone.utc)
+2024-03-09 14:05:06.789012 datetime.datetime(2024, 3, 9, 14, 5, 6, 789012) 2024-03-09T14:05:06.789012 2024-03-09 14:05 2024-03-09 14:05:06.789012 time.struct_time(tm_year=2024, tm_mon=3, tm_mday=9, tm_hour=14, tm_min=5, tm_sec=6, tm_wday=5, tm_yday=69, tm_isdst=-1) 5
+2024-04-09 02:05:06.789012 2024-03-09 14:05:06 68 days, 14:05:06.789012 2024-03-09 14:05:06
+2024-03-09 14:05:06.789012 Sat Mar PM 24 069 % 09.03.2024 2024-02-29 13:45:07.123456 0001-01-01 00:00:00 9999-12-31 23:59:59.999999
+2024-03-09 14:05:06 2024-03-09 14:05:06.500000 2024-03-09 00:00:00 2024-03-09 14:05:06+02:00 2024-03-09 14:05:06+00:00
+2024-03-09 14:05:06 2024-03-09 14:05:06+07:00 1900-01-01 15:04:00 2024-03-09 14:05:06.123000
+2024-03-09 14:05:06+00:00 datetime.datetime(2024, 3, 9, 14, 5, 6, tzinfo=datetime.timezone.utc) 2024-03-09 21:05:06+07:00 datetime.datetime(2024, 3, 9, 21, 5, 6, tzinfo=datetime.timezone(datetime.timedelta(seconds=25200))) 0:00:00 UTC+07:00 UTC-03:30 datetime.timezone(datetime.timedelta(seconds=3600), 'X') UTC
+1709993106.0 1970-01-01 00:00:00+00:00 2023-11-14 22:13:20.500000+00:00 True 0:00:00 2024-03-09T14:05:06+00:00
+can't subtract offset-naive and offset-aware datetimes
+can't compare offset-naive and offset-aware datetimes
+False True True 2024-03-08 14:05:06.789012 2030-01-01
+2023-11-15 05:13:20+07:00 2023-11-14 22:13:20.123456+00:00 1969-12-31 23:59:59+00:00
+True 2024-07-01 05:00:00+00:00
+datetime True True UTC
+True True False UTC 1 9999
+Sub Sub
+Sat Mar  9 14:05:06 2024 -1 time.struct_time(tm_year=2024, tm_mon=3, tm_mday=9, tm_hour=14, tm_min=5, tm_sec=6, tm_wday=5, tm_yday=69, tm_isdst=0) 1

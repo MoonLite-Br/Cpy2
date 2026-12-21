@@ -1,0 +1,230 @@
+"""traceback - format and print exceptions (no caret markers; frames come from Cpy2's recorded (file, func, line) tuples)."""
+
+import sys as _sys
+
+__all__ = ['extract_tb', 'format_exception', 'format_exception_only', 'format_exc', 'format_tb', 'print_exc',
+           'print_exception', 'print_tb', 'clear_frames', 'FrameSummary', 'StackSummary', 'format_list', 'print_list',
+           'TracebackException']
+
+_HEADER = 'Traceback (most recent call last):\n'
+_CAUSE_MESSAGE = '\nThe above exception was the direct cause of the following exception:\n\n'
+_CONTEXT_MESSAGE = '\nDuring handling of the above exception, another exception occurred:\n\n'
+
+
+class FrameSummary:
+    def __init__(self, filename, lineno, name, *, line=None, lookup_line=True, locals=None):
+        self.filename = filename
+        self.lineno = lineno
+        self.name = name
+        self._line = line
+        self.locals = locals
+
+    @property
+    def line(self):
+        if self._line is None:
+            self._line = _source_line(self.filename, self.lineno)
+        return self._line.strip() if self._line else self._line
+
+    def __eq__(self, other):
+        if isinstance(other, FrameSummary):
+            return (self.filename == other.filename and self.lineno == other.lineno and self.name == other.name)
+        if isinstance(other, tuple):
+            return (self.filename, self.lineno, self.name, self.line) == other
+        return NotImplemented
+
+    def __getitem__(self, pos):
+        return (self.filename, self.lineno, self.name, self.line)[pos]
+
+    def __iter__(self):
+        return iter([self.filename, self.lineno, self.name, self.line])
+
+    def __repr__(self):
+        return '<FrameSummary file {filename}, line {lineno} in {name}>'.format(
+            filename=self.filename, lineno=self.lineno, name=self.name)
+
+    def __len__(self):
+        return 4
+
+
+def _source_line(filename, lineno):
+    try:
+        with open(filename) as f:
+            for i, text in enumerate(f, 1):
+                if i == lineno:
+                    return text.rstrip('\n')
+    except (OSError, UnicodeDecodeError, TypeError):
+        pass
+    return ''
+
+
+class StackSummary(list):
+    @classmethod
+    def from_list(cls, a_list):
+        result = StackSummary()
+        for frame in a_list:
+            if isinstance(frame, FrameSummary):
+                result.append(frame)
+            else:
+                filename, lineno, name, line = frame
+                result.append(FrameSummary(filename, lineno, name, line=line))
+        return result
+
+    def format_frame_summary(self, frame_summary):
+        row = ['  File "%s", line %d, in %s\n' % (frame_summary.filename, frame_summary.lineno, frame_summary.name)]
+        if frame_summary.line:
+            row.append('    %s\n' % frame_summary.line.strip())
+        return ''.join(row)
+
+    def format(self):
+        result = []
+        last_file = None
+        last_line = None
+        last_name = None
+        count = 0
+        for frame_summary in self:
+            formatted_frame = self.format_frame_summary(frame_summary)
+            if formatted_frame is None:
+                continue
+            if (last_file is None or last_file != frame_summary.filename or last_line is None or
+                    last_line != frame_summary.lineno or last_name is None or last_name != frame_summary.name):
+                if count > 3:
+                    count -= 3
+                    result.append('  [Previous line repeated %d more time%s]\n' % (count, 's' if count > 1 else ''))
+                last_file = frame_summary.filename
+                last_line = frame_summary.lineno
+                last_name = frame_summary.name
+                count = 0
+            count += 1
+            if count > 3:
+                continue
+            result.append(formatted_frame)
+        if count > 3:
+            count -= 3
+            result.append('  [Previous line repeated %d more time%s]\n' % (count, 's' if count > 1 else ''))
+        return result
+
+
+def _entries(tb):
+    """Frames outermost first from Cpy2's innermost-first tuple of (file, func, line)."""
+    if tb is None:
+        return []
+    return [tb[i] for i in range(len(tb) - 1, -1, -1)]
+
+
+def extract_tb(tb, limit=None):
+    entries = _entries(tb)
+    if limit is not None:
+        entries = entries[:limit] if limit >= 0 else entries[limit:]
+    return StackSummary.from_list([FrameSummary(f, l, n) for f, n, l in entries])
+
+
+def format_list(extracted_list):
+    return StackSummary.from_list(extracted_list).format()
+
+
+def format_tb(tb, limit=None):
+    return extract_tb(tb, limit).format()
+
+
+def print_list(extracted_list, file=None):
+    if file is None:
+        file = _sys.stderr
+    for item in StackSummary.from_list(extracted_list).format():
+        file.write(item)
+
+
+def print_tb(tb, limit=None, file=None):
+    print_list(extract_tb(tb, limit), file)
+
+
+def format_exception_only(exc, value=None, *, show_group=False):
+    if value is None and isinstance(exc, BaseException):
+        value = exc
+        exc = type(value)
+    if value is None:
+        return ['%s\n' % _type_name(exc)]
+    name = _type_name(type(value))
+    text = str(value)
+    if text:
+        return ['%s: %s\n' % (name, text)]
+    return ['%s\n' % name]
+
+
+def _type_name(t):
+    mod = getattr(t, '__module__', None)
+    qual = getattr(t, '__qualname__', t.__name__)
+    if mod in (None, 'builtins', '__main__'):
+        return qual
+    return mod + '.' + qual
+
+
+def _format_chain(value, tb, limit, chain, seen):
+    lines = []
+    if chain and value is not None:
+        cause = value.__cause__
+        context = value.__context__
+        if cause is not None and id(cause) not in seen:
+            seen.add(id(cause))
+            lines.extend(_format_chain(cause, cause.__traceback__, limit, chain, seen))
+            lines.append(_CAUSE_MESSAGE)
+        elif context is not None and not value.__suppress_context__ and id(context) not in seen:
+            seen.add(id(context))
+            lines.extend(_format_chain(context, context.__traceback__, limit, chain, seen))
+            lines.append(_CONTEXT_MESSAGE)
+    if tb:
+        lines.append(_HEADER)
+        lines.extend(format_tb(tb, limit))
+    lines.extend(format_exception_only(type(value), value))
+    return lines
+
+
+def format_exception(exc, /, value=None, tb=None, limit=None, chain=True):
+    if value is None and isinstance(exc, BaseException):
+        value = exc
+        tb = exc.__traceback__
+    elif value is None:
+        value = exc() if isinstance(exc, type) else exc
+    return _format_chain(value, tb, limit, chain, {id(value)})
+
+
+def print_exception(exc, /, value=None, tb=None, limit=None, file=None, chain=True):
+    if file is None:
+        file = _sys.stderr
+    for line in format_exception(exc, value, tb, limit, chain):
+        file.write(line)
+
+
+def format_exc(limit=None, chain=True):
+    t, v, tb = _sys.exc_info()
+    if v is None:
+        return 'NoneType: None\n'
+    return ''.join(format_exception(v, limit=limit, chain=chain))
+
+
+def print_exc(limit=None, file=None, chain=True):
+    if file is None:
+        file = _sys.stderr
+    file.write(format_exc(limit, chain))
+
+
+def clear_frames(tb):
+    pass
+
+
+class TracebackException:
+    def __init__(self, exc_type, exc_value, exc_traceback, *, limit=None, **kwargs):
+        self.exc_type = exc_type
+        self._value = exc_value
+        self._tb = exc_traceback
+        self._limit = limit
+        self.stack = extract_tb(exc_traceback, limit)
+
+    @classmethod
+    def from_exception(cls, exc, *args, **kwargs):
+        return cls(type(exc), exc, exc.__traceback__, *args, **kwargs)
+
+    def format(self, *, chain=True):
+        yield from format_exception(self._value, tb=self._tb, limit=self._limit, chain=chain)
+
+    def format_exception_only(self):
+        yield from format_exception_only(self.exc_type, self._value)

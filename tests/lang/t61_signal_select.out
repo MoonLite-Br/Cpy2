@@ -1,0 +1,17 @@
+2 15 SIGTERM 0 0
+0 True
+[10] 45
+[10, 10]
+alarm False
+ignored
+from handler
+KI
+(0.0, 0.0)
+OSError
+signal number out of range
+([], [4], [])
+True
+[(3, 1)] True
+[]
+([], [], [])
+True

@@ -599,12 +599,146 @@ static Value m_expandtabs(VM *vm, const CallArgs *a) {
   return buf_to_str(&out);
 }
 
+/* str.translate(table): table maps ordinals to ordinals, strings or None (delete); missing keys are unchanged */
+static Value m_translate(VM *vm, const CallArgs *a) {
+  SELF("translate");
+  if (a->npos != 2) return vm_raise(vm, EXC_TypeError, "translate() takes exactly one argument (%zu given)", a->npos - 1);
+  Buf out = {0};
+  for (size_t i = 0; i < self->len;) {
+    size_t start = i;
+    uint32_t cp = u8_decode(self->data, self->len, &i);
+    Value key = val_int((int64_t)cp);
+    Value r = val_getitem(vm, a->pos[1], key);
+    if (val_is_err(r)) {
+      if (vm_exc_matches(vm, vm->exc, val_obj(vm->exc_class[EXC_KeyError])) ||
+          vm_exc_matches(vm, vm->exc, val_obj(vm->exc_class[EXC_IndexError]))) {
+        vm_clear_error(vm);
+        buf_add(&out, self->data + start, i - start);
+        continue;
+      }
+      buf_free(&out);
+      return VAL_ERR;
+    }
+    if (r.tag == V_NONE) {
+    } else if (r.tag == V_INT) {
+      if (r.u.i < 0 || r.u.i > 0x10FFFF) {
+        buf_free(&out);
+        return vm_raise(vm, EXC_ValueError, "character mapping must be in range(0x110000)%s", "");
+      }
+      char enc[4];
+      int n = u8_encode((uint32_t)r.u.i, enc);
+      buf_add(&out, enc, (size_t)n);
+    } else if (val_is_str(r)) {
+      buf_add(&out, as_str(r)->data, as_str(r)->len);
+      val_decref(r);
+    } else {
+      val_decref(r);
+      buf_free(&out);
+      return vm_raise(vm, EXC_TypeError, "character mapping must return integer, None or str%s", "");
+    }
+  }
+  return buf_to_str(&out);
+}
+
+/* str.maketrans(x[, y[, z]]): classmethod building a translate() table */
+static Value m_maketrans(VM *vm, const CallArgs *a) {
+  size_t n = a->npos - 1;
+  if (n < 1 || n > 3) return vm_raise(vm, EXC_TypeError, "maketrans expected 1 to 3 arguments, got %zu", n);
+  Value d = dict_new();
+  Dict *dd = (Dict *)d.u.o;
+  if (n == 1) {
+    if (!val_is_obj(a->pos[1], K_DICT)) {
+      val_decref(d);
+      return vm_raise(vm, EXC_TypeError, "if you give only one argument to maketrans it must be a dict%s", "");
+    }
+    Dict *src = (Dict *)a->pos[1].u.o;
+    for (size_t i = 0; i < src->nentries; i++) {
+      const DictEntry *e = &src->entries[i];
+      if (val_is_err(e->key)) continue;
+      Value k = e->key;
+      Value kk = k;
+      if (val_is_str(k)) {
+        if (as_str(k)->nchars != 1) {
+          val_decref(d);
+          return vm_raise(vm, EXC_ValueError, "string keys in translate table must be of length 1%s", "");
+        }
+        size_t pos = 0;
+        kk = val_int((int64_t)u8_decode(as_str(k)->data, as_str(k)->len, &pos));
+      } else if (k.tag != V_INT) {
+        val_decref(d);
+        return vm_raise(vm, EXC_TypeError, "keys in translate table must be strings or integers%s", "");
+      }
+      if (dict_set(vm, dd, kk, e->value) < 0) {
+        val_decref(d);
+        return VAL_ERR;
+      }
+    }
+    return d;
+  }
+  if (!val_is_str(a->pos[1]) || !val_is_str(a->pos[2])) {
+    val_decref(d);
+    return vm_raise(vm, EXC_TypeError, "maketrans arguments must be strings%s", "");
+  }
+  Str *x = as_str(a->pos[1]), *y = as_str(a->pos[2]);
+  if (x->nchars != y->nchars) {
+    val_decref(d);
+    return vm_raise(vm, EXC_ValueError, "the first two maketrans arguments must have equal length%s", "");
+  }
+  for (size_t i = 0, j = 0; i < x->len;) {
+    Value k = val_int((int64_t)u8_decode(x->data, x->len, &i));
+    Value v = val_int((int64_t)u8_decode(y->data, y->len, &j));
+    if (dict_set(vm, dd, k, v) < 0) {
+      val_decref(d);
+      return VAL_ERR;
+    }
+  }
+  if (n == 3) {
+    if (!val_is_str(a->pos[3])) {
+      val_decref(d);
+      return vm_raise(vm, EXC_TypeError, "maketrans third argument must be a string%s", "");
+    }
+    Str *z = as_str(a->pos[3]);
+    for (size_t i = 0; i < z->len;) {
+      Value k = val_int((int64_t)u8_decode(z->data, z->len, &i));
+      if (dict_set(vm, dd, k, VAL_NONE) < 0) {
+        val_decref(d);
+        return VAL_ERR;
+      }
+    }
+  }
+  return d;
+}
+
 /* ---- constructor ---- */
 
 static Value str_new_fn(VM *vm, const CallArgs *a) {
-  if (a->npos == 1) return str_new("", 0);
-  if (a->npos != 2) return vm_raise(vm, EXC_TypeError, "str() takes at most 1 argument (%zu given)", a->npos - 1);
-  return val_str(vm, a->pos[1]);
+  const Value *enc = a->npos > 2 ? &a->pos[2] : NULL, *errs = a->npos > 3 ? &a->pos[3] : NULL;
+  Value *obj = a->npos > 1 ? (Value *)&a->pos[1] : NULL;
+  for (size_t k = 0; k < a->nkw; k++) {
+    if (strcmp(a->kwn[k]->data, "encoding") == 0) enc = &a->kwv[k];
+    else if (strcmp(a->kwn[k]->data, "errors") == 0) errs = &a->kwv[k];
+    else if (strcmp(a->kwn[k]->data, "object") == 0) obj = (Value *)&a->kwv[k];
+    else return vm_raise(vm, EXC_TypeError, "'%s' is an invalid keyword argument for str()", a->kwn[k]->data);
+  }
+  if (enc || errs) {  /* str(bytes_like, encoding, errors): decode */
+    if (!obj) return str_new("", 0);
+    if (!val_is_bytes_like(*obj))
+      return vm_raise(vm, EXC_TypeError, "decoding to str: need a bytes-like object, %s found", val_type_name(vm, *obj));
+    Value fname = str_from_cstr("decode");
+    Value fn = val_getattr(vm, *obj, as_str(fname));
+    val_decref(fname);
+    if (val_is_err(fn)) return VAL_ERR;
+    Value args[2] = {enc ? *enc : str_from_cstr("utf-8"), errs ? *errs : str_from_cstr("strict")};
+    Value r = vm_call(vm, fn, args, 2, NULL, NULL, 0);
+    if (!enc) val_decref(args[0]);
+    if (!errs) val_decref(args[1]);
+    val_decref(fn);
+    return r;
+  }
+  if (a->npos == 1 && !obj) return str_new("", 0);
+  if (a->npos > 3) return vm_raise(vm, EXC_TypeError, "str() takes at most 3 arguments (%zu given)", a->npos - 1);
+  if (a->npos != 2 && !obj) return vm_raise(vm, EXC_TypeError, "str() takes at most 1 argument (%zu given)", a->npos - 1);
+  return val_str(vm, *obj);
 }
 
 static Value m_len(VM *vm, const CallArgs *a) {
@@ -623,8 +757,9 @@ void types_str_init(VM *vm) {
       {"splitlines", m_splitlines}, {"join", m_join},      {"strip", m_strip},       {"lstrip", m_lstrip},
       {"rstrip", m_rstrip},      {"removeprefix", m_removeprefix}, {"removesuffix", m_removesuffix},
       {"ljust", m_ljust},        {"rjust", m_rjust},       {"center", m_center},     {"zfill", m_zfill},
-      {"partition", m_partition}, {"rpartition", m_rpartition}, {"format", m_format}, {"expandtabs", m_expandtabs},
+      {"partition", m_partition}, {"rpartition", m_rpartition}, {"format", m_format}, {"expandtabs", m_expandtabs}, {"translate", m_translate}, {"maketrans", m_maketrans},
       {"__len__", m_len},        {"__new__", str_new_fn},
   };
   register_methods(vm, vm->str_class, defs, sizeof defs / sizeof *defs);
+  register_classmethod(vm, vm->str_class, "maketrans");
 }

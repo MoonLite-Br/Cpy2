@@ -1,0 +1,106 @@
+import contextlib, copy, types, io, sys
+from contextlib import contextmanager, closing, suppress, redirect_stdout, nullcontext, ExitStack, ContextDecorator
+log = []
+@contextmanager
+def cm(name, fail=False):
+    log.append('enter ' + name)
+    try:
+        yield name.upper()
+    except ValueError as e:
+        log.append('caught %s' % e)
+        if fail: raise KeyError('x')
+    finally:
+        log.append('exit ' + name)
+with cm('a') as v: print(v)
+with cm('b'): raise ValueError('boom')
+try:
+    with cm('c', True): raise ValueError('again')
+except KeyError as e: print('KeyError', e)
+try:
+    with cm('d'): raise TypeError('unhandled')
+except TypeError as e: print('TypeError', e)
+print(log)
+@contextmanager
+def broken():
+    yield 1; yield 2
+try:
+    with broken(): pass
+except RuntimeError as e: print(e)
+@contextmanager
+def nogen():
+    return
+    yield
+try:
+    with nogen(): pass
+except RuntimeError as e: print(e)
+class Res:
+    closed = False
+    def close(self): self.closed = True
+r = Res()
+with closing(r) as x: print(x is r)
+print(r.closed)
+with suppress(KeyError, ValueError): raise ValueError()
+with suppress(): pass
+try:
+    with suppress(KeyError): raise IndexError('i')
+except IndexError as e: print('not suppressed', e)
+buf = io.StringIO()
+with redirect_stdout(buf): print('captured')
+print(repr(buf.getvalue()))
+print(nullcontext(5).__enter__(), contextlib.nullcontext().__enter__())
+class Tracker(ContextDecorator):
+    def __enter__(self): print('T in'); return self
+    def __exit__(self, *a): print('T out'); return False
+@Tracker()
+def work(x): return x * 2
+print(work(4), work.__name__)
+@contextmanager
+def deco_cm():
+    print('dc in'); yield; print('dc out')
+@deco_cm()
+def f(): print('body')
+f()
+out = []
+with ExitStack() as st:
+    st.callback(out.append, 'cb1')
+    st.enter_context(cm('s1'))
+    st.push(lambda *a: out.append('pushed') or False)
+    st.callback(out.append, 'cb2')
+print(out, log[-2:])
+with ExitStack() as st:
+    st.callback(lambda: out.append('x'))
+    st2 = st.pop_all()
+print(len(out), end=' '); st2.close(); print(len(out))
+try:
+    with ExitStack() as st:
+        st.callback(lambda: 1 / 0)
+        raise ValueError('first')
+except ZeroDivisionError as e: print('ZDE ctx', type(e.__context__).__name__)
+print(isinstance(Tracker(), contextlib.AbstractContextManager), issubclass(closing, contextlib.AbstractContextManager))
+# copy
+class P:
+    def __init__(self, a, b): self.a = a; self.b = b
+    def __eq__(self, o): return self.a == o.a and self.b == o.b
+orig = P([1, [2, 3]], {'k': (1, [4])})
+sh = copy.copy(orig); dp = copy.deepcopy(orig)
+orig.a[1].append(99)
+print(sh.a[1], dp.a[1], sh is orig, sh.a is orig.a, dp.a is orig.a, dp == P([1, [2, 3]], {'k': (1, [4])}))
+l = [1]; l.append(l)
+d = copy.deepcopy(l); print(d[1] is d, d is l, len(d))
+t = (1, [2]); t2 = copy.deepcopy(t); print(t2, t2[1] is t[1], copy.copy(t) is t, copy.deepcopy((1, 2)) is not None)
+class WithHooks:
+    def __copy__(self): return 'copied'
+    def __deepcopy__(self, memo): return 'deep'
+print(copy.copy(WithHooks()), copy.deepcopy(WithHooks()), copy.copy({1: 2}), copy.copy({1, 2}), copy.deepcopy('s'), copy.deepcopy(None))
+shared = [0]; both = copy.deepcopy([shared, shared]); print(both[0] is both[1], both[0] is shared)
+class MyList(list): pass
+ml = MyList([1, 2]); ml.attr = 5
+c1 = copy.copy(ml); c2 = copy.deepcopy(ml)
+print(type(c1).__name__, c1, c1.attr, type(c2).__name__, c2)
+# types
+ns = types.SimpleNamespace(a=1, b='x'); ns.c = [1]
+print(ns, ns.a, ns == types.SimpleNamespace(a=1, b='x', c=[1]), vars(ns))
+print(types.FunctionType is type(f), types.ModuleType is type(sys), types.MethodType is type(P(1, 2).__eq__), types.NoneType, types.GeneratorType is type(x for x in []))
+K = types.new_class('K', (P,), {}, lambda ns: ns.update(z=3))
+print(K.__name__, K.z, issubclass(K, P))
+mp = types.MappingProxyType({'a': 1}); print(mp['a'], len(mp), list(mp), mp)

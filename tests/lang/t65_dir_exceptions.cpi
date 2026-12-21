@@ -1,0 +1,17 @@
+class A:
+    x = 1
+    def __init__(self): self.y = 2
+    def m(self): pass
+print([n for n in dir(A()) if not n.startswith('__')], 'm' in dir(A), 'append' in dir([]))
+class B:
+    def __dir__(self): return ['z', 'a']
+print(dir(B()), 'x' in dir())
+try: raise BrokenPipeError(32, 'x')
+except OSError as e: print(type(e).__name__, issubclass(ConnectionError, OSError), issubclass(UserWarning, Exception))
+print(issubclass(BrokenPipeError, ConnectionError), issubclass(ConnectionResetError, OSError), issubclass(DeprecationWarning, Warning))
+print(issubclass(TabError, IndentationError), issubclass(FloatingPointError, ArithmeticError), issubclass(UnicodeTranslateError, UnicodeError))
+import os
+try:
+    os.kill(99999999, 0)
+except ProcessLookupError:
+    print('ProcessLookupError')

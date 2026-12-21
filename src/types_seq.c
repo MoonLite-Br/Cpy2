@@ -375,6 +375,31 @@ int dict_update_from(VM *vm, Dict *self, Value src) {
     }
     return 0;
   }
+  if (val_is_obj(src, K_INSTANCE)) {  /* a mapping-like object: keys() and __getitem__ */
+    Value kname = str_from_cstr("keys");
+    Value km = val_getattr(vm, src, as_str(kname));
+    val_decref(kname);
+    if (!val_is_err(km)) {
+      Value keys = vm_call(vm, km, NULL, 0, NULL, NULL, 0);
+      val_decref(km);
+      if (val_is_err(keys)) return -1;
+      Value kit = val_iter(vm, keys);
+      val_decref(keys);
+      if (val_is_err(kit)) return -1;
+      int rc = 0;
+      for (Value k = val_next(vm, kit); !val_is_err(k); k = val_next(vm, kit)) {
+        Value v = val_getitem(vm, src, k);
+        if (val_is_err(v) || dict_set(vm, self, k, v) < 0) rc = -1;
+        if (!val_is_err(v)) val_decref(v);
+        val_decref(k);
+        if (rc < 0) break;
+      }
+      val_decref(kit);
+      return rc < 0 || !val_is_err(vm->exc) ? -1 : 0;
+    }
+    if (!vm_exc_matches(vm, vm->exc, val_obj(vm->exc_class[EXC_AttributeError]))) return -1;
+    vm_clear_error(vm);
+  }
   Value it = val_iter(vm, src);
   if (val_is_err(it)) return -1;
   for (size_t idx = 0;; idx++) {

@@ -5,6 +5,42 @@
 #include "version.h"
 #include "vm_internal.h"
 
+/* sys.exc_info() -> (type, value, traceback) of the exception being handled, or (None, None, None). */
+static Value sys_exc_info(VM *vm, const CallArgs *a) {
+  if (args_count(vm, a, "exc_info", 0, 0) < 0) return VAL_ERR;
+  Value t = tuple_new(3);
+  Value h = vm->handled;
+  if (val_is_obj(h, K_INSTANCE)) {
+    Instance *e = (Instance *)h.u.o;
+    as_tuple(t)->items[0] = val_incref(val_obj(e->cls));
+    as_tuple(t)->items[1] = val_incref(h);
+    Value tb = dict_get_str(e->dict, vm->names[N_traceback]);
+    as_tuple(t)->items[2] = val_is_err(tb) ? VAL_NONE : val_incref(tb);
+  } else {
+    for (int i = 0; i < 3; i++) as_tuple(t)->items[i] = VAL_NONE;
+  }
+  return t;
+}
+
+/* sys._callstack() -> tuple of (filename, funcname, lineno) for the live frames, innermost first. The caller
+ * information of logging comes from here. */
+static Value sys_callstack(VM *vm, const CallArgs *a) {
+  if (args_count(vm, a, "_callstack", 0, 0) < 0) return VAL_ERR;
+  size_t n = 0;
+  for (Frame *f = vm->frame; f; f = f->back) n++;
+  Value t = tuple_new(n);
+  size_t i = 0;
+  for (Frame *f = vm->frame; f; f = f->back, i++) {
+    Value e = tuple_new(3);
+    size_t pc = f->pc;
+    as_tuple(e)->items[0] = val_incref(val_obj(f->code->filename));
+    as_tuple(e)->items[1] = val_incref(val_obj(f->code->name));
+    as_tuple(e)->items[2] = val_int(pc > 0 && pc <= f->code->ninstr ? (int)f->code->lines[pc - 1] : f->code->firstline);
+    as_tuple(t)->items[i] = e;
+  }
+  return t;
+}
+
 static Value sys_getrecursionlimit(VM *vm, const CallArgs *a) {
   if (args_count(vm, a, "getrecursionlimit", 0, 0) < 0) return VAL_ERR;
   return val_int(vm->max_depth);
@@ -30,6 +66,8 @@ Value mod_sys_init(VM *vm) {
   mod_set(vm, m, "platform", str_from_cstr("linux"));
   mod_set(vm, m, "maxsize", val_int(INT64_MAX));
   mod_set(vm, m, "byteorder", str_from_cstr("little"));
+  mod_def(vm, m, "exc_info", sys_exc_info);
+  mod_def(vm, m, "_callstack", sys_callstack);
   mod_def(vm, m, "getrecursionlimit", sys_getrecursionlimit);
   mod_def(vm, m, "setrecursionlimit", sys_setrecursionlimit);
   Value exit_fn = dict_get_cstr(vm->builtins, "exit");

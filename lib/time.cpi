@@ -1,0 +1,399 @@
+"""time - clocks, sleep, struct_time, strftime/strptime (C locale). Primitives live in the native _time module."""
+
+from _time import (time, time_ns, monotonic, monotonic_ns, perf_counter, perf_counter_ns, process_time,
+                   process_time_ns, sleep)
+import _time
+
+__all__ = ['time', 'time_ns', 'monotonic', 'monotonic_ns', 'perf_counter', 'perf_counter_ns', 'process_time',
+           'process_time_ns', 'sleep', 'struct_time', 'gmtime', 'localtime', 'mktime', 'strftime', 'strptime',
+           'asctime', 'ctime', 'timezone', 'altzone', 'daylight', 'tzname', 'tzset', 'thread_time', 'thread_time_ns',
+           'get_clock_info']
+
+_FIELDS = ('tm_year', 'tm_mon', 'tm_mday', 'tm_hour', 'tm_min', 'tm_sec', 'tm_wday', 'tm_yday', 'tm_isdst')
+
+_DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']
+_MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October',
+           'November', 'December']
+
+
+class struct_time(tuple):
+    """9-tuple (year, mon, mday, hour, min, sec, wday, yday, isdst) with named attributes."""
+    n_sequence_fields = 9
+    n_fields = 11
+    n_unnamed_fields = 0
+
+    def __new__(cls, seq, dict=None):
+        seq = tuple(seq)
+        if len(seq) < 9:
+            raise TypeError('time.struct_time() takes an at least 9-sequence (%d-sequence given)' % len(seq))
+        if len(seq) > 11:
+            raise TypeError('time.struct_time() takes an at most 11-sequence (%d-sequence given)' % len(seq))
+        self = tuple.__new__(cls, seq[:9])
+        self.tm_zone = seq[9] if len(seq) > 9 else None
+        self.tm_gmtoff = seq[10] if len(seq) > 10 else None
+        return self
+
+    @property
+    def tm_year(self): return self[0]
+    @property
+    def tm_mon(self): return self[1]
+    @property
+    def tm_mday(self): return self[2]
+    @property
+    def tm_hour(self): return self[3]
+    @property
+    def tm_min(self): return self[4]
+    @property
+    def tm_sec(self): return self[5]
+    @property
+    def tm_wday(self): return self[6]
+    @property
+    def tm_yday(self): return self[7]
+    @property
+    def tm_isdst(self): return self[8]
+
+    def __repr__(self):
+        return 'time.struct_time(' + ', '.join(['%s=%r' % (n, self[i]) for i, n in enumerate(_FIELDS)]) + ')'
+
+    def __reduce__(self):
+        return struct_time, (tuple(self),)
+
+
+struct_time.__module__ = 'time'
+
+
+def _wrap(t):
+    return struct_time(t)
+
+
+def gmtime(secs=None):
+    return _wrap(_time._gmtime(time() if secs is None else secs))
+
+
+def localtime(secs=None):
+    return _wrap(_time._localtime(time() if secs is None else secs))
+
+
+def _check_tuple(t, name):
+    if isinstance(t, struct_time):
+        return tuple(t)
+    if not isinstance(t, tuple):
+        raise TypeError('Tuple or struct_time argument required')
+    if len(t) != 9:
+        raise TypeError('%s(): illegal time tuple argument' % name)
+    return t
+
+
+def mktime(t):
+    t = _check_tuple(t, 'mktime')
+    return _time._mktime(*t)
+
+
+def strftime(format, t=None):
+    if t is None:
+        t = localtime()
+    t = _check_tuple(t, 'strftime')
+    year, mon, mday, hour, minute, sec, wday, yday, isdst = t
+    if not 1 <= mon <= 12 and mon != 0:
+        raise ValueError('month out of range')
+    if mon == 0:
+        mon = 1
+    if mday == 0:
+        mday = 1
+    if not 0 <= hour <= 23:
+        raise ValueError('hour out of range')
+    if not 0 <= minute <= 59:
+        raise ValueError('minute out of range')
+    if not 0 <= sec <= 61:
+        raise ValueError('seconds out of range')
+    if wday < 0:
+        raise ValueError('day of week out of range')
+    wday = wday % 7
+    if yday == 0:
+        yday = 1
+    if yday < 0 or yday > 366:
+        raise ValueError('day of year out of range')
+    return _time._strftime(format, year, mon, mday, hour, minute, sec, wday, yday, isdst)
+
+
+def asctime(t=None):
+    if t is None:
+        t = localtime()
+    t = _check_tuple(t, 'asctime')
+    return '%s %s %2d %02d:%02d:%02d %d' % (_DAYS[t[6]][:3], _MONTHS[t[1] - 1][:3], t[2], t[3], t[4], t[5], t[0])
+
+
+def ctime(secs=None):
+    return asctime(localtime(secs))
+
+
+def thread_time():
+    return process_time()
+
+
+def thread_time_ns():
+    return process_time_ns()
+
+
+def get_clock_info(name):
+    from types import SimpleNamespace
+    if name not in ('time', 'monotonic', 'perf_counter', 'process_time', 'thread_time'):
+        raise ValueError('unknown clock')
+    return SimpleNamespace(implementation=name, monotonic=name != 'time', adjustable=name == 'time', resolution=1e-09)
+
+
+timezone = altzone = daylight = 0
+tzname = ('UTC', 'UTC')
+
+
+def tzset():
+    global timezone, altzone, daylight, tzname
+    tz, alt, dl, n0, n1 = _time._tzinfo()
+    timezone, altzone, daylight, tzname = tz, alt, dl, (n0, n1)
+
+
+tzset()
+
+
+# ---- strptime ------------------------------------------------------------------------------------------------------
+
+_re_cache = {}
+
+
+def _alt(names):
+    return '|'.join(sorted(names, key=lambda n: -len(n)))
+
+
+def _regex_for(directive):
+    if directive == 'Y': return r'(?P<Y>\d\d\d\d)'
+    if directive == 'y': return r'(?P<y>\d\d)'
+    if directive == 'm': return r'(?P<m>1[0-2]|0[1-9]|[1-9])'
+    if directive == 'd': return r'(?P<d>3[01]|[12]\d|0[1-9]|[1-9]| [1-9])'
+    if directive == 'H': return r'(?P<H>2[0-3]|[0-1]\d|\d)'
+    if directive == 'I': return r'(?P<I>1[0-2]|0[1-9]|[1-9])'
+    if directive == 'M': return r'(?P<M>[0-5]\d|\d)'
+    if directive == 'S': return r'(?P<S>6[0-1]|[0-5]\d|\d)'
+    if directive == 'f': return r'(?P<f>[0-9]{1,6})'
+    if directive == 'j': return r'(?P<j>36[0-6]|3[0-5]\d|[1-2]\d\d|0[1-9]\d|00[1-9]|[1-9]\d|0[1-9]|[1-9])'
+    if directive == 'B': return '(?P<B>' + _alt(_MONTHS) + ')'
+    if directive == 'b': return '(?P<b>' + _alt([m[:3] for m in _MONTHS]) + ')'
+    if directive == 'A': return '(?P<A>' + _alt(_DAYS) + ')'
+    if directive == 'a': return '(?P<a>' + _alt([d[:3] for d in _DAYS]) + ')'
+    if directive == 'p': return '(?P<p>AM|PM)'
+    if directive == 'Z': return '(?P<Z>[A-Za-z]{3,5}|UTC|GMT)'
+    if directive == 'z': return r'(?P<z>[+-]\d\d:?[0-5]\d(:?[0-5]\d(\.\d{1,6})?)?|(?-i:Z))'
+    if directive == 'w': return r'(?P<w>[0-6])'
+    if directive == 'u': return r'(?P<u>[1-7])'
+    if directive == 'U': return r'(?P<U>5[0-3]|[0-4]\d|\d)'
+    if directive == 'W': return r'(?P<W>5[0-3]|[0-4]\d|\d)'
+    if directive == '%': return '%'
+    if directive == 'n': return r'\s+'
+    if directive == 't': return r'\s+'
+    return None
+
+
+_COMPOSITE = {'c': '%a %b %d %H:%M:%S %Y', 'x': '%m/%d/%y', 'X': '%H:%M:%S', 'D': '%m/%d/%y', 'T': '%H:%M:%S',
+              'R': '%H:%M', 'r': '%I:%M:%S %p', 'F': '%Y-%m-%d', 'e': '%d'}
+
+
+def _compile(fmt):
+    import re
+    cached = _re_cache.get(fmt)
+    if cached is not None:
+        return cached
+    out = []
+    i = 0
+    seen = set()
+    while i < len(fmt):
+        ch = fmt[i]
+        if ch == '%':
+            i += 1
+            if i >= len(fmt):
+                raise ValueError("stray %% in format '%s'" % fmt)
+            d = fmt[i]
+            if d in _COMPOSITE:
+                sub = _compile(_COMPOSITE[d])
+                out.append(sub.pattern.replace('(?P<', '(?P<'))
+                for k in sub.groupindex:
+                    seen.add(k)
+            else:
+                r = _regex_for(d)
+                if r is None:
+                    raise ValueError("'%s' is a bad directive in format '%s'" % (d, fmt))
+                if d in seen and d not in ('%', 'n', 't'):
+                    raise ValueError("redefinition of group name '%s' as group %d; was group %d" % (d, len(seen) + 1, 1))
+                seen.add(d)
+                out.append(r)
+        elif ch.isspace():
+            while i + 1 < len(fmt) and fmt[i + 1].isspace():
+                i += 1
+            out.append(r'\s+')
+        else:
+            out.append(re.escape(ch))
+        i += 1
+    rx = re.compile(''.join(out), re.IGNORECASE)
+    _re_cache[fmt] = rx
+    return rx
+
+
+def _days_before_year(y):
+    y -= 1
+    return y * 365 + y // 4 - y // 100 + y // 400
+
+
+def _is_leap(y):
+    return y % 4 == 0 and (y % 100 != 0 or y % 400 == 0)
+
+
+_DIM = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+
+
+def _days_in_month(y, m):
+    return 29 if m == 2 and _is_leap(y) else _DIM[m - 1]
+
+
+def _ordinal(y, m, d):
+    n = _days_before_year(y)
+    for i in range(1, m):
+        n += _days_in_month(y, i)
+    return n + d
+
+
+def _strptime(data_string, format='%a %b %d %H:%M:%S %Y'):
+    """Returns (struct_time-tuple of 9 ints, fraction in microseconds, gmtoff_seconds_or_None, tzname_or_None)."""
+    if not isinstance(data_string, str):
+        raise TypeError("strptime() argument 1 must be str, not %s" % type(data_string).__name__)
+    if not isinstance(format, str):
+        raise TypeError("strptime() argument 2 must be str, not %s" % type(format).__name__)
+    rx = _compile(format)
+    m = rx.match(data_string)
+    if m is None:
+        raise ValueError("time data %r does not match format %r" % (data_string, format))
+    if len(data_string) != m.end():
+        raise ValueError('unconverted data remains: ' + data_string[m.end():])
+    g = m.groupdict()
+    year = None
+    month = day = 1
+    hour = minute = second = fraction = 0
+    tz = -1
+    gmtoff = None
+    gmtoff_fraction = 0
+    zone = None
+    julian = None
+    weekday = None
+    week_of_year = None
+    week_of_year_start = None
+    iso_week = None
+    pm = None
+    if g.get('Y') is not None:
+        year = int(g['Y'])
+    if g.get('y') is not None:
+        y = int(g['y'])
+        year = 1900 + y if y >= 69 else 2000 + y
+    if g.get('m') is not None:
+        month = int(g['m'])
+    if g.get('B') is not None:
+        month = [x.lower() for x in _MONTHS].index(g['B'].lower()) + 1
+    if g.get('b') is not None:
+        month = [x[:3].lower() for x in _MONTHS].index(g['b'].lower()) + 1
+    if g.get('d') is not None:
+        day = int(g['d'])
+    if g.get('H') is not None:
+        hour = int(g['H'])
+    if g.get('I') is not None:
+        hour = int(g['I'])
+        pm = g.get('p')
+        if pm is not None:
+            pm = pm.lower()
+            if pm == 'am':
+                hour = 0 if hour == 12 else hour
+            else:
+                hour = 12 if hour == 12 else hour + 12
+    elif g.get('p') is not None and g.get('H') is None:
+        pass
+    if g.get('M') is not None:
+        minute = int(g['M'])
+    if g.get('S') is not None:
+        second = int(g['S'])
+    if g.get('f') is not None:
+        fraction = int((g['f'] + '000000')[:6])
+    if g.get('A') is not None:
+        weekday = [x.lower() for x in _DAYS].index(g['A'].lower())
+    if g.get('a') is not None:
+        weekday = [x[:3].lower() for x in _DAYS].index(g['a'].lower())
+    if g.get('w') is not None:
+        weekday = (int(g['w']) - 1) % 7
+    if g.get('u') is not None:
+        weekday = int(g['u']) - 1
+    if g.get('j') is not None:
+        julian = int(g['j'])
+    if g.get('U') is not None:
+        week_of_year = int(g['U'])
+        week_of_year_start = 6
+    if g.get('W') is not None:
+        week_of_year = int(g['W'])
+        week_of_year_start = 0
+    if g.get('z') is not None:
+        z = g['z']
+        if z == 'Z' or z == 'z':
+            gmtoff = 0
+        else:
+            if z[3] == ':':
+                z = z[:3] + z[4:]
+                if len(z) > 5:
+                    if z[5] != ':':
+                        raise ValueError("Inconsistent use of : in " + g['z'])
+                    z = z[:5] + z[6:]
+            hours = int(z[1:3])
+            minutes = int(z[3:5])
+            seconds = int(z[5:7] or 0)
+            gmtoff = (hours * 60 * 60) + (minutes * 60) + seconds
+            gmtoff_fraction = int((z[8:] + '000000')[:6]) if len(z) > 7 else 0
+            if z[0] == '-':
+                gmtoff = -gmtoff
+                gmtoff_fraction = -gmtoff_fraction
+    if g.get('Z') is not None:
+        zone = g['Z']
+        low = zone.lower()
+        if low in ('utc', 'gmt'):
+            tz = 0
+    leap_year_fix = False
+    if year is None and month == 2 and day == 29:
+        year = 1904
+        leap_year_fix = True
+    elif year is None:
+        year = 1900
+    if julian is None and weekday is not None:
+        if week_of_year is not None:
+            first_weekday = (_ordinal(year, 1, 1) + 6) % 7
+            week_0_length = (7 - first_weekday + week_of_year_start) % 7
+            if week_of_year == 0:
+                julian = 1 + weekday - first_weekday
+            else:
+                days_to_week = week_0_length + (7 * (week_of_year - 1))
+                julian = 1 + days_to_week + (weekday - week_of_year_start) % 7
+            if julian <= 0:
+                year -= 1
+                julian += 366 if _is_leap(year) else 365
+    if julian is None:
+        julian = _ordinal(year, month, day) - _days_before_year(year)
+    else:
+        datestart = _days_before_year(year) + julian
+        # convert ordinal back to month/day
+        rem = julian
+        month = 1
+        while rem > _days_in_month(year, month):
+            rem -= _days_in_month(year, month)
+            month += 1
+        day = rem
+    if month < 1 or day < 1 or day > _days_in_month(year, month):
+        raise ValueError('day is out of range for month')
+    weekday = (_ordinal(year, month, day) + 6) % 7
+    if leap_year_fix:
+        year = 1900
+    return (year, month, day, hour, minute, second, weekday, julian, tz), fraction, gmtoff, zone, gmtoff_fraction
+
+
+def strptime(data_string, format='%a %b %d %H:%M:%S %Y'):
+    t, fraction, gmtoff, zone, _ = _strptime(data_string, format)
+    return struct_time(t + ((zone, gmtoff) if (zone or gmtoff is not None) else ()))

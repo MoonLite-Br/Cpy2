@@ -1,0 +1,70 @@
+from typing import *
+import typing
+print(List[int], Dict[str, int], Optional[int], Union[int, str], Union[int, str, None], Tuple[int, ...], Set[str])
+print(Callable[[int, str], bool], Callable[..., int], Literal[1, 'a'], ClassVar[int], Any, Annotated[int, 'm'])
+print(Optional[int] == Union[int, None], Union[int, str] == Union[str, int], Union[int, int], Union[Union[int, str], bytes])
+T = TypeVar('T'); U = TypeVar('U', bound=int); V = TypeVar('V', covariant=True)
+print(T, U, V, U.__bound__, AnyStr.__constraints__)
+print(get_origin(List[int]), get_args(Dict[str, int]), get_origin(Optional[int]) is Union, get_args(Optional[int]), get_origin(int))
+print(get_args(Callable[[int], str]), get_args(Literal[1, 2]))
+class Box(Generic[T]):
+    def __init__(self, v: T): self.v = v
+    def get(self) -> T: return self.v
+b = Box[int](5)
+print(b.get(), Box[int], Box(1).get(), isinstance(b, Box))
+class Stack(Generic[T]):
+    def __init__(self): self.items: List[T] = []
+print(Stack[str]().items)
+class P(NamedTuple):
+    x: int
+    y: int = 0
+    def dist(self): return abs(self.x) + abs(self.y)
+p = P(3, -4)
+print(p, p.dist(), p._asdict(), P(1), p._replace(x=9), P.__annotations__, isinstance(p, tuple), P._fields)
+E2 = NamedTuple('E2', [('a', int), ('b', str)])
+print(E2(1, 'x'))
+class Movie(TypedDict):
+    name: str
+    year: int
+m: Movie = {'name': 'a', 'year': 1}
+print(m, Movie(name='b', year=2), Movie.__annotations__, sorted(Movie.__required_keys__), Movie.__total__)
+class Opt(TypedDict, total=False):
+    k: int
+print(sorted(Opt.__optional_keys__), Opt())
+@runtime_checkable
+class Closer(Protocol):
+    def close(self): ...
+class F:
+    def close(self): pass
+print(isinstance(F(), Closer), isinstance(1, Closer), issubclass(F, Closer))
+UserId = NewType('UserId', int)
+print(UserId(5), cast(int, '3'), TYPE_CHECKING)
+def f(a: int, b: 'str' = 'x') -> Optional[int]: pass
+print(get_type_hints(f))
+print(int | str, int | None, Optional[int] | str, List[int] | None)
+print(Final[int], typing.Text)
+@overload
+def g(a: int) -> int: ...
+@overload
+def g(a: str) -> str: ...
+def g(a): return a
+print(g(1), List[int] == List[int], hash(List[int]) == hash(List[int]), List[int] != List[str])
+x: List[Dict[str, Tuple[int, ...]]] = []
+print(List[Dict[str, Tuple[int, ...]]], Tuple[()], Tuple[int, str])
+def h(a: int, b: str = 'x', *, c: float = 1.0) -> bool: pass
+print(h.__annotations__, (lambda: 0).__annotations__)
+class K:
+    def m(self, x: int) -> None: pass
+    z: ClassVar[int] = 3
+    w: 'int' = 1
+print(K.m.__annotations__, get_type_hints(K))
+import dataclasses
+@dataclasses.dataclass
+class DC:
+    a: int
+    reg: ClassVar[int] = 5
+    b: List[int] = dataclasses.field(default_factory=list)
+print(DC(1), [f.name for f in dataclasses.fields(DC)], DC.reg)
+print(globals()['K'] is K, len(globals()) > 5)
+import builtins
+print(builtins.len([1, 2]), builtins.int is int)

@@ -14,6 +14,14 @@ Value vm_raise_oserror(VM *vm, int err, const char *filename) {
     case EISDIR: cls = vm->exc_class[EXC_IsADirectoryError]; break;
     case ENOTDIR: cls = vm->exc_class[EXC_NotADirectoryError]; break;
     case ETIMEDOUT: cls = vm->exc_class[EXC_TimeoutError]; break;
+    case EPIPE: cls = vm->exc_class[EXC_BrokenPipeError]; break;
+    case ECONNABORTED: cls = vm->exc_class[EXC_ConnectionAbortedError]; break;
+    case ECONNREFUSED: cls = vm->exc_class[EXC_ConnectionRefusedError]; break;
+    case ECONNRESET: cls = vm->exc_class[EXC_ConnectionResetError]; break;
+    case ECHILD: cls = vm->exc_class[EXC_ChildProcessError]; break;
+    case EINTR: cls = vm->exc_class[EXC_InterruptedError]; break;
+    case ESRCH: cls = vm->exc_class[EXC_ProcessLookupError]; break;
+    case EAGAIN: case EALREADY: case EINPROGRESS: cls = vm->exc_class[EXC_BlockingIOError]; break;
     default: cls = vm->exc_class[EXC_OSError]; break;
   }
   Value args[3] = {val_int(err), str_from_cstr(strerror(err)), VAL_NONE};

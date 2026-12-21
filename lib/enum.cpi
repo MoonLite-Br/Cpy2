@@ -1,0 +1,611 @@
+"""enum - Enum, IntEnum, StrEnum, Flag, IntFlag, auto, unique (subset of CPython's enum)."""
+
+__all__ = ['EnumType', 'EnumMeta', 'Enum', 'IntEnum', 'StrEnum', 'Flag', 'IntFlag', 'auto', 'unique',
+           'member', 'nonmember', 'EnumCheck', 'verify']
+
+
+class auto:
+    """Placeholder replaced by a generated value when the class is created."""
+    _counter = 0
+
+    def __init__(self):
+        auto._counter += 1
+        self.value = None
+        self._order = auto._counter
+
+    def __repr__(self):
+        return 'auto()'
+
+
+class member:
+    def __init__(self, value):
+        self.value = value
+
+
+class nonmember:
+    def __init__(self, value):
+        self.value = value
+
+
+def _is_dunder(name):
+    return len(name) > 4 and name[:2] == '__' and name[-2:] == '__' and name[2] != '_' and name[-3] != '_'
+
+
+def _is_sunder(name):
+    return len(name) > 2 and name[0] == '_' and name[-1] == '_' and name[1] != '_' and name[-2] != '_'
+
+
+def _is_private(cls_name, name):
+    return name.startswith('_' + cls_name + '__')
+
+
+def _is_descriptor(obj):
+    if isinstance(obj, (classmethod, staticmethod, property)):
+        return True
+    return callable(obj) and not isinstance(obj, type) and not isinstance(obj, auto) or \
+        hasattr(obj, '__get__') or hasattr(obj, '__set__') or hasattr(obj, '__delete__')
+
+
+def _make_member(cls, name, value, args):
+    m = object.__new__(cls)
+    m._name_ = name
+    m._value_ = value
+    m._args_ = args
+    return m
+
+
+class EnumType(type):
+    def __new__(mcs, name, bases, ns, boundary=None, **kw):
+        base_enum = None
+        for b in bases:
+            if isinstance(b, EnumType):
+                if b._member_map_ and not b.__dict__.get('_allow_subclass_', False):
+                    raise TypeError('<enum %r> cannot extend %r' % (name, b))
+                base_enum = b
+        is_flag = base_enum is not None and _is_flag_class(base_enum)
+        body = {}
+        members = []
+        last_values = []
+        ignore = ns.get('_ignore_', ())
+        if isinstance(ignore, str):
+            ignore = ignore.replace(',', ' ').split()
+        autos = []
+        for key, val in list(ns.items()):
+            if key in ignore:
+                continue
+            if _is_dunder(key) or _is_sunder(key) or _is_private(name, key):
+                body[key] = val
+            elif isinstance(val, nonmember):
+                body[key] = val.value
+            elif isinstance(val, member):
+                members.append((key, val.value))
+            elif _is_descriptor(val):
+                body[key] = val
+            else:
+                members.append((key, val))
+        for key in ignore:
+            body.pop(key, None)
+        new_ns = body
+        cls = type.__new__(mcs, name, bases, new_ns, **kw)
+        cls._member_names_ = []
+        cls._member_map_ = {}
+        cls._value2member_map_ = {}
+        cls._unhashable_values_ = []
+        if base_enum is not None:
+            cls._flag_mask_ = 0
+        gen = cls.__dict__.get('_generate_next_value_') or getattr(cls, '_generate_next_value_')
+        if isinstance(gen, staticmethod):
+            gen = gen.__func__
+        mixin_new = None
+        for key, val in members:
+            args = ()
+            value = val
+            if isinstance(val, auto):
+                if val.value is None:
+                    value = gen(key, 1, len(last_values), list(last_values))
+                else:
+                    value = val.value
+            elif isinstance(val, tuple) and cls._use_args_():
+                args = val
+                value = val
+            last_values.append(value)
+            m = _make_member(cls, key, value, args)
+            if cls._use_args_() and isinstance(val, tuple):
+                init = cls.__dict__.get('__init__')
+                if init is None:
+                    for b in cls.__mro__[1:]:
+                        if '__init__' in b.__dict__ and b is not object and b is not Enum:
+                            init = b.__dict__['__init__']
+                            break
+            canonical = None
+            try:
+                canonical = cls._value2member_map_.get(value)
+            except TypeError:
+                for k, v in cls._unhashable_values_:
+                    if k == value:
+                        canonical = v
+                        break
+            if canonical is not None and not is_flag:
+                cls._member_map_[key] = canonical
+                type.__setattr__(cls, key, canonical)
+                continue
+            if cls._member_names_ is not None and key in cls._member_map_:
+                raise TypeError('%r already defined as %r' % (key, cls._member_map_[key]))
+            for b in cls.__mro__[1:]:
+                if key in b.__dict__ and not isinstance(b, EnumType):
+                    break
+            cls._member_names_.append(key)
+            cls._member_map_[key] = m
+            try:
+                cls._value2member_map_[value] = m
+            except TypeError:
+                cls._unhashable_values_.append((value, m))
+            type.__setattr__(cls, key, m)
+            if hasattr(m, '__init__') and cls._use_args_() and isinstance(val, tuple):
+                cls.__init__(m, *val)
+        return cls
+
+    def _use_args_(cls):
+        return '__init__' in cls.__dict__ or any(
+            '__init__' in b.__dict__ and b not in (object, Enum, IntEnum, StrEnum, Flag, IntFlag)
+            for b in cls.__mro__[1:] if isinstance(b, EnumType))
+
+    def __call__(cls, value, *args, **kw):
+        if args or kw:
+            return cls._create_(value, *args, **kw)
+        return cls.__new__(cls, value)
+
+    def _create_(cls, class_name, names, *, module=None, qualname=None, type=None, start=1, boundary=None):
+        if isinstance(names, str):
+            names = names.replace(',', ' ').split()
+        ns = {}
+        if names and isinstance(names[0], str):
+            gen = cls._generate_next_value_
+            last = []
+            for n in names:
+                v = gen(n, start, len(last), list(last))
+                last.append(v)
+                ns[n] = v
+        else:
+            for item in names:
+                if isinstance(item, tuple):
+                    ns[item[0]] = item[1]
+                else:
+                    ns[item] = names[item]
+        bases = (cls,) if cls._member_map_ == {} else (cls,)
+        c = EnumType.__new__(EnumType, class_name, bases, ns)
+        return c
+
+    def __iter__(cls):
+        return iter([cls._member_map_[n] for n in cls._member_names_])
+
+    def __reversed__(cls):
+        return iter([cls._member_map_[n] for n in reversed(cls._member_names_)])
+
+    def __len__(cls):
+        return len(cls._member_names_)
+
+    def __bool__(cls):
+        return True
+
+    def __contains__(cls, value):
+        if isinstance(value, cls):
+            return True
+        if _is_flag_class(cls):
+            return False
+        try:
+            return value in cls._value2member_map_
+        except TypeError:
+            return any(v == value for v, m in cls._unhashable_values_)
+
+    def __getitem__(cls, name):
+        return cls._member_map_[name]
+
+    def __setattr__(cls, name, value):
+        member_map = cls.__dict__.get('_member_map_', {})
+        if name in member_map:
+            raise AttributeError('cannot reassign member %r' % (name,))
+        type.__setattr__(cls, name, value)
+
+    def __delattr__(cls, name):
+        if name in cls.__dict__.get('_member_map_', {}):
+            raise AttributeError('%s: cannot delete Enum member.' % cls.__name__)
+        type.__delattr__(cls, name)
+
+    @property
+    def __members__(cls):
+        return dict(cls._member_map_)
+
+    def __repr__(cls):
+        return "<enum %r>" % (cls.__name__,)
+
+    def __dir__(cls):
+        return ['__class__', '__doc__', '__members__', '__module__'] + list(cls._member_names_)
+
+
+EnumMeta = EnumType
+
+
+def _is_flag_class(cls):
+    for b in cls.__mro__:
+        if b.__name__ == 'Flag' and b.__dict__.get('_is_flag_root_', False):
+            return True
+    return False
+
+
+class Enum(metaclass=EnumType):
+    _allow_subclass_ = True
+
+    def __new__(cls, value):
+        if type(value) is cls:
+            return value
+        try:
+            if value in cls._value2member_map_:
+                return cls._value2member_map_[value]
+        except TypeError:
+            for v, m in cls._unhashable_values_:
+                if v == value:
+                    return m
+        r = cls._missing_(value)
+        if isinstance(r, cls):
+            return r
+        if r is None:
+            raise ValueError('%r is not a valid %s' % (value, cls.__qualname__))
+        raise TypeError('error in %s._missing_: returned %r instead of None or a valid member' % (cls.__name__, r))
+
+    @classmethod
+    def _missing_(cls, value):
+        return None
+
+    @staticmethod
+    def _generate_next_value_(name, start, count, last_values):
+        for v in reversed(last_values):
+            try:
+                return v + 1
+            except TypeError:
+                pass
+        return start
+
+    @property
+    def name(self):
+        return self._name_
+
+    @property
+    def value(self):
+        return self._value_
+
+    def __repr__(self):
+        return '<%s.%s: %r>' % (self.__class__.__name__, self._name_, self._value_)
+
+    def __str__(self):
+        return '%s.%s' % (self.__class__.__name__, self._name_)
+
+    def __format__(self, spec):
+        return format(str(self), spec)
+
+    def __hash__(self):
+        return hash(self._name_)
+
+    def __reduce_ex__(self, proto):
+        return self.__class__, (self._value_,)
+
+    def __dir__(self):
+        return ['__class__', '__doc__', '__module__', 'name', 'value']
+
+    def __copy__(self):
+        return self
+
+    def __deepcopy__(self, memo):
+        return self
+
+
+class ReprEnum(Enum):
+    pass
+
+
+class IntEnum(ReprEnum):
+    """Enum whose members behave like ints (compare, hash, arithmetic, int())."""
+
+    def __int__(self):
+        return self._value_
+
+    def __index__(self):
+        return self._value_
+
+    def __hash__(self):
+        return hash(self._value_)
+
+    def __eq__(self, other):
+        if isinstance(other, Enum):
+            return self is other
+        return self._value_ == other
+
+    def __ne__(self, other):
+        return not self.__eq__(other)
+
+    def __lt__(self, other):
+        return self._value_ < _val(other)
+
+    def __le__(self, other):
+        return self._value_ <= _val(other)
+
+    def __gt__(self, other):
+        return self._value_ > _val(other)
+
+    def __ge__(self, other):
+        return self._value_ >= _val(other)
+
+    def __add__(self, o): return self._value_ + _val(o)
+    def __radd__(self, o): return _val(o) + self._value_
+    def __sub__(self, o): return self._value_ - _val(o)
+    def __rsub__(self, o): return _val(o) - self._value_
+    def __mul__(self, o): return self._value_ * _val(o)
+    def __rmul__(self, o): return _val(o) * self._value_
+    def __floordiv__(self, o): return self._value_ // _val(o)
+    def __truediv__(self, o): return self._value_ / _val(o)
+    def __mod__(self, o): return self._value_ % _val(o)
+    def __and__(self, o): return self._value_ & _val(o)
+    def __or__(self, o): return self._value_ | _val(o)
+    def __xor__(self, o): return self._value_ ^ _val(o)
+    def __lshift__(self, o): return self._value_ << _val(o)
+    def __rshift__(self, o): return self._value_ >> _val(o)
+    def __neg__(self): return -self._value_
+    def __pos__(self): return self._value_
+    def __abs__(self): return abs(self._value_)
+    def __invert__(self): return ~self._value_
+    def __bool__(self): return bool(self._value_)
+
+    def __str__(self):
+        return str(self._value_)
+
+    def __format__(self, spec):
+        return format(self._value_, spec)
+
+
+def _val(x):
+    return x._value_ if isinstance(x, Enum) else x
+
+
+class StrEnum(ReprEnum):
+    def __new__(cls, *values):
+        if len(values) != 1 or not isinstance(values[0], str):
+            raise TypeError('%r is not a string' % (values[0] if values else None,))
+        return Enum.__new__(cls, values[0])
+
+    @staticmethod
+    def _generate_next_value_(name, start, count, last_values):
+        return name.lower()
+
+    def __str__(self):
+        return self._value_
+
+    def __format__(self, spec):
+        return format(self._value_, spec)
+
+    def __hash__(self):
+        return hash(self._value_)
+
+    def __eq__(self, other):
+        if isinstance(other, Enum):
+            return self is other
+        return self._value_ == other
+
+    def __ne__(self, other):
+        return not self.__eq__(other)
+
+    def __lt__(self, o): return self._value_ < _val(o)
+    def __le__(self, o): return self._value_ <= _val(o)
+    def __gt__(self, o): return self._value_ > _val(o)
+    def __ge__(self, o): return self._value_ >= _val(o)
+    def __add__(self, o): return self._value_ + _val(o)
+    def __radd__(self, o): return _val(o) + self._value_
+    def __len__(self): return len(self._value_)
+    def __contains__(self, x): return x in self._value_
+    def __getitem__(self, i): return self._value_[i]
+    def __iter__(self): return iter(self._value_)
+
+    def upper(self): return self._value_.upper()
+    def lower(self): return self._value_.lower()
+    def split(self, *a): return self._value_.split(*a)
+    def startswith(self, *a): return self._value_.startswith(*a)
+    def endswith(self, *a): return self._value_.endswith(*a)
+    def replace(self, *a): return self._value_.replace(*a)
+    def strip(self, *a): return self._value_.strip(*a)
+    def join(self, it): return self._value_.join(it)
+    def encode(self, *a, **k): return self._value_.encode(*a, **k)
+
+
+class Flag(Enum):
+    _is_flag_root_ = True
+
+    @staticmethod
+    def _generate_next_value_(name, start, count, last_values):
+        if not count:
+            return start if start is not None else 1
+        high = 0
+        for v in last_values:
+            if v > high:
+                high = v
+        n = 0
+        while (1 << n) <= high:
+            n += 1
+        return 1 << n
+
+    @classmethod
+    def _missing_(cls, value):
+        if not isinstance(value, int):
+            raise ValueError('%r is not a valid %s' % (value, cls.__qualname__))
+        mask = 0
+        for m in cls._member_map_.values():
+            mask |= m._value_
+        if value & ~mask:
+            if cls._keep_extra_bits_():
+                pass
+            else:
+                raise ValueError('%r is not a valid %s' % (value, cls.__qualname__))
+        if value < 0:
+            value = mask & value if not cls._keep_extra_bits_() else value
+        pseudo = object.__new__(cls)
+        pseudo._value_ = value
+        pseudo._name_ = None
+        names = []
+        rest = value
+        for n in cls._member_names_:
+            m = cls._member_map_[n]
+            if m._value_ and m._value_ & rest == m._value_ and _is_single(m._value_):
+                names.append(m)
+                rest &= ~m._value_
+        pseudo._members_ = names
+        if names:
+            pseudo._name_ = '|'.join(m._name_ for m in names)
+        return pseudo
+
+    @classmethod
+    def _keep_extra_bits_(cls):
+        return False
+
+    def __contains__(self, other):
+        if not isinstance(other, self.__class__):
+            raise TypeError("unsupported operand type(s) for 'in': '%s' and '%s'" % (
+                type(other).__qualname__, self.__class__.__qualname__))
+        return other._value_ & self._value_ == other._value_
+
+    def __iter__(self):
+        for m in self.__class__._member_map_.values():
+            if m._value_ and _is_single(m._value_) and m._value_ & self._value_ == m._value_:
+                yield m
+
+    def __len__(self):
+        return len(list(iter(self)))
+
+    def __bool__(self):
+        return bool(self._value_)
+
+    def __or__(self, other):
+        if not isinstance(other, self.__class__):
+            return NotImplemented
+        return self.__class__(self._value_ | other._value_)
+
+    def __and__(self, other):
+        if not isinstance(other, self.__class__):
+            return NotImplemented
+        return self.__class__(self._value_ & other._value_)
+
+    def __xor__(self, other):
+        if not isinstance(other, self.__class__):
+            return NotImplemented
+        return self.__class__(self._value_ ^ other._value_)
+
+    def __invert__(self):
+        cls = self.__class__
+        mask = 0
+        for m in cls._member_map_.values():
+            mask |= m._value_
+        return cls(mask & ~self._value_)
+
+    def __eq__(self, other):
+        if isinstance(other, Enum):
+            return type(self) is type(other) and self._value_ == other._value_
+        return NotImplemented
+
+    def __hash__(self):
+        return hash(self._value_)
+
+    def __repr__(self):
+        cls = self.__class__.__name__
+        if self._name_ is None:
+            return '<%s: %r>' % (cls, self._value_)
+        return '<%s.%s: %r>' % (cls, self._name_, self._value_)
+
+    def __str__(self):
+        cls = self.__class__.__name__
+        if self._name_ is None:
+            return '%s(%r)' % (cls, self._value_)
+        return '%s.%s' % (cls, self._name_)
+
+
+def _is_single(v):
+    return v > 0 and v & (v - 1) == 0
+
+
+class IntFlag(Flag):
+    @classmethod
+    def _keep_extra_bits_(cls):
+        return True
+
+    def __int__(self):
+        return self._value_
+
+    def __index__(self):
+        return self._value_
+
+    def __eq__(self, other):
+        if isinstance(other, Enum):
+            return type(self) is type(other) and self._value_ == other._value_
+        if isinstance(other, int):
+            return self._value_ == other
+        return NotImplemented
+
+    def __hash__(self):
+        return hash(self._value_)
+
+    def __or__(self, other):
+        if isinstance(other, int) and not isinstance(other, Enum):
+            return self.__class__(self._value_ | other)
+        return Flag.__or__(self, other)
+
+    def __and__(self, other):
+        if isinstance(other, int) and not isinstance(other, Enum):
+            return self.__class__(self._value_ & other)
+        return Flag.__and__(self, other)
+
+    def __xor__(self, other):
+        if isinstance(other, int) and not isinstance(other, Enum):
+            return self.__class__(self._value_ ^ other)
+        return Flag.__xor__(self, other)
+
+    __ror__ = __or__
+    __rand__ = __and__
+    __rxor__ = __xor__
+
+    def __lt__(self, o): return self._value_ < _val(o)
+    def __le__(self, o): return self._value_ <= _val(o)
+    def __gt__(self, o): return self._value_ > _val(o)
+    def __ge__(self, o): return self._value_ >= _val(o)
+
+    def __str__(self):
+        return str(self._value_)
+
+    def __format__(self, spec):
+        return format(self._value_, spec)
+
+    def __invert__(self):
+        cls = self.__class__
+        mask = 0
+        for m in cls._member_map_.values():
+            mask |= m._value_
+        return cls(mask & ~self._value_)
+
+
+def unique(enumeration):
+    duplicates = []
+    for name, m in enumeration.__members__.items():
+        if name != m._name_:
+            duplicates.append((name, m._name_))
+    if duplicates:
+        alias_details = ', '.join(['%s -> %s' % (alias, name) for (alias, name) in duplicates])
+        raise ValueError('duplicate values found in %r: %s' % (enumeration, alias_details))
+    return enumeration
+
+
+class EnumCheck:
+    UNIQUE = 'unique'
+
+
+def verify(*checks):
+    def deco(cls):
+        for c in checks:
+            if c == 'unique':
+                unique(cls)
+        return cls
+    return deco

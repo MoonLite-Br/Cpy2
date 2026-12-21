@@ -1,0 +1,33 @@
+import traceback, sys, io, threading, re
+
+def clean(text):
+    return re.sub(r'File "[^"]*t57_traceback.cpi"', 'File "T"', text)
+
+try:
+    raise ValueError('boom')
+except ValueError as e:
+    print(clean(''.join(traceback.format_exception(e))))
+    print(clean(traceback.format_exc()))
+    s = io.StringIO(); traceback.print_exc(file=s); print(s.getvalue() == traceback.format_exc())
+    print(traceback.format_exception_only(type(e), e), [(x.name, x.lineno) for x in traceback.extract_tb(e.__traceback__)])
+try:
+    try:
+        raise ZeroDivisionError('z')
+    except ZeroDivisionError as z:
+        raise KeyError('k') from z
+except KeyError as e:
+    print(clean(''.join(traceback.format_exception(e))))
+try:
+    try:
+        raise OSError('a')
+    except OSError:
+        raise RuntimeError
+except RuntimeError as e:
+    print(clean(''.join(traceback.format_exception(e))))
+try:
+    raise ValueError
+except ValueError as e:
+    print(traceback.format_exception_only(e))
+print(clean(traceback.format_exc()))
+l = threading.RLock()
+with l: print(threading.current_thread().name, threading.get_ident() > 0)

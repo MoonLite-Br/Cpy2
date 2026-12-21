@@ -1,0 +1,67 @@
+# return / break / continue inside the else clause of a loop belong to the enclosing blocks
+def f_for():
+    for x in [1, 2]:
+        pass
+    else:
+        return 'for-else'
+
+
+def f_while():
+    n = 0
+    while n < 2:
+        n += 1
+    else:
+        return 'while-else'
+
+
+def f_nested():
+    out = []
+    for i in range(3):
+        for j in range(2):
+            pass
+        else:
+            if i == 1:
+                continue
+            out.append(i)
+    return out
+
+
+def f_break_outer():
+    out = []
+    for i in range(5):
+        for j in range(2):
+            pass
+        else:
+            if i == 2:
+                break
+        out.append(i)
+    return out
+
+
+def f_inner_break():
+    for i in range(3):
+        for j in range(3):
+            if j == 1:
+                break
+        else:
+            return 'no'
+    return 'yes'
+
+
+def f_while_else_break():
+    k = 0
+    while k < 10:
+        k += 1
+        n = 0
+        while n < 1:
+            n += 1
+        else:
+            if k == 3:
+                break
+    return k
+
+
+for _ in range(3):
+    print(f_for(), f_while())
+print(f_nested(), f_break_outer(), f_inner_break(), f_while_else_break())
+print([x for x in range(3)])

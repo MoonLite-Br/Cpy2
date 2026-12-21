@@ -1,0 +1,46 @@
+import abc
+from abc import ABC, ABCMeta, abstractmethod
+class Shape(ABC):
+    @abstractmethod
+    def area(self): ...
+    @property
+    @abstractmethod
+    def name(self): ...
+    def describe(self): return '%s %s' % (self.name, self.area())
+class Sq(Shape):
+    def __init__(self, s): self.s = s
+    def area(self): return self.s ** 2
+    @property
+    def name(self): return 'sq'
+class Half(Shape):
+    def area(self): return 1
+try: Shape()
+except TypeError as e: print(e)
+try: Half()
+except TypeError as e: print(e)
+print(Sq(3).describe(), sorted(Shape.__abstractmethods__), Sq.__abstractmethods__, isinstance(Sq(1), Shape), issubclass(Sq, Shape))
+class Virtual: pass
+Shape.register(Virtual)
+print(isinstance(Virtual(), Shape), issubclass(Virtual, Shape), issubclass(int, Shape), isinstance(3, Shape))
+class Hooked(ABC):
+    @classmethod
+    def __subclasshook__(cls, C): return hasattr(C, 'go') or NotImplemented
+class Goer:
+    def go(self): pass
+print(issubclass(Goer, Hooked), isinstance(Goer(), Hooked), issubclass(Virtual, Hooked), type(Shape).__name__)
+class Meta2(ABCMeta): pass
+class Z(metaclass=Meta2):
+    @abstractmethod
+    def f(self): pass
+try: Z()
+except TypeError as e: print(e)
+class Many(ABC):
+    @abstractmethod
+    def b(self): pass
+    @abstractmethod
+    def a(self): pass
+    @classmethod
+    @abstractmethod
+    def c(cls): pass
+try: Many()
+except TypeError as e: print(e)

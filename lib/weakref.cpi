@@ -1,0 +1,648 @@
+"""weakref - weak references, proxies, WeakSet, WeakKeyDictionary, WeakValueDictionary, WeakMethod, finalize.
+
+Backed by the native _weakref registry: a reference is cleared the moment its target is released (reference
+counting), and callbacks run at that point. Only instances, functions, classes, modules and sets can be
+referenced weakly, as in CPython (plus no built-in container types)."""
+
+import _weakref
+from _weakref import _register, _get, _refs, _unregister, _addr, _bind
+
+__all__ = ['ref', 'proxy', 'getweakrefcount', 'getweakrefs', 'WeakKeyDictionary', 'ReferenceType', 'ProxyType',
+           'CallableProxyType', 'ProxyTypes', 'WeakValueDictionary', 'WeakSet', 'WeakMethod', 'finalize']
+
+
+class ref:
+    __slots__ = ()
+    _unset = object()
+
+    def __new__(cls, ob, callback=None):
+        if callback is None and cls is ref:
+            for r in _refs(ob):
+                if r._callback is None and type(r) is ref:
+                    return r
+        self = object.__new__(cls)
+        self._addr = 0
+        self._callback = callback
+        self._hash = None
+        _register(ob, self)
+        self._addr = _addr(ob)
+        return self
+
+    def __init__(self, ob, callback=None):
+        pass
+
+    def __call__(self):
+        return _get(self)
+
+    @property
+    def __callback__(self):
+        return self._callback if _get(self) is not None else None
+
+    def __hash__(self):
+        if self._hash is None:
+            ob = _get(self)
+            if ob is None:
+                raise TypeError('weak object has gone away')
+            self._hash = hash(ob)
+        return self._hash
+
+    def __eq__(self, other):
+        if not isinstance(other, ref):
+            return NotImplemented
+        a = _get(self)
+        b = _get(other)
+        if a is None or b is None:
+            return self is other
+        return a == b
+
+    def __ne__(self, other):
+        r = self.__eq__(other)
+        return r if r is NotImplemented else not r
+
+    def __repr__(self):
+        ob = _get(self)
+        if ob is None:
+            return '<weakref at 0x%x; dead>' % id(self)
+        return "<weakref at 0x%x; to '%s' at 0x%x>" % (id(self), type(ob).__name__, id(ob))
+
+    def __class_getitem__(cls, item):
+        return cls
+
+
+ReferenceType = ref
+
+
+def getweakrefcount(ob):
+    return len(_refs(ob))
+
+
+def getweakrefs(ob):
+    return _refs(ob)
+
+
+class _Proxy:
+    def __init__(self, ob, callback=None):
+        self.__dict__['_ref'] = ref(ob, callback)
+
+    def _obj(self):
+        ob = self.__dict__['_ref']()
+        if ob is None:
+            raise ReferenceError('weakly-referenced object no longer exists')
+        return ob
+
+    def __getattr__(self, name):
+        return getattr(_Proxy._obj(self), name)
+
+    def __setattr__(self, name, value):
+        setattr(_Proxy._obj(self), name, value)
+
+    def __delattr__(self, name):
+        delattr(_Proxy._obj(self), name)
+
+    def __repr__(self):
+        return repr(_Proxy._obj(self))
+
+    def __str__(self):
+        return str(_Proxy._obj(self))
+
+    def __bool__(self):
+        return bool(_Proxy._obj(self))
+
+    def __len__(self):
+        return len(_Proxy._obj(self))
+
+    def __iter__(self):
+        return iter(_Proxy._obj(self))
+
+    def __contains__(self, item):
+        return item in _Proxy._obj(self)
+
+    def __getitem__(self, key):
+        return _Proxy._obj(self)[key]
+
+    def __setitem__(self, key, value):
+        _Proxy._obj(self)[key] = value
+
+    def __delitem__(self, key):
+        del _Proxy._obj(self)[key]
+
+    def __eq__(self, other):
+        return _Proxy._obj(self) == other
+
+    def __ne__(self, other):
+        return _Proxy._obj(self) != other
+
+    def __lt__(self, other):
+        return _Proxy._obj(self) < other
+
+    def __le__(self, other):
+        return _Proxy._obj(self) <= other
+
+    def __gt__(self, other):
+        return _Proxy._obj(self) > other
+
+    def __ge__(self, other):
+        return _Proxy._obj(self) >= other
+
+    def __add__(self, other):
+        return _Proxy._obj(self) + other
+
+    def __sub__(self, other):
+        return _Proxy._obj(self) - other
+
+    def __mul__(self, other):
+        return _Proxy._obj(self) * other
+
+    def __int__(self):
+        return int(_Proxy._obj(self))
+
+    def __float__(self):
+        return float(_Proxy._obj(self))
+
+    def __index__(self):
+        return _Proxy._obj(self).__index__()
+
+    def __call__(self, *args, **kwargs):
+        return _Proxy._obj(self)(*args, **kwargs)
+
+    __hash__ = None
+
+
+ProxyType = _Proxy
+CallableProxyType = _Proxy
+ProxyTypes = (ProxyType, CallableProxyType)
+
+
+def proxy(ob, callback=None):
+    return _Proxy(ob, callback)
+
+
+class WeakMethod(ref):
+    __slots__ = ()
+
+    def __new__(cls, meth, callback=None):
+        try:
+            obj = meth.__self__
+            func = meth.__func__
+        except AttributeError:
+            raise TypeError('argument should be a bound method, not %s' % type(meth).__name__) from None
+
+        def _cb(arg):
+            self = self_wr()
+            if self is not None:
+                if self._alive:
+                    self._alive = False
+                    if callback is not None:
+                        callback(self)
+
+        self = ref.__new__(cls, obj, _cb)
+        self._func_ref = ref(func, _cb)
+        self._alive = True
+        self_wr = ref(self)
+        return self
+
+    def __call__(self):
+        obj = super().__call__()
+        func = self._func_ref()
+        if obj is None or func is None:
+            return None
+        return _bind(func, obj)
+
+    def __eq__(self, other):
+        if isinstance(other, WeakMethod):
+            if not self._alive or not other._alive:
+                return self is other
+            return ref.__eq__(self, other) and self._func_ref == other._func_ref
+        return NotImplemented
+
+    def __ne__(self, other):
+        if isinstance(other, WeakMethod):
+            if not self._alive or not other._alive:
+                return self is not other
+            return ref.__ne__(self, other) or self._func_ref != other._func_ref
+        return NotImplemented
+
+    __hash__ = ref.__hash__
+
+
+class WeakSet:
+    def __init__(self, data=None):
+        self.data = set()
+
+        def _remove(item, selfref=ref(self)):
+            self = selfref()
+            if self is not None:
+                self.data.discard(item)
+
+        self._remove = _remove
+        if data is not None:
+            self.update(data)
+
+    def __iter__(self):
+        for itemref in list(self.data):
+            item = itemref()
+            if item is not None:
+                yield item
+
+    def __len__(self):
+        return len(self.data) - sum(1 for r in self.data if r() is None)
+
+    def __contains__(self, item):
+        try:
+            wr = ref(item)
+        except TypeError:
+            return False
+        return wr in self.data
+
+    def __reduce__(self):
+        return self.__class__, (list(self),)
+
+    def add(self, item):
+        self.data.add(ref(item, self._remove))
+
+    def clear(self):
+        self.data.clear()
+
+    def copy(self):
+        return self.__class__(self)
+
+    def pop(self):
+        while True:
+            try:
+                itemref = self.data.pop()
+            except KeyError:
+                raise KeyError('pop from empty WeakSet') from None
+            item = itemref()
+            if item is not None:
+                return item
+
+    def remove(self, item):
+        self.data.remove(ref(item))
+
+    def discard(self, item):
+        self.data.discard(ref(item))
+
+    def update(self, other):
+        for element in other:
+            self.add(element)
+
+    def __ior__(self, other):
+        self.update(other)
+        return self
+
+    def difference(self, other):
+        newset = self.copy()
+        newset.difference_update(other)
+        return newset
+
+    __sub__ = difference
+
+    def difference_update(self, other):
+        for item in list(other):
+            self.discard(item)
+
+    def __isub__(self, other):
+        self.difference_update(other)
+        return self
+
+    def intersection(self, other):
+        return self.__class__(item for item in other if item in self)
+
+    __and__ = intersection
+
+    def intersection_update(self, other):
+        keep = set(ref(i) for i in other if i in self)
+        self.data = set(r for r in self.data if r in keep)
+
+    def __iand__(self, other):
+        self.intersection_update(other)
+        return self
+
+    def issubset(self, other):
+        return all(item in other for item in self)
+
+    __le__ = issubset
+
+    def issuperset(self, other):
+        return all(item in self for item in other)
+
+    __ge__ = issuperset
+
+    def __eq__(self, other):
+        if not isinstance(other, WeakSet):
+            return NotImplemented
+        return set(self.data) == set(other.data)
+
+    def symmetric_difference(self, other):
+        newset = self.copy()
+        newset.symmetric_difference_update(other)
+        return newset
+
+    __xor__ = symmetric_difference
+
+    def symmetric_difference_update(self, other):
+        other = list(other)
+        for item in other:
+            if item in self:
+                self.discard(item)
+            else:
+                self.add(item)
+
+    def __ixor__(self, other):
+        self.symmetric_difference_update(other)
+        return self
+
+    def union(self, other):
+        return self.__class__(list(self) + list(other))
+
+    __or__ = union
+
+    def isdisjoint(self, other):
+        return len(self.intersection(other)) == 0
+
+    def __repr__(self):
+        return repr(self.data)
+
+
+class KeyedRef(ref):
+    __slots__ = ()
+
+    def __new__(type, ob, callback, key):
+        self = ref.__new__(type, ob, callback)
+        self.key = key
+        return self
+
+    def __init__(self, ob, callback, key):
+        super().__init__(ob, callback)
+
+
+class WeakValueDictionary:
+    def __init__(self, other=(), /, **kw):
+        def remove(wr, selfref=ref(self)):
+            self = selfref()
+            if self is not None:
+                if self.data.get(wr.key) is wr:
+                    del self.data[wr.key]
+
+        self._remove = remove
+        self.data = {}
+        self.update(other, **kw)
+
+    def __getitem__(self, key):
+        o = self.data[key]()
+        if o is None:
+            raise KeyError(key)
+        return o
+
+    def __delitem__(self, key):
+        del self.data[key]
+
+    def __len__(self):
+        return len(self.data)
+
+    def __contains__(self, key):
+        try:
+            o = self.data[key]()
+        except KeyError:
+            return False
+        return o is not None
+
+    def __repr__(self):
+        return '<%s at %#x>' % (self.__class__.__name__, id(self))
+
+    def __setitem__(self, key, value):
+        self.data[key] = KeyedRef(value, self._remove, key)
+
+    def copy(self):
+        new = WeakValueDictionary()
+        for key, wr in list(self.data.items()):
+            o = wr()
+            if o is not None:
+                new[key] = o
+        return new
+
+    __copy__ = copy
+
+    def get(self, key, default=None):
+        try:
+            wr = self.data[key]
+        except KeyError:
+            return default
+        o = wr()
+        if o is None:
+            return default
+        return o
+
+    def items(self):
+        for k, wr in list(self.data.items()):
+            v = wr()
+            if v is not None:
+                yield k, v
+
+    def keys(self):
+        for k, wr in list(self.data.items()):
+            if wr() is not None:
+                yield k
+
+    __iter__ = keys
+
+    def itervaluerefs(self):
+        return iter(list(self.data.values()))
+
+    def valuerefs(self):
+        return list(self.data.values())
+
+    def values(self):
+        for wr in list(self.data.values()):
+            obj = wr()
+            if obj is not None:
+                yield obj
+
+    def popitem(self):
+        while True:
+            key, wr = self.data.popitem()
+            o = wr()
+            if o is not None:
+                return key, o
+
+    def pop(self, key, *args):
+        try:
+            o = self.data.pop(key)()
+        except KeyError:
+            o = None
+        if o is None:
+            if args:
+                return args[0]
+            raise KeyError(key)
+        return o
+
+    def setdefault(self, key, default=None):
+        try:
+            o = self.data[key]()
+        except KeyError:
+            o = None
+        if o is None:
+            self.data[key] = KeyedRef(default, self._remove, key)
+            return default
+        return o
+
+    def update(self, other=None, /, **kwargs):
+        if other is not None:
+            if not hasattr(other, 'items'):
+                other = dict(other)
+            for key, o in other.items():
+                self.data[key] = KeyedRef(o, self._remove, key)
+        for key, o in kwargs.items():
+            self.data[key] = KeyedRef(o, self._remove, key)
+
+    def __eq__(self, other):
+        if not isinstance(other, WeakValueDictionary):
+            return NotImplemented
+        return dict(self.items()) == dict(other.items())
+
+    def clear(self):
+        self.data.clear()
+
+
+class WeakKeyDictionary:
+    def __init__(self, dict=None):
+        self.data = {}
+
+        def remove(k, selfref=ref(self)):
+            self = selfref()
+            if self is not None:
+                self.data.pop(k, None)
+
+        self._remove = remove
+        if dict is not None:
+            self.update(dict)
+
+    def __delitem__(self, key):
+        del self.data[ref(key)]
+
+    def __getitem__(self, key):
+        return self.data[ref(key)]
+
+    def __len__(self):
+        return len(self.data)
+
+    def __repr__(self):
+        return '<%s at %#x>' % (self.__class__.__name__, id(self))
+
+    def __setitem__(self, key, value):
+        self.data[ref(key, self._remove)] = value
+
+    def copy(self):
+        new = WeakKeyDictionary()
+        for key, value in list(self.data.items()):
+            o = key()
+            if o is not None:
+                new[o] = value
+        return new
+
+    __copy__ = copy
+
+    def get(self, key, default=None):
+        return self.data.get(ref(key), default)
+
+    def __contains__(self, key):
+        try:
+            wr = ref(key)
+        except TypeError:
+            return False
+        return wr in self.data
+
+    def items(self):
+        for wr, value in list(self.data.items()):
+            key = wr()
+            if key is not None:
+                yield key, value
+
+    def keys(self):
+        for wr in list(self.data):
+            obj = wr()
+            if obj is not None:
+                yield obj
+
+    __iter__ = keys
+
+    def values(self):
+        for wr, value in list(self.data.items()):
+            if wr() is not None:
+                yield value
+
+    def keyrefs(self):
+        return list(self.data)
+
+    def popitem(self):
+        while True:
+            key, value = self.data.popitem()
+            o = key()
+            if o is not None:
+                return o, value
+
+    def pop(self, key, *args):
+        return self.data.pop(ref(key), *args)
+
+    def setdefault(self, key, default=None):
+        return self.data.setdefault(ref(key, self._remove), default)
+
+    def update(self, dict=None, /, **kwargs):
+        d = self.data
+        if dict is not None:
+            if not hasattr(dict, 'items'):
+                dict = type({})(dict)
+            for key, value in dict.items():
+                d[ref(key, self._remove)] = value
+        if kwargs:
+            self.update(kwargs)
+
+    def __eq__(self, other):
+        if not isinstance(other, WeakKeyDictionary):
+            return NotImplemented
+        return dict(self.items()) == dict(other.items())
+
+    def clear(self):
+        self.data.clear()
+
+
+class finalize:
+    """Calls func(*args, **kwargs) once, when obj is released (or when called explicitly)."""
+    _registry = {}
+    _index_iter = 0
+    atexit = True
+
+    class _Info:
+        pass
+
+    def __init__(self, obj, func, /, *args, **kwargs):
+        info = self._Info()
+        info.weakref = ref(obj, self)
+        info.func = func
+        info.args = args
+        info.kwargs = kwargs or None
+        info.atexit = True
+        info.index = finalize._index_iter
+        finalize._index_iter += 1
+        self._registry[self] = info
+
+    def __call__(self, _=None):
+        info = self._registry.pop(self, None)
+        if info:
+            return info.func(*info.args, **(info.kwargs or {}))
+
+    def detach(self):
+        info = self._registry.get(self)
+        obj = info and info.weakref()
+        if obj is not None and self._registry.pop(self, None):
+            return (obj, info.func, info.args, info.kwargs or {})
+
+    def peek(self):
+        info = self._registry.get(self)
+        obj = info and info.weakref()
+        if obj is not None:
+            return (obj, info.func, info.args, info.kwargs or {})
+
+    @property
+    def alive(self):
+        return self in self._registry

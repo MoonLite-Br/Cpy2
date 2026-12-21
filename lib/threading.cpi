@@ -1,0 +1,207 @@
+"""threading - single-threaded stand-in: locks that never block, thread identity of the main thread, Event/Timer-free API.
+
+Cpy2 runs one thread; code that only needs a lock around shared state (logging, caches) can use this module unchanged."""
+
+__all__ = ['Lock', 'RLock', 'Condition', 'Event', 'Semaphore', 'BoundedSemaphore', 'current_thread', 'main_thread',
+           'get_ident', 'get_native_id', 'active_count', 'enumerate', 'local', 'Thread', 'TIMEOUT_MAX']
+
+TIMEOUT_MAX = 9223372036.0
+
+
+class Lock:
+    def __init__(self):
+        self._locked = False
+
+    def acquire(self, blocking=True, timeout=-1):
+        if self._locked:
+            if blocking and timeout < 0:
+                raise RuntimeError('deadlock: acquiring a held Lock in a single-threaded program')
+            return False
+        self._locked = True
+        return True
+
+    def release(self):
+        if not self._locked:
+            raise RuntimeError('release unlocked lock')
+        self._locked = False
+
+    def locked(self):
+        return self._locked
+
+    def __enter__(self):
+        self.acquire()
+        return True
+
+    def __exit__(self, *exc):
+        self.release()
+
+
+class RLock:
+    def __init__(self):
+        self._count = 0
+
+    def acquire(self, blocking=True, timeout=-1):
+        self._count += 1
+        return True
+
+    def release(self):
+        if self._count == 0:
+            raise RuntimeError('cannot release un-acquired lock')
+        self._count -= 1
+
+    def __enter__(self):
+        self.acquire()
+        return True
+
+    def __exit__(self, *exc):
+        self.release()
+
+
+class Condition:
+    def __init__(self, lock=None):
+        self._lock = lock if lock is not None else RLock()
+
+    def __enter__(self):
+        return self._lock.__enter__()
+
+    def __exit__(self, *exc):
+        return self._lock.__exit__(*exc)
+
+    def acquire(self, *a):
+        return self._lock.acquire(*a)
+
+    def release(self):
+        self._lock.release()
+
+    def wait(self, timeout=None):
+        return False
+
+    def notify(self, n=1):
+        pass
+
+    def notify_all(self):
+        pass
+
+
+class Event:
+    def __init__(self):
+        self._flag = False
+
+    def is_set(self):
+        return self._flag
+
+    isSet = is_set
+
+    def set(self):
+        self._flag = True
+
+    def clear(self):
+        self._flag = False
+
+    def wait(self, timeout=None):
+        return self._flag
+
+
+class Semaphore:
+    def __init__(self, value=1):
+        if value < 0:
+            raise ValueError('semaphore initial value must be >= 0')
+        self._value = value
+
+    def acquire(self, blocking=True, timeout=None):
+        if self._value == 0:
+            if blocking and timeout is None:
+                raise RuntimeError('deadlock: acquiring an exhausted Semaphore in a single-threaded program')
+            return False
+        self._value -= 1
+        return True
+
+    def release(self, n=1):
+        self._value += n
+
+    def __enter__(self):
+        self.acquire()
+        return True
+
+    def __exit__(self, *exc):
+        self.release()
+
+
+class BoundedSemaphore(Semaphore):
+    def __init__(self, value=1):
+        super().__init__(value)
+        self._initial = value
+
+    def release(self, n=1):
+        if self._value + n > self._initial:
+            raise ValueError('Semaphore released too many times')
+        super().release(n)
+
+
+class Thread:
+    """Threads are not supported: start() raises."""
+    _count = 0
+
+    def __init__(self, group=None, target=None, name=None, args=(), kwargs=None, *, daemon=None):
+        Thread._count += 1
+        self._target = target
+        self._args = args
+        self._kwargs = kwargs or {}
+        self.name = name or 'Thread-%d' % Thread._count
+        self.daemon = bool(daemon)
+        self.ident = None
+
+    def start(self):
+        raise RuntimeError("can't start new thread: Cpy2 is single-threaded")
+
+    def run(self):
+        if self._target is not None:
+            self._target(*self._args, **self._kwargs)
+
+    def join(self, timeout=None):
+        pass
+
+    def is_alive(self):
+        return False
+
+
+class _MainThread(Thread):
+    def __init__(self):
+        self.name = 'MainThread'
+        self.daemon = False
+        self.ident = 1
+        self.native_id = 1
+
+    def is_alive(self):
+        return True
+
+
+_main = _MainThread()
+
+
+def current_thread():
+    return _main
+
+
+def main_thread():
+    return _main
+
+
+def get_ident():
+    return 1
+
+
+def get_native_id():
+    return 1
+
+
+def active_count():
+    return 1
+
+
+def enumerate():
+    return [_main]
+
+
+class local:
+    pass

@@ -23,6 +23,8 @@ Value vm_run(VM *vm, Frame *entry);
 
 Value vm_run_frame(VM *vm, Frame *f);   /* pushes f on vm->frame and runs it as an entry frame */
 Value type_call(VM *vm, Class *cls, Value *args, size_t n, Str **kwn, Value *kwv, size_t nkw);
+Class *class_pick_meta(VM *vm, Value explicit, Tuple *bases);
+int class_finish(VM *vm, Class *cls, Str **kwn, Value *kwv, size_t nkw);
 Value builtin_build_class(VM *vm, const CallArgs *a);
 
 Value exc_new(VM *vm, Class *cls, Value args_tuple);   /* instance of an exception class with .args set */

@@ -136,6 +136,7 @@ void vm_free(VM *vm) {
   val_decref(vm->path_list);
   val_decref(vm->argv_list);
   free(vm->tb);
+  weakref_shutdown();
   free(vm);
 }
 
@@ -969,6 +970,7 @@ Value vm_run(VM *vm, Frame *entry) {
         break;
       }
       case OP_FOR_ITER: {
+        if (signal_pending_flag && signal_dispatch(vm) < 0) FAIL();
         Value v = val_next(vm, TOP());
         if (val_is_err(v)) {
           if (!val_is_err(vm->exc)) FAIL();
@@ -979,7 +981,10 @@ Value vm_run(VM *vm, Frame *entry) {
         }
         break;
       }
-      case OP_JUMP: pc = arg; break;
+      case OP_JUMP:
+        if (signal_pending_flag && signal_dispatch(vm) < 0) FAIL();
+        pc = arg;
+        break;
       case OP_POP_JUMP_IF_FALSE: case OP_POP_JUMP_IF_TRUE: {
         int t;
         if (!bool_of(vm, TOP(), &t)) FAIL();
@@ -1021,6 +1026,7 @@ Value vm_run(VM *vm, Frame *entry) {
         break;
       }
       case OP_CALL: case OP_CALL_METHOD: case OP_CALL_KW: case OP_CALL_EX: {
+        if (signal_pending_flag && signal_dispatch(vm) < 0) FAIL();
         Value *base;
         Value fnv;
         Value *args;

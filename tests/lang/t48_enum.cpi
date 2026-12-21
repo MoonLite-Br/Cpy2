@@ -1,0 +1,94 @@
+from enum import *
+class Color(Enum):
+    RED = 1
+    GREEN = 2
+    BLUE = 3
+    CRIMSON = 1
+    def describe(self): return self.name.lower() + '=' + str(self.value)
+    @classmethod
+    def first(cls): return list(cls)[0]
+print(Color.RED, repr(Color.GREEN), Color(2), Color['BLUE'], Color.CRIMSON is Color.RED)
+print(list(Color), len(Color), Color.RED.describe(), Color.first(), Color.RED in Color)
+print(Color.__members__)
+print(Color.RED == Color.RED, Color.RED == 1, hash(Color.RED) == hash(Color.RED))
+try: Color(9)
+except ValueError as e: print(e)
+class N(IntEnum):
+    A = 1
+    B = 2
+print(N.A + 1, N.B > N.A, N.A == 1, int(N.B), [1,2,3][N.A], str(N.A), repr(N.B), '%d' % N.B)
+class S(StrEnum):
+    X = auto()
+    Y = 'why'
+print(S.X, S.Y, S.X == 'x', repr(S.X), S('why'))
+class P(Flag):
+    R = 4
+    W = 2
+    X = 1
+print(P.R | P.W, repr(P.R | P.W), P.R in (P.R | P.W), P(7), ~P.R, bool(P(0)), list(P.R | P.X))
+class Pm(IntFlag):
+    A = 1
+    B = 2
+print(Pm.A | Pm.B, Pm.A | 4, Pm(3), Pm.A == 1)
+class A(Enum):
+    a = auto()
+    b = auto()
+    c = auto()
+print([m.value for m in A])
+class Planet(Enum):
+    MERCURY = (3.3e23, 2.4e6)
+    EARTH = (5.9e24, 6.3e6)
+    def __init__(self, mass, radius):
+        self.mass = mass
+        self.radius = radius
+print(Planet.EARTH.mass, Planet.EARTH.value, Planet.MERCURY.radius)
+try:
+    class Bad(Color): pass
+except TypeError as e: print(e)
+Animal = Enum('Animal', 'ANT BEE CAT')
+print(list(Animal), Animal.BEE.value)
+try: unique(Color)
+except ValueError as e: print(e)
+try: Color.RED = 5
+except AttributeError as e: print(e)
+print(Color.RED.name, Color.RED.value, type(Color.RED).__name__, isinstance(Color.RED, Color), Color)
+print(sorted([N.B, N.A]), {Color.RED: 1}[Color.CRIMSON], f'{Color.RED}', f'{N.A:03d}')
+class WM(Enum):
+    ONE = 1
+    @classmethod
+    def _missing_(cls, v):
+        return cls.ONE if v == 'one' else None
+print(WM('one'))
+class Box:
+    def __init__(self, v): self.v = v
+    def __eq__(self, o): return self.v == o
+    def __index__(self): return self.v
+    def __hash__(self): return hash(self.v)
+bx = Box(1)
+print(bx == 1, 1 == bx, bx != 2, [10, 20, 30][bx], 'abc'[bx], '%d|%x' % (bx, Box(255)))
+lst = [0, 1, 2]; lst[Box(2)] = 9; del lst[Box(0)]; print(lst)
+class Outer:
+    class Inner:
+        def m(self): pass
+    def f(self): pass
+print(Outer.__qualname__, Outer.Inner.__qualname__, Outer.Inner.m.__qualname__)
+class Meta(type):
+    def __setattr__(cls, n, v):
+        print('set', n)
+        type.__setattr__(cls, n, v)
+    def __delattr__(cls, n):
+        print('del', n)
+        type.__delattr__(cls, n)
+class WithMeta(metaclass=Meta): pass
+WithMeta.x = 1; print(WithMeta.x); del WithMeta.x
+class Perm(Flag):
+    A = auto()
+    B = auto()
+    C = auto()
+AB = Perm.A | Perm.B
+print(list(Perm), AB, AB.value, Perm.C in AB, Perm.A in AB, len(AB))
+class Lvl(IntEnum):
+    LOW = 1
+    HIGH = 10
+print(sorted(Lvl, reverse=True), max(Lvl), Lvl(10), Lvl.LOW < 5, Lvl.HIGH * 2, {Lvl.LOW: 'l'}[1])
+print([m.name for m in Lvl], list(Lvl.__members__), Lvl.LOW.name, repr(Lvl))

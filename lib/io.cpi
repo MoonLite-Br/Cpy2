@@ -274,3 +274,105 @@ class StringIO(_Mem, TextIOBase):
     @property
     def line_buffering(self):
         return False
+
+
+class _CodecTextFile(TextIOBase):
+    """Text file in a non-UTF-8 encoding (or with a non-strict error handler), built on a binary file and the
+    codecs module. Supports modes r, w, a and x; the file is decoded lazily as a whole on first read."""
+
+    def __init__(self, raw, name, mode, encoding, errors, newline):
+        import codecs
+        self._raw = raw
+        self.name = name
+        self.mode = mode
+        self.encoding = codecs.lookup(encoding).name
+        self.errors = errors
+        self._newline = newline
+        self._codecs = codecs
+        self._buf = None
+        self._pos = 0
+        self._encoder = None
+        self._closed = False
+
+    @property
+    def closed(self):
+        return self._closed
+
+    def readable(self):
+        return 'r' in self.mode
+
+    def writable(self):
+        return 'r' not in self.mode
+
+    def seekable(self):
+        return False
+
+    def fileno(self):
+        return self._raw.fileno()
+
+    def _load(self):
+        self._checkClosed()
+        if not self.readable():
+            raise UnsupportedOperation('not readable')
+        if self._buf is None:
+            data = self._raw.read()
+            text = self._codecs.decode(data, self.encoding, self.errors)
+            if self._newline is None:
+                text = text.replace('\r\n', '\n').replace('\r', '\n')
+            self._buf = text
+
+    def read(self, size=-1):
+        self._load()
+        if size is None or size < 0:
+            out = self._buf[self._pos:]
+        else:
+            out = self._buf[self._pos:self._pos + size]
+        self._pos += len(out)
+        return out
+
+    def readline(self, size=-1):
+        self._load()
+        i = self._buf.find('\n', self._pos)
+        end = len(self._buf) if i < 0 else i + 1
+        if size is not None and size >= 0:
+            end = min(end, self._pos + size)
+        out = self._buf[self._pos:end]
+        self._pos = end
+        return out
+
+    def readlines(self, hint=-1):
+        return list(self)
+
+    def write(self, s):
+        self._checkClosed()
+        if not self.writable():
+            raise UnsupportedOperation('not writable')
+        if not isinstance(s, str):
+            raise TypeError('write() argument must be str, not %s' % type(s).__name__)
+        if self._encoder is None:
+            self._encoder = self._codecs.getincrementalencoder(self.encoding)(self.errors)
+            if 'a' in self.mode and self._raw.tell() > 0:
+                self._encoder.setstate(1)
+        self._raw.write(self._encoder.encode(s))
+        return len(s)
+
+    def writelines(self, lines):
+        for line in lines:
+            self.write(line)
+
+    def flush(self):
+        self._checkClosed()
+        self._raw.flush()
+
+    def close(self):
+        if not self._closed:
+            self._closed = True
+            self._raw.close()
+
+
+def _open_text(file, mode='r', buffering=-1, encoding=None, errors=None, newline=None, closefd=True, opener=None):
+    import builtins
+    if '+' in mode:
+        raise NotImplementedError("update mode with a non-UTF-8 encoding or error handler is not supported")
+    raw = builtins.open(file, mode.replace('t', '') + 'b')
+    return _CodecTextFile(raw, file, mode, encoding or 'utf-8', errors or 'strict', newline)

@@ -69,3 +69,62 @@ class Template:
         m = dict(mapping or {})
         m.update(kwargs)
         return self._sub(m, True)
+
+
+class Formatter:
+    def format(self, format_string, /, *args, **kwargs):
+        return format_string.format(*args, **kwargs)
+
+    def vformat(self, format_string, args, kwargs):
+        return format_string.format(*args, **kwargs)
+
+    def parse(self, format_string):
+        """Yield (literal_text, field_name, format_spec, conversion) like CPython."""
+        s = format_string
+        n = len(s)
+        i = 0
+        lit = []
+        while i < n:
+            c = s[i]
+            if c == "{":
+                if s[i + 1:i + 2] == "{":
+                    lit.append("{")
+                    i += 2
+                    continue
+                depth = 1
+                j = i + 1
+                while j < n and depth:
+                    if s[j] == "{":
+                        depth += 1
+                    elif s[j] == "}":
+                        depth -= 1
+                    j += 1
+                if depth:
+                    raise ValueError("expected '}' before end of string")
+                field = s[i + 1:j - 1]
+                conv = None
+                spec = ""
+                k = 0
+                while k < len(field) and field[k] not in "!:":
+                    k += 1
+                name = field[:k]
+                rest = field[k:]
+                if rest[:1] == "!":
+                    conv = rest[1:2]
+                    rest = rest[2:]
+                if rest[:1] == ":":
+                    spec = rest[1:]
+                yield ("".join(lit), name, spec, conv)
+                lit = []
+                i = j
+            elif c == "}":
+                if s[i + 1:i + 2] == "}":
+                    lit.append("}")
+                    i += 2
+                    continue
+                raise ValueError("Single '}' encountered in format string")
+            else:
+                lit.append(c)
+                i += 1
+        if lit:
+            yield ("".join(lit), None, None, None)

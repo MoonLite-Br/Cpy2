@@ -218,9 +218,21 @@ InvokeResult invoke(VM *vm, Value fn, Value *args, size_t n, Str **kwn, Value *k
         if (buf != local) free(buf);
         return r;
       }
-      case K_CLASS:
-        *out = type_call(vm, (Class *)fn.u.o, args, n, kwn, kwv, nkw);
+      case K_CLASS: {
+        Class *cc = (Class *)fn.u.o;
+        Value mc = cc->meta ? class_lookup(cc->meta, vm->names[N_call]) : VAL_ERR;
+        if (val_is_obj(mc, K_FUNC)) {  /* a metaclass __call__ replaces instance creation */
+          Value local[9];
+          Value *buf = n + 1 <= 9 ? local : xmalloc((n + 1) * sizeof *buf);
+          buf[0] = fn;
+          for (size_t i = 0; i < n; i++) buf[i + 1] = args[i];
+          InvokeResult r = invoke(vm, mc, buf, n + 1, kwn, kwv, nkw, out);
+          if (buf != local) free(buf);
+          return r;
+        }
+        *out = type_call(vm, cc, args, n, kwn, kwv, nkw);
         return val_is_err(*out) ? INV_ERROR : INV_VALUE;
+      }
       case K_INSTANCE: {
         Value m = class_lookup(((Instance *)fn.u.o)->cls, vm->names[N_call]);
         if (val_is_err(m)) break;
@@ -318,8 +330,25 @@ static Value type_call_user_new(VM *vm, Class *cls, Value nw, Value *args, size_
   return run_init(vm, r, init, args, n, kwn, kwv, nkw);
 }
 
+/* Calling a metaclass (a subclass of type): __new__ gets every argument, then __init__ runs if user-defined. */
+static Value meta_call(VM *vm, Class *cls, Value nw, Value *args, size_t n, Str **kwn, Value *kwv, size_t nkw) {
+  Value local[9];
+  Value *buf = n + 1 <= 9 ? local : xmalloc((n + 1) * sizeof *buf);
+  buf[0] = val_obj(cls);
+  for (size_t i = 0; i < n; i++) buf[i + 1] = args[i];
+  Value r = vm_call(vm, nw, buf, n + 1, kwn, kwv, nkw);
+  if (buf != local) free(buf);
+  if (val_is_err(r) || !val_isinstance(vm, r, cls)) return r;
+  Value init = class_lookup(cls, vm->names[N_init]);
+  if (val_is_err(init) || !val_is_obj(init, K_FUNC)) return r;
+  return run_init(vm, r, init, args, n, kwn, kwv, nkw);
+}
+
 Value type_call(VM *vm, Class *cls, Value *args, size_t n, Str **kwn, Value *kwv, size_t nkw) {
   Value nw = class_lookup(cls, vm->names[N_new]);
+  if (cls != vm->type_class && class_is_subclass(cls, vm->type_class) && !val_is_err(nw)) {
+    return meta_call(vm, cls, nw, args, n, kwn, kwv, nkw);
+  }
   if (!val_is_err(nw) && val_is_obj(nw, K_FUNC)) return type_call_user_new(vm, cls, nw, args, n, kwn, kwv, nkw);
   if (!val_is_err(nw) && val_is_obj(nw, K_BUILTIN) && ((Builtin *)nw.u.o)->fn != object_new_fn) {
     Value uinit = class_lookup(cls, vm->names[N_init]);
@@ -367,7 +396,47 @@ Value type_call(VM *vm, Class *cls, Value *args, size_t n, Str **kwn, Value *kwv
   return inst;
 }
 
-/* __build_class__(body, name, *bases): runs the class body in a fresh namespace and creates the class. */
+/* Runs once a class object exists: __set_name__ on its attributes, then the parent's __init_subclass__. */
+int class_finish(VM *vm, Class *cls, Str **kwn, Value *kwv, size_t nkw) {
+  Dict *d = cls->dict;
+  size_t ne = d->nentries;
+  for (size_t i = 0; i < ne && i < d->nentries; i++) {
+    Value key = d->entries[i].key, val = d->entries[i].value;
+    if (key.tag == V_ERR || !val_is_obj(val, K_INSTANCE) || !val_is_str(key)) continue;
+    Value m = class_lookup_cstr(((Instance *)val.u.o)->cls, "__set_name__");
+    if (val_is_err(m)) continue;
+    Value argv[3] = {val, val_obj(cls), key};
+    Value r = vm_call(vm, m, argv, 3, NULL, NULL, 0);
+    if (val_is_err(r)) return -1;
+    val_decref(r);
+  }
+  for (size_t i = 1; i < cls->nmro; i++) {
+    Value h = dict_get_cstr(cls->mro[i]->dict, "__init_subclass__");
+    if (val_is_err(h)) continue;
+    Value callee = val_is_obj(h, K_FUNC) ? val_incref(h) : descr_get(vm, h, VAL_ERR, cls);
+    if (val_is_err(callee)) return -1;
+    Value arg0 = val_obj(cls);
+    Value r = val_is_obj(h, K_FUNC) ? vm_call(vm, callee, &arg0, 1, kwn, kwv, nkw) : vm_call(vm, callee, NULL, 0, kwn, kwv, nkw);
+    val_decref(callee);
+    if (val_is_err(r)) return -1;
+    val_decref(r);
+    return 0;
+  }
+  return 0;
+}
+
+/* The metaclass that wins: the explicit one (if any) or the most derived metaclass among the bases. */
+Class *class_pick_meta(VM *vm, Value explicit, Tuple *bases) {
+  Class *meta = val_is_obj(explicit, K_CLASS) ? (Class *)explicit.u.o : NULL;
+  for (size_t i = 0; i < bases->n; i++) {
+    Class *b = (Class *)bases->items[i].u.o;
+    Class *bm = b->meta ? b->meta : vm->type_class;
+    if (!meta || (bm != meta && class_is_subclass(bm, meta))) meta = bm;
+  }
+  return meta ? meta : vm->type_class;
+}
+
+/* __build_class__(body, name, *bases, metaclass=None, **kw): runs the class body in a fresh namespace and creates the class. */
 Value builtin_build_class(VM *vm, const CallArgs *a) {
   if (a->npos < 2 || !val_is_obj(a->pos[0], K_FUNC) || !val_is_str(a->pos[1])) {
     return vm_raise(vm, EXC_TypeError, "__build_class__: not enough arguments");
@@ -384,6 +453,23 @@ Value builtin_build_class(VM *vm, const CallArgs *a) {
     }
     as_tuple(bases)->items[i] = val_incref(b);
   }
+  Value explicit = VAL_ERR;
+  Str *kwn[16];
+  Value kwv[16];
+  size_t nkw = 0;
+  for (size_t k = 0; k < a->nkw && nkw < 16; k++) {
+    if (a->kwn[k]->len == 9 && memcmp(a->kwn[k]->data, "metaclass", 9) == 0) {
+      if (a->kwv[k].tag != V_NONE) explicit = a->kwv[k];
+      continue;
+    }
+    kwn[nkw] = a->kwn[k];
+    kwv[nkw++] = a->kwv[k];
+  }
+  if (!val_is_err(explicit) && !val_is_obj(explicit, K_CLASS)) {
+    val_decref(bases);
+    return vm_raise(vm, EXC_TypeError, "metaclass must be a class%s", "");
+  }
+  Class *meta = class_pick_meta(vm, explicit, as_tuple(bases));
   Value ns = dict_new();
   Frame *f = frame_new_code(vm, body->code, body->globals, as_dict(ns), body->closure);
   f->func = (Func *)val_incref(val_obj(body)).u.o;
@@ -393,14 +479,25 @@ Value builtin_build_class(VM *vm, const CallArgs *a) {
     val_decref(ns);
     return VAL_ERR;
   }
-  Class *cls = class_new(vm, name, as_tuple(bases), as_dict(ns));
+  Value result;
+  if (meta == vm->type_class) {
+    Class *cls = class_new(vm, name, as_tuple(bases), as_dict(ns));
+    result = cls ? val_obj(cls) : VAL_ERR;
+    if (cls && class_finish(vm, cls, kwn, kwv, nkw) < 0) {
+      val_decref(result);
+      result = VAL_ERR;
+    }
+  } else {
+    Value argv[3] = {val_obj(name), bases, ns};
+    result = vm_call(vm, val_obj(meta), argv, 3, kwn, kwv, nkw);
+  }
   val_decref(bases);
   val_decref(ns);
-  if (!cls) {
+  if (val_is_err(result)) {
     val_decref(cell);
     return VAL_ERR;
   }
-  if (val_is_obj(cell, K_CELL)) val_set(&((Cell *)cell.u.o)->value, val_incref(val_obj(cls)));
+  if (val_is_obj(cell, K_CELL)) val_set(&((Cell *)cell.u.o)->value, val_incref(result));
   val_decref(cell);
-  return val_obj(cls);
+  return result;
 }

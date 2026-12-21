@@ -32,6 +32,13 @@ Value descr_get(VM *vm, Value attr, Value obj, Class *cls) {
     }
     return vm_call1(vm, fget, obj);
   }
+  if (val_is_obj(attr, K_INSTANCE)) {  /* user-defined descriptor: __get__(self, obj, owner) */
+    Value h = class_lookup_cstr(((Instance *)attr.u.o)->cls, "__get__");
+    if (val_is_obj(h, K_FUNC)) {
+      Value args[3] = {attr, on_instance ? obj : VAL_NONE, val_obj(cls)};
+      return vm_call(vm, h, args, 3, NULL, NULL, 0);
+    }
+  }
   return val_incref(attr);
 }
 

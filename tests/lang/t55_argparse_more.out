@@ -1,0 +1,135 @@
+Namespace(cmd='add', files=['x', 'y'], force=True)
+Namespace(cmd='a', files=['z'], force=False)
+Namespace(cmd='commit', message='hi')
+exit 2
+exit 2
+Namespace(cmd=None)
+git 1.0
+exit 0
+usage: git [-h] [--version] CMD ...
+
+options:
+  -h, --help  show this help message and exit
+  --version   show program's version number and exit
+
+commands:
+  CMD         sub-command help
+    add (a)   add files
+    commit    commit things
+usage: git add [-h] [-f] files [files ...]
+
+positional arguments:
+  files
+
+options:
+  -h, --help   show this help message and exit
+  -f, --force
+Namespace(aa=None, x=True, y=False)
+exit 2
+exit 2
+usage: grp [-h] [--aa AA] (--x | --y)
+
+d
+
+options:
+  -h, --help  show this help message and exit
+  --x
+  --y
+
+Group one:
+  about the group
+
+  --aa AA     first
+Namespace(a='1', b='B', c=[], two=None, opt='D', many=None)
+Namespace(a='1', b='2', c=['3', '4'], two=['p', 'q'], opt='C', many=[1.0, 2.5])
+Namespace(a='1', b='B', c=[], two=None, opt='v', many=None)
+exit 2
+usage: nargs [--two X Y] [--opt [OPT]] [--many MANY [MANY ...]] a [b] [c ...]
+
+Namespace(n=-5, x=None)
+Namespace(n=7, x=-3)
+exit 2
+Namespace(n=3, f=1.5)
+exit 2
+exit 2
+exit 2
+exit 2
+Namespace(b=5)
+Namespace(pp='P', cc=42, lst=['x', 'x'], rest=['r1', '--bad', 'r3'], zz=1)
+usage: child [-h] [--pp PP] [--cc] [--ap] ...
+
+positional arguments:
+  rest
+
+options:
+  -h, --help  show this help message and exit
+  --pp PP
+  --cc
+  --ap
+usage: a-rather-long-program-name [-h] [--option-number-0 VALUE0]
+                                  [--option-number-1 VALUE1]
+                                  [--option-number-2 VALUE2]
+                                  [--option-number-3 VALUE3]
+                                  [--option-number-4 VALUE4]
+                                  [--option-number-5 VALUE5]
+                                  [--option-number-6 VALUE6]
+                                  [--option-number-7 VALUE7]
+                                  positional_one [positional_two ...]
+
+positional arguments:
+  positional_one
+  positional_two
+
+options:
+  -h, --help            show this help message and exit
+  --option-number-0 VALUE0
+                        help for option 0 help for option 0 help for option 0
+                        help for option 0 help for option 0 help for option 0
+  --option-number-1 VALUE1
+                        help for option 1 help for option 1 help for option 1
+                        help for option 1 help for option 1 help for option 1
+  --option-number-2 VALUE2
+                        help for option 2 help for option 2 help for option 2
+                        help for option 2 help for option 2 help for option 2
+  --option-number-3 VALUE3
+                        help for option 3 help for option 3 help for option 3
+                        help for option 3 help for option 3 help for option 3
+  --option-number-4 VALUE4
+                        help for option 4 help for option 4 help for option 4
+                        help for option 4 help for option 4 help for option 4
+  --option-number-5 VALUE5
+                        help for option 5 help for option 5 help for option 5
+                        help for option 5 help for option 5 help for option 5
+  --option-number-6 VALUE6
+                        help for option 6 help for option 6 help for option 6
+                        help for option 6 help for option 6 help for option 6
+  --option-number-7 VALUE7
+                        help for option 7 help for option 7 help for option 7
+                        help for option 7 help for option 7 help for option 7
+usage: fmt [-h] [--n N] [--s S]
+
+Line one indented
+
+options:
+  -h, --help  show this help message and exit
+  --n N       number (default: 3)
+  --s S       s
+
+epi
+usage: raw [-h]
+
+Line one
+  indented
+
+Para
+
+options:
+  -h, --help  show this help message and exit
+Namespace(verbose=True, version2=False)
+exit 2
+exit 2
+exit 2
+exit 2
+Namespace(o='1', pos=['a', 'b'])
+(Namespace(o=None, pos=['a']), ['--zz', 'b'])
+Namespace(a=1, b='x') True True

@@ -1,0 +1,17 @@
+utf-16 b'\xff\xfeh\x00\xe9\x00l\x00l\x00o\x00' True
+utf-16-le b'h\x00\xe9\x00l\x00l\x00o\x00=\xd8' True
+utf-16-be b'\x00h\x00\xe9\x00l\x00l\x00o\xd8=' True
+utf-32 b'\xff\xfe\x00\x00h\x00\x00\x00\xe9\x00\x00\x00' True
+utf-32-le b'h\x00\x00\x00\xe9\x00\x00\x00l\x00\x00\x00' True
+utf-32-be b'\x00\x00\x00h\x00\x00\x00\xe9\x00\x00\x00l' True
+utf-8-sig b'\xef\xbb\xbfh\xc3\xa9llo\xf0\x9f\x98' True
+UTF16 b'\xff\xfeh\x00\xe9\x00l\x00l\x00o\x00' True
+h h h ab ab
+'utf-16-le' codec can't decode byte 0x68 in position 0: truncated data
+'�' ''
+'utf-16-le' codec can't decode bytes in position 0-1: unexpected end of data
+'�' ''
+'utf-16-le' codec can't decode bytes in position 0-1: illegal encoding
+'�\x00' '\x00'
+'utf-32-le' codec can't decode bytes in position 0-3: code point not in range(0x110000)
+'�' ''

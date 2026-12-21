@@ -1,0 +1,6 @@
+['m', 'x', 'y'] True True
+['a', 'z'] False
+BrokenPipeError True True
+True True True
+True True True
+ProcessLookupError

@@ -1,0 +1,1312 @@
+"""codecs - codec registry, error handlers, incremental/stream codecs, single-byte charmap codecs.
+
+The built-in str.encode/bytes.decode serve utf-8/16/32, ascii and latin-1 with the strict/ignore/replace
+handlers; everything else (other encodings, the other error handlers) comes here. Not supported: surrogateescape,
+surrogatepass and namereplace (strings cannot hold lone surrogates; there is no unicodedata)."""
+
+import sys
+import _charmaps
+
+__all__ = ['register', 'lookup', 'open', 'EncodedFile', 'BOM', 'BOM_BE', 'BOM_LE', 'BOM32_BE', 'BOM32_LE', 'BOM64_BE',
+           'BOM64_LE', 'BOM_UTF8', 'BOM_UTF16', 'BOM_UTF16_LE', 'BOM_UTF16_BE', 'BOM_UTF32', 'BOM_UTF32_LE',
+           'BOM_UTF32_BE', 'CodecInfo', 'Codec', 'IncrementalEncoder', 'IncrementalDecoder', 'StreamReader',
+           'StreamWriter', 'StreamReaderWriter', 'StreamRecoder', 'getencoder', 'getdecoder', 'getincrementalencoder',
+           'getincrementaldecoder', 'getreader', 'getwriter', 'encode', 'decode', 'iterencode', 'iterdecode',
+           'strict_errors', 'ignore_errors', 'replace_errors', 'xmlcharrefreplace_errors', 'backslashreplace_errors',
+           'register_error', 'lookup_error', 'unregister', 'BufferedIncrementalEncoder', 'BufferedIncrementalDecoder',
+           'charmap_build', 'charmap_encode', 'charmap_decode', 'utf_8_encode', 'utf_8_decode', 'latin_1_encode',
+           'latin_1_decode', 'ascii_encode', 'ascii_decode', 'utf_16_encode', 'utf_16_decode', 'utf_32_encode',
+           'utf_32_decode', 'unicode_escape_encode', 'unicode_escape_decode', 'escape_encode', 'escape_decode']
+
+BOM_UTF8 = b'\xef\xbb\xbf'
+BOM_LE = BOM_UTF16_LE = b'\xff\xfe'
+BOM_BE = BOM_UTF16_BE = b'\xfe\xff'
+BOM_UTF32_LE = b'\xff\xfe\x00\x00'
+BOM_UTF32_BE = b'\x00\x00\xfe\xff'
+BOM = BOM_UTF16 = BOM_LE
+BOM_UTF32 = BOM_UTF32_LE
+BOM32_LE = BOM_LE
+BOM32_BE = BOM_BE
+BOM64_LE = BOM_UTF32_LE
+BOM64_BE = BOM_UTF32_BE
+
+
+# ---- registry ----
+
+class CodecInfo(tuple):
+    _is_text_encoding = True
+
+    def __new__(cls, encode, decode, streamreader=None, streamwriter=None, incrementalencoder=None,
+                incrementaldecoder=None, name=None, *, _is_text_encoding=None):
+        self = tuple.__new__(cls, (encode, decode, streamreader, streamwriter))
+        self.name = name
+        self.encode = encode
+        self.decode = decode
+        self.incrementalencoder = incrementalencoder
+        self.incrementaldecoder = incrementaldecoder
+        self.streamwriter = streamwriter
+        self.streamreader = streamreader
+        if _is_text_encoding is not None:
+            self._is_text_encoding = _is_text_encoding
+        return self
+
+    def __repr__(self):
+        return '<%s.%s object for encoding %s at %#x>' % (self.__class__.__module__, self.__class__.__name__,
+                                                          self.name, id(self))
+
+
+_search_functions = []
+_cache = {}
+
+
+def register(search_function):
+    if not callable(search_function):
+        raise TypeError('argument must be callable')
+    _search_functions.append(search_function)
+
+
+def unregister(search_function):
+    if search_function in _search_functions:
+        _search_functions.remove(search_function)
+    _cache.clear()
+
+
+def _normalize(encoding):
+    return encoding.lower().replace('-', '_').replace(' ', '_')
+
+
+def lookup(encoding):
+    if not isinstance(encoding, str):
+        raise TypeError('lookup() argument must be str, not %s' % type(encoding).__name__)
+    key = _normalize(encoding)
+    result = _cache.get(key)
+    if result is not None:
+        return result
+    for search in _search_functions:
+        result = search(key)
+        if result is not None:
+            break
+    else:
+        result = _builtin_search(key)
+    if result is None:
+        raise LookupError('unknown encoding: %s' % encoding)
+    if not isinstance(result, CodecInfo) and not (isinstance(result, tuple) and len(result) == 4):
+        raise TypeError('codec search functions must return 4-tuples')
+    _cache[key] = result
+    return result
+
+
+def getencoder(encoding):
+    return lookup(encoding).encode
+
+
+def getdecoder(encoding):
+    return lookup(encoding).decode
+
+
+def getincrementalencoder(encoding):
+    encoder = lookup(encoding).incrementalencoder
+    if encoder is None:
+        raise LookupError(encoding)
+    return encoder
+
+
+def getincrementaldecoder(encoding):
+    decoder = lookup(encoding).incrementaldecoder
+    if decoder is None:
+        raise LookupError(encoding)
+    return decoder
+
+
+def getreader(encoding):
+    return lookup(encoding).streamreader
+
+
+def getwriter(encoding):
+    return lookup(encoding).streamwriter
+
+
+def _text_info(encoding, kind):
+    info = lookup(encoding)
+    if not getattr(info, '_is_text_encoding', True):
+        raise LookupError("'%s' is not a text encoding; use codecs.%s() to handle arbitrary codecs" %
+                          (encoding, kind))
+    return info
+
+
+def encode(obj, encoding='utf-8', errors='strict'):
+    return lookup(encoding).encode(obj, errors)[0]
+
+
+def decode(obj, encoding='utf-8', errors='strict'):
+    return lookup(encoding).decode(obj, errors)[0]
+
+
+def _str_encode(s, encoding, errors):
+    """str.encode for encodings/handlers that are not built in."""
+    info = _text_info(encoding, 'encode')
+    result = info.encode(s, errors)[0]
+    if not isinstance(result, bytes):
+        raise TypeError("'%s' encoder returned '%s' instead of 'bytes'; use codecs.encode() to encode to arbitrary "
+                        "types" % (encoding, type(result).__name__))
+    return result
+
+
+def _bytes_decode(b, encoding, errors):
+    """bytes.decode for encodings/handlers that are not built in."""
+    info = _text_info(encoding, 'decode')
+    result = info.decode(b, errors)[0]
+    if not isinstance(result, str):
+        raise TypeError("'%s' decoder returned '%s' instead of 'str'; use codecs.decode() to decode to arbitrary "
+                        "types" % (encoding, type(result).__name__))
+    return result
+
+
+# ---- error handlers ----
+
+_error_registry = {}
+
+
+def register_error(errors, handler):
+    if not callable(handler):
+        raise TypeError('handler must be callable')
+    _error_registry[errors] = handler
+
+
+def lookup_error(name):
+    try:
+        return _error_registry[name]
+    except KeyError:
+        raise LookupError('unknown error handler name %r' % name) from None
+
+
+def strict_errors(exc):
+    if isinstance(exc, BaseException):
+        raise exc
+    raise TypeError("codec must pass exception instance")
+
+
+def ignore_errors(exc):
+    if isinstance(exc, (UnicodeEncodeError, UnicodeDecodeError)):
+        return ('', exc.end)
+    raise TypeError("don't know how to handle %s in error callback" % type(exc).__name__)
+
+
+def replace_errors(exc):
+    if isinstance(exc, UnicodeEncodeError):
+        return ('?' * (exc.end - exc.start), exc.end)
+    if isinstance(exc, UnicodeDecodeError):
+        return ('\ufffd', exc.end)
+    raise TypeError("don't know how to handle %s in error callback" % type(exc).__name__)
+
+
+def xmlcharrefreplace_errors(exc):
+    if isinstance(exc, UnicodeEncodeError):
+        return (''.join('&#%d;' % ord(c) for c in exc.object[exc.start:exc.end]), exc.end)
+    raise TypeError("don't know how to handle %s in error callback" % type(exc).__name__)
+
+
+def backslashreplace_errors(exc):
+    if isinstance(exc, UnicodeEncodeError):
+        parts = []
+        for c in exc.object[exc.start:exc.end]:
+            cp = ord(c)
+            if cp < 0x100:
+                parts.append('\\x%02x' % cp)
+            elif cp < 0x10000:
+                parts.append('\\u%04x' % cp)
+            else:
+                parts.append('\\U%08x' % cp)
+        return (''.join(parts), exc.end)
+    if isinstance(exc, UnicodeDecodeError):
+        return (''.join('\\x%02x' % b for b in exc.object[exc.start:exc.end]), exc.end)
+    raise TypeError("don't know how to handle %s in error callback" % type(exc).__name__)
+
+
+register_error('strict', strict_errors)
+register_error('ignore', ignore_errors)
+register_error('replace', replace_errors)
+register_error('xmlcharrefreplace', xmlcharrefreplace_errors)
+register_error('backslashreplace', backslashreplace_errors)
+
+
+def _call_handler(handler, exc, n):
+    result = handler(exc)
+    if not isinstance(result, tuple) or len(result) != 2 or not isinstance(result[1], int):
+        raise TypeError('encoding error handler must return (str/bytes, int) tuple')
+    rep, newpos = result
+    if newpos < 0:
+        newpos += n
+    if newpos < 0 or newpos > n:
+        raise IndexError('position %d from error handler out of bounds' % result[1])
+    return rep, newpos
+
+
+def _encode_loop(s, errors, name, f, reason):
+    """Encodes s character by character with f (None = unencodable), applying the error handler to each run."""
+    out = []
+    n = len(s)
+    i = 0
+    handler = None
+    while i < n:
+        b = f(s[i])
+        if b is not None:
+            out.append(b)
+            i += 1
+            continue
+        j = i + 1
+        while j < n and f(s[j]) is None:
+            j += 1
+        if errors == 'strict':
+            raise UnicodeEncodeError(name, s, i, j, reason)
+        if errors == 'ignore':
+            i = j
+            continue
+        if errors == 'replace':
+            out.append(b'?' * (j - i))
+            i = j
+            continue
+        if handler is None:
+            handler = lookup_error(errors)
+        rep, i = _call_handler(handler, UnicodeEncodeError(name, s, i, j, reason), n)
+        if isinstance(rep, str):
+            for k, ch in enumerate(rep):
+                b = f(ch)
+                if b is None:
+                    raise UnicodeEncodeError(name, rep, k, k + 1, reason)
+                out.append(b)
+        elif isinstance(rep, bytes):
+            out.append(rep)
+        else:
+            raise TypeError('encoding error handler must return (str/bytes, int) tuple')
+    return b''.join(out)
+
+
+def _decode_loop(data, errors, name, f, reason):
+    """Decodes data byte by byte with f (None = undecodable), applying the error handler to each run."""
+    out = []
+    n = len(data)
+    i = 0
+    handler = None
+    while i < n:
+        c = f(data[i])
+        if c is not None:
+            out.append(c)
+            i += 1
+            continue
+        j = i + 1
+        while j < n and f(data[j]) is None:
+            j += 1
+        if errors == 'strict':
+            raise UnicodeDecodeError(name, data, i, i + 1, reason)
+        if errors == 'ignore':
+            i += 1
+            continue
+        if errors == 'replace':
+            out.append('\ufffd')
+            i += 1
+            continue
+        if handler is None:
+            handler = lookup_error(errors)
+        rep, i = _call_handler(handler, UnicodeDecodeError(name, data, i, i + 1, reason), n)
+        if not isinstance(rep, str):
+            raise TypeError('decoding error handler must return (str, int) tuple')
+        out.append(rep)
+    return ''.join(out)
+
+
+# ---- built-in (C) encodings ----
+
+_BUILTIN = {
+    'utf_8': ('utf-8', 'utf-8'), 'utf8': ('utf-8', 'utf-8'), 'u8': ('utf-8', 'utf-8'), 'utf': ('utf-8', 'utf-8'),
+    'utf8_ucs2': ('utf-8', 'utf-8'), 'utf8_ucs4': ('utf-8', 'utf-8'), 'cp65001': ('utf-8', 'utf-8'),
+    'ascii': ('ascii', 'ascii'), 'us_ascii': ('ascii', 'ascii'), '646': ('ascii', 'ascii'),
+    'ansi_x3.4_1968': ('ascii', 'ascii'),
+    'latin_1': ('latin-1', 'iso8859-1'), 'latin1': ('latin-1', 'iso8859-1'), 'latin': ('latin-1', 'iso8859-1'),
+    'l1': ('latin-1', 'iso8859-1'), 'iso8859_1': ('latin-1', 'iso8859-1'), 'iso_8859_1': ('latin-1', 'iso8859-1'),
+    '8859': ('latin-1', 'iso8859-1'), 'cp819': ('latin-1', 'iso8859-1'), 'iso_8859_1:1987': ('latin-1', 'iso8859-1'),
+    'utf_8_sig': ('utf-8-sig', 'utf-8-sig'), 'utf8_sig': ('utf-8-sig', 'utf-8-sig'),
+    'utf_16': ('utf-16', 'utf-16'), 'utf16': ('utf-16', 'utf-16'), 'u16': ('utf-16', 'utf-16'),
+    'utf_16_le': ('utf-16-le', 'utf-16-le'), 'utf_16le': ('utf-16-le', 'utf-16-le'),
+    'utf_16_be': ('utf-16-be', 'utf-16-be'), 'utf_16be': ('utf-16-be', 'utf-16-be'),
+    'utf_32': ('utf-32', 'utf-32'), 'utf32': ('utf-32', 'utf-32'), 'u32': ('utf-32', 'utf-32'),
+    'utf_32_le': ('utf-32-le', 'utf-32-le'), 'utf_32le': ('utf-32-le', 'utf-32-le'),
+    'utf_32_be': ('utf-32-be', 'utf-32-be'), 'utf_32be': ('utf-32-be', 'utf-32-be'),
+}
+
+_UNIT = {'utf-16': 2, 'utf-16-le': 2, 'utf-16-be': 2, 'utf-32': 4, 'utf-32-le': 4, 'utf-32-be': 4}
+
+
+def _ascii_like_encoder(cname):
+    limit = 0x80 if cname == 'ascii' else 0x100
+    reason = 'ordinal not in range(%d)' % limit
+
+    def f(ch):
+        return ch.encode('latin-1') if ord(ch) < limit else None
+
+    return f, reason
+
+
+def _builtin_encode(cname, s, errors='strict'):
+    if not isinstance(s, str):
+        raise TypeError("a bytes-like object is required, not '%s'" % type(s).__name__) if False else \
+            TypeError("encoder argument 1 must be str, not %s" % type(s).__name__)
+    if errors in ('strict', 'ignore', 'replace') or cname not in ('ascii', 'latin-1'):
+        if errors not in _error_registry:
+            raise LookupError('unknown error handler name %r' % errors)
+        return s.encode(cname, errors if errors in ('strict', 'ignore', 'replace') else 'strict'), len(s)
+    f, reason = _ascii_like_encoder(cname)
+    return _encode_loop(s, errors, cname, f, reason), len(s)
+
+
+def _bom_resolve(cname, data):
+    """For utf-16/utf-32/utf-8-sig: (name without BOM, data after BOM)."""
+    if cname == 'utf-8-sig':
+        return 'utf-8', (data[3:] if data[:3] == BOM_UTF8 else data)
+    if cname == 'utf-16':
+        if data[:2] == BOM_UTF16_LE:
+            return 'utf-16-le', data[2:]
+        if data[:2] == BOM_UTF16_BE:
+            return 'utf-16-be', data[2:]
+        return 'utf-16-le', data
+    if cname == 'utf-32':
+        if data[:4] == BOM_UTF32_LE:
+            return 'utf-32-le', data[4:]
+        if data[:4] == BOM_UTF32_BE:
+            return 'utf-32-be', data[4:]
+        return 'utf-32-le', data
+    return cname, data
+
+
+def _decode_core(cname, data, errors, final):
+    """(text, consumed) for a built-in encoding; with final=False an incomplete tail is left unconsumed."""
+    data = bytes(data)
+    if errors not in _error_registry:
+        raise LookupError('unknown error handler name %r' % errors)
+    if cname in ('latin-1', 'ascii') and errors in ('strict', 'ignore', 'replace'):
+        return data.decode(cname, errors), len(data)
+    name = cname
+    skip = 0
+    if cname in ('utf-16', 'utf-32', 'utf-8-sig'):
+        resolved, rest = _bom_resolve(cname, data)
+        if cname != 'utf-8-sig' and not final and len(rest) == len(data) and len(data) < _UNIT[cname]:
+            return '', 0
+        skip = len(data) - len(rest)
+        name, data = resolved, rest
+    try:
+        text = data.decode(name, 'strict')
+        return text, len(data) + skip
+    except UnicodeDecodeError:
+        pass
+    out = []
+    pos = 0
+    n = len(data)
+    handler = None
+    while pos < n:
+        try:
+            out.append(data[pos:].decode(name, 'strict'))
+            pos = n
+            break
+        except UnicodeDecodeError as e:
+            st = pos + e.start
+            en = pos + e.end
+            if st > pos:
+                out.append(data[pos:st].decode(name, 'strict'))
+            if not final and en == n and ('end of data' in e.reason or 'truncated' in e.reason):
+                pos = st
+                break
+            if errors == 'strict':
+                raise UnicodeDecodeError(cname, data, st, en, e.reason) from None
+            if errors == 'ignore':
+                pos = en
+            elif errors == 'replace':
+                out.append('\ufffd')
+                pos = en
+            else:
+                if handler is None:
+                    handler = lookup_error(errors)
+                rep, pos = _call_handler(handler, UnicodeDecodeError(cname, data, st, en, e.reason), n)
+                if not isinstance(rep, str):
+                    raise TypeError('decoding error handler must return (str, int) tuple')
+                out.append(rep)
+    return ''.join(out), pos + skip
+
+
+def _builtin_decode(cname, data, errors='strict', final=True):
+    return _decode_core(cname, data, errors, final)[0], len(data) if final else _decode_core(cname, data, errors, final)[1]
+
+
+# ---- Codec base classes ----
+
+class Codec:
+    def encode(self, input, errors='strict'):
+        raise NotImplementedError
+
+    def decode(self, input, errors='strict'):
+        raise NotImplementedError
+
+
+class IncrementalEncoder(object):
+    def __init__(self, errors='strict'):
+        self.errors = errors
+        self.buffer = ''
+
+    def encode(self, input, final=False):
+        raise NotImplementedError
+
+    def reset(self):
+        pass
+
+    def getstate(self):
+        return 0
+
+    def setstate(self, state):
+        pass
+
+
+class BufferedIncrementalEncoder(IncrementalEncoder):
+    def __init__(self, errors='strict'):
+        IncrementalEncoder.__init__(self, errors)
+        self.buffer = ''
+
+    def _buffer_encode(self, input, errors, final):
+        raise NotImplementedError
+
+    def encode(self, input, final=False):
+        data = self.buffer + input
+        (result, consumed) = self._buffer_encode(data, self.errors, final)
+        self.buffer = data[consumed:]
+        return result
+
+    def reset(self):
+        IncrementalEncoder.reset(self)
+        self.buffer = ''
+
+    def getstate(self):
+        return self.buffer or 0
+
+    def setstate(self, state):
+        self.buffer = state or ''
+
+
+class IncrementalDecoder(object):
+    def __init__(self, errors='strict'):
+        self.errors = errors
+
+    def decode(self, input, final=False):
+        raise NotImplementedError
+
+    def reset(self):
+        pass
+
+    def getstate(self):
+        return (b'', 0)
+
+    def setstate(self, state):
+        pass
+
+
+class BufferedIncrementalDecoder(IncrementalDecoder):
+    def __init__(self, errors='strict'):
+        IncrementalDecoder.__init__(self, errors)
+        self.buffer = b''
+
+    def _buffer_decode(self, input, errors, final):
+        raise NotImplementedError
+
+    def decode(self, input, final=False):
+        data = self.buffer + input
+        (result, consumed) = self._buffer_decode(data, self.errors, final)
+        self.buffer = data[consumed:]
+        return result
+
+    def reset(self):
+        IncrementalDecoder.reset(self)
+        self.buffer = b''
+
+    def getstate(self):
+        return (self.buffer, 0)
+
+    def setstate(self, state):
+        self.buffer = state[0]
+
+
+class StreamWriter(Codec):
+    def __init__(self, stream, errors='strict'):
+        self.stream = stream
+        self.errors = errors
+
+    def write(self, object):
+        data, consumed = self.encode(object, self.errors)
+        self.stream.write(data)
+
+    def writelines(self, list):
+        self.write(''.join(list))
+
+    def reset(self):
+        pass
+
+    def seek(self, offset, whence=0):
+        self.stream.seek(offset, whence)
+        if whence == 0 and offset == 0:
+            self.reset()
+
+    def __getattr__(self, name, getattr=getattr):
+        return getattr(self.stream, name)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, type, value, tb):
+        self.stream.close()
+
+
+class StreamReader(Codec):
+    charbuffertype = str
+
+    def __init__(self, stream, errors='strict'):
+        self.stream = stream
+        self.errors = errors
+        self.bytebuffer = b''
+        self._empty_charbuffer = self.charbuffertype()
+        self.charbuffer = self._empty_charbuffer
+        self.linebuffer = None
+
+    def decode(self, input, errors='strict'):
+        raise NotImplementedError
+
+    def read(self, size=-1, chars=-1, firstline=False):
+        if self.linebuffer:
+            self.charbuffer = self._empty_charbuffer.join(self.linebuffer)
+            self.linebuffer = None
+        if chars < 0:
+            chars = size
+        while True:
+            if chars >= 0:
+                if len(self.charbuffer) >= chars:
+                    break
+            if size < 0:
+                newdata = self.stream.read()
+            else:
+                newdata = self.stream.read(size)
+            data = self.bytebuffer + newdata
+            if not data:
+                break
+            try:
+                newchars, decodedbytes = self.decode(data, self.errors)
+            except UnicodeDecodeError as exc:
+                if firstline:
+                    newchars, decodedbytes = self.decode(data[:exc.start], self.errors)
+                    lines = newchars.splitlines(keepends=True)
+                    if len(lines) <= 1:
+                        raise
+                else:
+                    raise
+            self.bytebuffer = data[decodedbytes:]
+            self.charbuffer += newchars
+            if not newdata:
+                break
+        if chars < 0:
+            result = self.charbuffer
+            self.charbuffer = self._empty_charbuffer
+        else:
+            result = self.charbuffer[:chars]
+            self.charbuffer = self.charbuffer[chars:]
+        return result
+
+    def readline(self, size=None, keepends=True):
+        if self.linebuffer:
+            line = self.linebuffer[0]
+            del self.linebuffer[0]
+            if len(self.linebuffer) == 1:
+                self.charbuffer = self.linebuffer[0]
+                self.linebuffer = None
+            if not keepends:
+                line = line.splitlines(keepends=False)[0]
+            return line
+        readsize = size or 72
+        line = self._empty_charbuffer
+        while True:
+            data = self.read(readsize, firstline=True)
+            if data:
+                if (isinstance(data, str) and data.endswith('\r')):
+                    data += self.read(size=1, chars=1)
+            line += data
+            lines = line.splitlines(keepends=True)
+            if lines:
+                if len(lines) > 1:
+                    line = lines[0]
+                    del lines[0]
+                    if len(lines) > 1:
+                        lines[-1] += self.charbuffer
+                        self.linebuffer = lines
+                        self.charbuffer = None
+                    else:
+                        self.charbuffer = lines[0] + self.charbuffer
+                    if not keepends:
+                        line = line.splitlines(keepends=False)[0]
+                    break
+                line0withend = lines[0]
+                line0withoutend = lines[0].splitlines(keepends=False)[0]
+                if line0withend != line0withoutend:
+                    self.charbuffer = self._empty_charbuffer.join(lines) + self.charbuffer
+                    if keepends:
+                        line = line0withend
+                    else:
+                        line = line0withoutend
+                    break
+            if not data or size is not None:
+                if line and not keepends:
+                    line = line.splitlines(keepends=False)[0]
+                break
+            if readsize < 8000:
+                readsize *= 2
+        return line
+
+    def readlines(self, sizehint=None, keepends=True):
+        data = self.read()
+        return data.splitlines(keepends)
+
+    def reset(self):
+        self.bytebuffer = b''
+        self.charbuffer = self._empty_charbuffer
+        self.linebuffer = None
+
+    def seek(self, offset, whence=0):
+        self.stream.seek(offset, whence)
+        self.reset()
+
+    def __next__(self):
+        line = self.readline()
+        if line:
+            return line
+        raise StopIteration
+
+    def __iter__(self):
+        return self
+
+    def __getattr__(self, name, getattr=getattr):
+        return getattr(self.stream, name)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, type, value, tb):
+        self.stream.close()
+
+
+class StreamReaderWriter:
+    encoding = 'unknown'
+
+    def __init__(self, stream, Reader, Writer, errors='strict'):
+        self.stream = stream
+        self.reader = Reader(stream, errors)
+        self.writer = Writer(stream, errors)
+        self.errors = errors
+
+    def read(self, size=-1):
+        return self.reader.read(size)
+
+    def readline(self, size=None):
+        return self.reader.readline(size)
+
+    def readlines(self, sizehint=None):
+        return self.reader.readlines(sizehint)
+
+    def __next__(self):
+        return next(self.reader)
+
+    def __iter__(self):
+        return self
+
+    def write(self, data):
+        return self.writer.write(data)
+
+    def writelines(self, list):
+        return self.writer.writelines(list)
+
+    def reset(self):
+        self.reader.reset()
+        self.writer.reset()
+
+    def seek(self, offset, whence=0):
+        self.stream.seek(offset, whence)
+        self.reader.reset()
+        if whence == 0 and offset == 0:
+            self.writer.reset()
+
+    def __getattr__(self, name, getattr=getattr):
+        return getattr(self.stream, name)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, type, value, tb):
+        self.stream.close()
+
+
+class StreamRecoder:
+    data_encoding = 'unknown'
+    file_encoding = 'unknown'
+
+    def __init__(self, stream, encode, decode, Reader, Writer, errors='strict'):
+        self.stream = stream
+        self.encode = encode
+        self.decode = decode
+        self.reader = Reader(stream, errors)
+        self.writer = Writer(stream, errors)
+        self.errors = errors
+
+    def read(self, size=-1):
+        data = self.reader.read(size)
+        data, bytesencoded = self.encode(data, self.errors)
+        return data
+
+    def readline(self, size=None):
+        if size is None:
+            data = self.reader.readline()
+        else:
+            data = self.reader.readline(size)
+        data, bytesencoded = self.encode(data, self.errors)
+        return data
+
+    def readlines(self, sizehint=None):
+        data = self.reader.read()
+        data, bytesencoded = self.encode(data, self.errors)
+        return data.splitlines(keepends=True)
+
+    def __next__(self):
+        data = next(self.reader)
+        data, bytesencoded = self.encode(data, self.errors)
+        return data
+
+    def __iter__(self):
+        return self
+
+    def write(self, data):
+        data, bytesdecoded = self.decode(data, self.errors)
+        return self.writer.write(data)
+
+    def writelines(self, list):
+        data = b''.join(list)
+        data, bytesdecoded = self.decode(data, self.errors)
+        return self.writer.write(data)
+
+    def reset(self):
+        self.reader.reset()
+        self.writer.reset()
+
+    def seek(self, offset, whence=0):
+        self.stream.seek(offset, whence)
+        self.reader.reset()
+        self.writer.reset()
+
+    def __getattr__(self, name, getattr=getattr):
+        return getattr(self.stream, name)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, type, value, tb):
+        self.stream.close()
+
+
+def open(filename, mode='r', encoding=None, errors='strict', buffering=-1):
+    import builtins
+    if encoding is not None and 'b' not in mode:
+        mode = mode + 'b'
+    file = builtins.open(filename, mode, buffering)
+    if encoding is None:
+        return file
+    info = lookup(encoding)
+    srw = StreamReaderWriter(file, info.streamreader, info.streamwriter, errors)
+    srw.encoding = encoding
+    return srw
+
+
+def EncodedFile(file, data_encoding, file_encoding=None, errors='strict'):
+    if file_encoding is None:
+        file_encoding = data_encoding
+    data_info = lookup(data_encoding)
+    file_info = lookup(file_encoding)
+    sr = StreamRecoder(file, data_info.encode, data_info.decode, file_info.streamreader, file_info.streamwriter,
+                       errors)
+    sr.data_encoding = data_encoding
+    sr.file_encoding = file_encoding
+    return sr
+
+
+def iterencode(iterator, encoding, errors='strict', **kwargs):
+    encoder = getincrementalencoder(encoding)(errors, **kwargs)
+    for input in iterator:
+        output = encoder.encode(input)
+        if output:
+            yield output
+    output = encoder.encode('', True)
+    if output:
+        yield output
+
+
+def iterdecode(iterator, encoding, errors='strict', **kwargs):
+    decoder = getincrementaldecoder(encoding)(errors, **kwargs)
+    for input in iterator:
+        output = decoder.decode(input)
+        if output:
+            yield output
+    output = decoder.decode(b'', True)
+    if output:
+        yield output
+
+
+# ---- codec factories ----
+
+def _make_text_codec(name, enc_fn, dec_fn):
+    """CodecInfo for a text codec given encode(s, errors) -> (bytes, n) and decode(b, errors, final) -> (str, n)."""
+
+    class _Codec(Codec):
+        def encode(self, input, errors='strict'):
+            return enc_fn(input, errors)
+
+        def decode(self, input, errors='strict'):
+            return dec_fn(input, errors, True)
+
+    class _IncrementalEncoder(IncrementalEncoder):
+        def __init__(self, errors='strict'):
+            IncrementalEncoder.__init__(self, errors)
+            self._first = True
+
+        def encode(self, input, final=False):
+            data = enc_fn(input, self.errors)[0]
+            if name in ('utf-16', 'utf-32'):
+                if self._first:
+                    self._first = False
+                    return data
+                return data[_UNIT[name]:]
+            if name == 'utf-8-sig':
+                if self._first:
+                    self._first = False
+                    return data
+                return data[3:]
+            return data
+
+        def reset(self):
+            self._first = True
+
+        def getstate(self):
+            return 0 if self._first else 1
+
+        def setstate(self, state):
+            self._first = not state
+
+    class _IncrementalDecoder(BufferedIncrementalDecoder):
+        def _buffer_decode(self, input, errors, final):
+            return dec_fn(input, errors, final, partial=True)
+
+    class _StreamWriter(_Codec, StreamWriter):
+        pass
+
+    class _StreamReader(_Codec, StreamReader):
+        def decode(self, input, errors='strict'):
+            return dec_fn(input, errors, False, partial=True)
+
+    c = _Codec()
+    return CodecInfo(name=name, encode=c.encode, decode=c.decode, incrementalencoder=_IncrementalEncoder,
+                     incrementaldecoder=_IncrementalDecoder, streamreader=_StreamReader, streamwriter=_StreamWriter)
+
+
+def _builtin_info(cname, display):
+    def enc(s, errors='strict'):
+        return _builtin_encode(cname, s, errors)
+
+    def dec(data, errors='strict', final=True, partial=False):
+        text, consumed = _decode_core(cname, data, errors, final)
+        return text, consumed if (partial or not final) else len(bytes(data))
+
+    if cname in ('utf-16', 'utf-32'):
+        pass
+    return _make_text_codec(display, enc, dec)
+
+
+# ---- charmap (single-byte) codecs ----
+
+def charmap_build(decoding_table):
+    return {ord(c): i for i, c in enumerate(decoding_table)}
+
+
+def charmap_encode(input, errors='strict', mapping=None):
+    if mapping is None:
+        return latin_1_encode(input, errors)
+
+    def f(ch):
+        v = mapping.get(ord(ch)) if hasattr(mapping, 'get') else mapping[ord(ch)]
+        if v is None:
+            return None
+        return bytes([v]) if isinstance(v, int) else v
+
+    return _encode_loop(input, errors, 'charmap', f, 'character maps to <undefined>'), len(input)
+
+
+def charmap_decode(input, errors='strict', mapping=None):
+    if mapping is None:
+        return latin_1_decode(input, errors)
+
+    def f(b):
+        v = mapping[b] if isinstance(mapping, str) and b < len(mapping) else None
+        if v is None or v == '\ufffe':
+            return None
+        return v
+
+    data = bytes(input)
+    return _decode_loop(data, errors, 'charmap', f, 'character maps to <undefined>'), len(data)
+
+
+class _Charmap:
+    def __init__(self, name, table):
+        self.name = name
+        self.table = table
+        self.encmap = {}
+        for i, c in enumerate(table):
+            if c != '\ufffe':
+                self.encmap[c] = bytes([i])
+
+    def encode(self, s, errors='strict'):
+        if not isinstance(s, str):
+            raise TypeError('encoder argument 1 must be str, not %s' % type(s).__name__)
+        enc = self.encmap
+        try:
+            return b''.join([enc[c] for c in s]), len(s)
+        except KeyError:
+            pass
+        return _encode_loop(s, errors, 'charmap', enc.get, 'character maps to <undefined>'), len(s)
+
+    def decode(self, data, errors='strict', final=True, partial=False):
+        data = bytes(data)
+        table = self.table
+        text = ''.join([table[b] for b in data])
+        if '\ufffe' not in text:
+            return text, len(data)
+        return _decode_loop(data, errors, 'charmap', lambda b: None if table[b] == '\ufffe' else table[b],
+                            'character maps to <undefined>'), len(data)
+
+
+def _charmap_info(name):
+    key = name
+    high = _charmaps.HIGH[key]
+    table = ''.join(chr(i) for i in range(128)) + high
+    cm = _Charmap(name, table)
+    return _make_text_codec(name, cm.encode, cm.decode)
+
+
+_CHARMAP_ALIASES = {}
+for _n in _charmaps.HIGH:
+    _CHARMAP_ALIASES[_normalize(_n)] = _n
+    _CHARMAP_ALIASES[_n.replace('-', '_').replace('iso8859', 'iso_8859_').replace('__', '_')] = _n
+_CHARMAP_ALIASES.update({
+    '437': 'cp437', 'ibm437': 'cp437', 'windows_1250': 'cp1250', 'windows_1251': 'cp1251', 'windows_1252': 'cp1252',
+    'windows_1253': 'cp1253', 'windows_1254': 'cp1254', 'windows_1256': 'cp1256', '850': 'cp850', 'ibm850': 'cp850',
+    '866': 'cp866', 'ibm866': 'cp866', 'koi8r': 'koi8-r', 'koi8u': 'koi8-u', 'latin2': 'iso8859-2',
+    'l2': 'iso8859-2', 'latin9': 'iso8859-15', 'l9': 'iso8859-15', 'iso_8859_15': 'iso8859-15', 'cyrillic': 'iso8859-5',
+    'greek': 'iso8859-7', 'latin5': 'iso8859-9', 'macroman': 'mac-roman', 'macintosh': 'mac-roman',
+    'iso_8859_2': 'iso8859-2', 'iso_8859_5': 'iso8859-5', 'iso_8859_7': 'iso8859-7', 'iso_8859_9': 'iso8859-9',
+    'iso8859_2': 'iso8859-2', 'iso8859_5': 'iso8859-5', 'iso8859_7': 'iso8859-7', 'iso8859_9': 'iso8859-9',
+    'iso8859_15': 'iso8859-15', 'mac_roman': 'mac-roman'})
+
+
+# ---- bytes-to-bytes and str-to-str codecs ----
+
+def _bytes_codec(name, enc_fn, dec_fn, text=False):
+    def enc(input, errors='strict'):
+        return enc_fn(input), len(input)
+
+    def dec(input, errors='strict'):
+        return dec_fn(input), len(input)
+
+    class _IE(IncrementalEncoder):
+        def encode(self, input, final=False):
+            return enc_fn(input)
+
+    class _ID(IncrementalDecoder):
+        def decode(self, input, final=False):
+            return dec_fn(input)
+
+    class _SW(StreamWriter):
+        def encode(self, input, errors='strict'):
+            return enc(input, errors)
+
+    class _SR(StreamReader):
+        def decode(self, input, errors='strict'):
+            return dec(input, errors)
+
+    return CodecInfo(name=name, encode=enc, decode=dec, incrementalencoder=_IE, incrementaldecoder=_ID,
+                     streamreader=_SR, streamwriter=_SW, _is_text_encoding=text)
+
+
+def _hex_info():
+    import binascii
+    return _bytes_codec('hex', lambda b: binascii.hexlify(bytes(b)), lambda b: binascii.unhexlify(bytes(b)))
+
+
+def _base64_info():
+    import base64
+    return _bytes_codec('base64', lambda b: base64.encodebytes(bytes(b)), lambda b: base64.decodebytes(bytes(b)))
+
+
+def _zlib_info():
+    import zlib
+    return _bytes_codec('zlib', lambda b: zlib.compress(bytes(b)), lambda b: zlib.decompress(bytes(b)))
+
+
+def _rot13(s):
+    out = []
+    for ch in s:
+        o = ord(ch)
+        if 65 <= o <= 90:
+            out.append(chr((o - 65 + 13) % 26 + 65))
+        elif 97 <= o <= 122:
+            out.append(chr((o - 97 + 13) % 26 + 97))
+        else:
+            out.append(ch)
+    return ''.join(out)
+
+
+def _rot13_info():
+    def enc(input, errors='strict'):
+        return _rot13(input), len(input)
+
+    class _IE(IncrementalEncoder):
+        def encode(self, input, final=False):
+            return _rot13(input)
+
+    class _ID(IncrementalDecoder):
+        def decode(self, input, final=False):
+            return _rot13(input)
+
+    class _SW(StreamWriter):
+        def encode(self, input, errors='strict'):
+            return enc(input, errors)
+
+    class _SR(StreamReader):
+        def decode(self, input, errors='strict'):
+            return enc(input, errors)
+
+    return CodecInfo(name='rot-13', encode=enc, decode=enc, incrementalencoder=_IE, incrementaldecoder=_ID,
+                     streamreader=_SR, streamwriter=_SW, _is_text_encoding=False)
+
+
+# ---- escape codecs ----
+
+_ESC_ENC = {'\\': '\\\\', '\t': '\\t', '\n': '\\n', '\r': '\\r'}
+
+
+def unicode_escape_encode(input, errors='strict'):
+    out = []
+    for ch in input:
+        e = _ESC_ENC.get(ch)
+        if e is not None:
+            out.append(e)
+            continue
+        cp = ord(ch)
+        if 0x20 <= cp < 0x7f:
+            out.append(ch)
+        elif cp < 0x100:
+            out.append('\\x%02x' % cp)
+        elif cp < 0x10000:
+            out.append('\\u%04x' % cp)
+        else:
+            out.append('\\U%08x' % cp)
+    return ''.join(out).encode('ascii'), len(input)
+
+
+_ESC_SIMPLE = {'\\': '\\', "'": "'", '"': '"', 'a': '\a', 'b': '\b', 'f': '\f', 'n': '\n', 'r': '\r', 't': '\t',
+               'v': '\v'}
+
+
+def _unescape(data, errors, raw, name):
+    s = data.decode('latin-1')
+    out = []
+    n = len(s)
+    i = 0
+    while i < n:
+        c = s[i]
+        if c != '\\':
+            out.append(c)
+            i += 1
+            continue
+        start = i
+        i += 1
+        if i >= n:
+            raise UnicodeDecodeError(name, data, start, n, '\\ at end of string')
+        c = s[i]
+        i += 1
+        if not raw and c in _ESC_SIMPLE:
+            out.append(_ESC_SIMPLE[c])
+        elif not raw and c == '\n':
+            pass
+        elif not raw and c in '01234567':
+            j = i
+            while j < n and j < i + 2 and s[j] in '01234567':
+                j += 1
+            out.append(chr(int(s[i - 1:j], 8)))
+            i = j
+        elif (c == 'x' and not raw) or c == 'u' or c == 'U':
+            width = {'x': 2, 'u': 4, 'U': 8}[c]
+            digits = s[i:i + width]
+            if len(digits) < width or any(d not in '0123456789abcdefABCDEF' for d in digits):
+                reason = 'truncated \\%sXX escape' % c if c == 'x' else \
+                    'truncated \\%s%s escape' % (c, 'X' * width)
+                if errors == 'strict':
+                    raise UnicodeDecodeError(name, data, start, i + len([d for d in digits if d in
+                                                                       '0123456789abcdefABCDEF']), reason)
+                if errors == 'replace':
+                    out.append('\ufffd')
+                i += len(digits) if False else 0
+                continue
+            cp = int(digits, 16)
+            if cp > 0x10ffff:
+                raise UnicodeDecodeError(name, data, start, i + width, 'illegal Unicode character')
+            out.append(chr(cp))
+            i += width
+        else:
+            out.append('\\')
+            out.append(c)
+    return ''.join(out), n
+
+
+def unicode_escape_decode(input, errors='strict', final=True):
+    if isinstance(input, str):
+        input = input.encode('latin-1')
+    return _unescape(bytes(input), errors, False, 'unicodeescape')
+
+
+def _raw_escape_encode(input, errors='strict'):
+    out = []
+    for ch in input:
+        cp = ord(ch)
+        if cp < 0x100:
+            out.append(ch)
+        elif cp < 0x10000:
+            out.append('\\u%04x' % cp)
+        else:
+            out.append('\\U%08x' % cp)
+    return ''.join(out).encode('latin-1'), len(input)
+
+
+def _raw_escape_decode(input, errors='strict', final=True):
+    data = bytes(input)
+    s = data.decode('latin-1')
+    out = []
+    i = 0
+    n = len(s)
+    while i < n:
+        c = s[i]
+        if c == '\\' and i + 1 < n and s[i + 1] in 'uU' and (i == 0 or s[i - 1] != '\\' or True):
+            width = 4 if s[i + 1] == 'u' else 8
+            digits = s[i + 2:i + 2 + width]
+            if len(digits) == width and all(d in '0123456789abcdefABCDEF' for d in digits):
+                out.append(chr(int(digits, 16)))
+                i += 2 + width
+                continue
+            raise UnicodeDecodeError('rawunicodeescape', data, i, i + 2 + len(digits), 'truncated \\%s%s escape' %
+                                     (s[i + 1], 'X' * width))
+        out.append(c)
+        i += 1
+    return ''.join(out), n
+
+
+def escape_encode(data, errors=None):
+    out = []
+    for b in bytes(data):
+        if b == 0x5c:
+            out.append('\\\\')
+        elif b == 0x27:
+            out.append("\\'")
+        elif b == 9:
+            out.append('\\t')
+        elif b == 10:
+            out.append('\\n')
+        elif b == 13:
+            out.append('\\r')
+        elif 0x20 <= b < 0x7f:
+            out.append(chr(b))
+        else:
+            out.append('\\x%02x' % b)
+    return ''.join(out).encode('ascii'), len(data)
+
+
+def escape_decode(data, errors=None):
+    if isinstance(data, str):
+        data = data.encode('latin-1')
+    s, n = _unescape(bytes(data), 'strict', False, 'escape')
+    return s.encode('latin-1'), n
+
+
+def _escape_info(name, enc, dec):
+    return _make_text_codec(name, enc, lambda data, errors='strict', final=True, partial=False: dec(data, errors))
+
+
+# ---- plain functions mirroring the C codec module ----
+
+def utf_8_encode(s, errors='strict'):
+    return _builtin_encode('utf-8', s, errors)
+
+
+def utf_8_decode(data, errors='strict', final=False):
+    return _decode_core('utf-8', data, errors, final)
+
+
+def latin_1_encode(s, errors='strict'):
+    return _builtin_encode('latin-1', s, errors)
+
+
+def latin_1_decode(data, errors='strict', final=False):
+    return _decode_core('latin-1', data, errors, True)
+
+
+def ascii_encode(s, errors='strict'):
+    return _builtin_encode('ascii', s, errors)
+
+
+def ascii_decode(data, errors='strict', final=False):
+    return _decode_core('ascii', data, errors, True)
+
+
+def utf_16_encode(s, errors='strict', byteorder=0):
+    cname = 'utf-16' if byteorder == 0 else 'utf-16-le' if byteorder < 0 else 'utf-16-be'
+    return _builtin_encode(cname, s, errors)
+
+
+def utf_16_decode(data, errors='strict', final=False):
+    return _decode_core('utf-16', data, errors, final)
+
+
+def utf_32_encode(s, errors='strict', byteorder=0):
+    cname = 'utf-32' if byteorder == 0 else 'utf-32-le' if byteorder < 0 else 'utf-32-be'
+    return _builtin_encode(cname, s, errors)
+
+
+def utf_32_decode(data, errors='strict', final=False):
+    return _decode_core('utf-32', data, errors, final)
+
+
+# ---- the built-in search function ----
+
+def _builtin_search(key):
+    hit = _BUILTIN.get(key)
+    if hit is not None:
+        return _builtin_info(hit[0], hit[1])
+    cm = _CHARMAP_ALIASES.get(key)
+    if cm is not None:
+        return _charmap_info(cm)
+    if key in ('hex', 'hex_codec'):
+        return _hex_info()
+    if key in ('base64', 'base_64', 'base64_codec'):
+        return _base64_info()
+    if key in ('zlib', 'zip', 'zlib_codec'):
+        return _zlib_info()
+    if key in ('rot_13', 'rot13'):
+        return _rot13_info()
+    if key in ('unicode_escape', 'unicodeescape'):
+        return _escape_info('unicode-escape', unicode_escape_encode, unicode_escape_decode)
+    if key in ('raw_unicode_escape', 'rawunicodeescape'):
+        return _escape_info('raw-unicode-escape', _raw_escape_encode, _raw_escape_decode)
+    return None

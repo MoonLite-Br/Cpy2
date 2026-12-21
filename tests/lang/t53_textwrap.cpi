@@ -1,0 +1,20 @@
+import textwrap
+t = "The quick brown fox jumps over the lazy dog -- a well-known pangram, used for testing. It's 3.14159 times longer than 'hello'.  Two  spaces.\tTab here."
+for w in (20, 40, 72):
+    print(textwrap.wrap(t, w))
+print(textwrap.fill(t, 30, initial_indent='* ', subsequent_indent='  '))
+print(textwrap.shorten(t, 50), '|', textwrap.shorten('Hello  world!', 12), '|', textwrap.shorten('Hello world', 5, placeholder='...'))
+print(textwrap.wrap('a' * 25 + ' b', 10), textwrap.wrap('a' * 25, 10, break_long_words=False), textwrap.wrap('well-known self-contained', 10), textwrap.wrap('well-known self-contained', 10, break_on_hyphens=False))
+print(textwrap.wrap(t, 30, max_lines=2), textwrap.wrap('', 10), textwrap.wrap('   ', 10), textwrap.fill('Hello.  World. Yes?  No', 40, fix_sentence_endings=True))
+print(repr(textwrap.dedent('''
+    hello
+      world
+
+    x
+  ''')), repr(textwrap.dedent('  a\n\tb')), repr(textwrap.dedent('\n   \n  x\n   y')))
+print(repr(textwrap.indent('a\nb\n\n  c\n', '> ')), repr(textwrap.indent('a\n\nb', '+', lambda l: True)))
+print(textwrap.wrap('one two three', 7, drop_whitespace=False), textwrap.wrap('x y', 1), textwrap.wrap('tab\tsep ed', 5, tabsize=4))
+try: textwrap.wrap('a', 0)
+except ValueError as e: print(e)
+w = textwrap.TextWrapper(width=15, subsequent_indent='    ')
+print(w.wrap('alpha beta gamma delta epsilon'), w.fill('héllo wörld ünïcode tëxt'))

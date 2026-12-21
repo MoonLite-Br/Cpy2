@@ -1,0 +1,15 @@
+import time
+t = time.gmtime(1700000000)
+print(t, t.tm_year, t[0], len(t), tuple(t), t.tm_zone, t.tm_gmtoff)
+print(time.strftime('%Y-%m-%d %H:%M:%S %a %b %j %p %%', t), time.asctime(t))
+print(time.gmtime(0), time.gmtime(-86400 * 365), time.gmtime(1.9) == time.gmtime(1), t == time.gmtime(1700000000), t < time.gmtime(1800000000))
+print(time.strptime('2024-02-29 13:45:10', '%Y-%m-%d %H:%M:%S'))
+print(time.strptime('Mon Mar  4 07:08:09 2024'))
+print(time.strptime('12/31/99 11:59 PM', '%m/%d/%y %I:%M %p'))
+print(time.strptime('15 June 2020', '%d %B %Y').tm_yday)
+for bad in (('x', '%Y'), ('2020 extra', '%Y'), ('2020', '%Q')):
+    try: time.strptime(*bad)
+    except ValueError as e: print(e)
+print(type(time.time()), isinstance(time.timezone, int), len(time.tzname), time.localtime().tm_year >= 2026)
+print(time.strftime('%d/%m/%Y', (2020, 1, 2, 0, 0, 0, 3, 2, 0)), time.ctime(0)[:3] in ('Thu', 'Wed'))
+print(time.mktime(time.localtime(1700000000)) == 1700000000.0, time.monotonic() <= time.monotonic(), time.time_ns() > 0)

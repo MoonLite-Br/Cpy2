@@ -1,0 +1,8 @@
+s = 'héllo😀\x00z'
+for e in ('utf-16', 'utf-16-le', 'utf-16-be', 'utf-32', 'utf-32-le', 'utf-32-be', 'utf-8-sig', 'UTF16'):
+    b = s.encode(e); print(e, b[:12], b.decode(e) == s)
+print(b'\xff\xfeh\x00'.decode('utf-16'), b'\xfe\xff\x00h'.decode('utf-16'), b'h\x00'.decode('utf-16'), b'\xef\xbb\xbfab'.decode('utf-8-sig'), b'ab'.decode('utf-8-sig'))
+for b, e in ((b'h', 'utf-16-le'), (b'\x00\xd8', 'utf-16-le'), (b'\x00\xdc\x00\x00', 'utf-16-le'), (b'\x00\x00\x11\x00', 'utf-32-le')):
+    try: b.decode(e)
+    except UnicodeDecodeError as x: print(x)
+    print(repr(b.decode(e, 'replace')), repr(b.decode(e, 'ignore')))

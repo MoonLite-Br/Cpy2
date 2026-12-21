@@ -1,0 +1,74 @@
+"""select - wait for I/O completion on file descriptors (poll(2) underneath)."""
+
+from _select import (_poll, POLLIN, POLLPRI, POLLOUT, POLLERR, POLLHUP, POLLNVAL, POLLRDNORM, POLLRDBAND,
+                     POLLWRNORM, POLLWRBAND)
+
+error = OSError
+
+
+def _fileno(obj):
+    if isinstance(obj, int):
+        fd = obj
+    else:
+        try:
+            fd = obj.fileno()
+        except AttributeError:
+            raise TypeError('argument must be an int, or have a fileno() method.') from None
+        if not isinstance(fd, int):
+            raise TypeError('fileno() returned a non-integer')
+    if fd < 0:
+        raise ValueError('file descriptor cannot be a negative integer (%d)' % fd)
+    return fd
+
+
+def select(rlist, wlist, xlist, timeout=None):
+    if timeout is None:
+        ms = -1
+    else:
+        if timeout < 0:
+            raise ValueError('timeout must be non-negative')
+        ms = int(timeout * 1000 + 0.999999)
+    rlist = list(rlist)
+    wlist = list(wlist)
+    xlist = list(xlist)
+    wanted = {}
+    for objs, ev in ((rlist, POLLIN), (wlist, POLLOUT), (xlist, POLLPRI)):
+        for o in objs:
+            fd = _fileno(o)
+            wanted[fd] = wanted.get(fd, 0) | ev
+    ready = dict(_poll(list(wanted.items()), ms))
+    for fd, ev in ready.items():
+        if ev & POLLNVAL:
+            raise OSError(9, 'Bad file descriptor')
+    rmask = POLLIN | POLLHUP | POLLERR
+    wmask = POLLOUT | POLLERR
+    return ([o for o in rlist if ready.get(_fileno(o), 0) & rmask],
+            [o for o in wlist if ready.get(_fileno(o), 0) & wmask],
+            [o for o in xlist if ready.get(_fileno(o), 0) & POLLPRI])
+
+
+class poll:
+    def __init__(self):
+        self._fds = {}
+
+    def register(self, fd, eventmask=POLLIN | POLLPRI | POLLOUT):
+        self._fds[_fileno(fd)] = eventmask
+
+    def modify(self, fd, eventmask):
+        fd = _fileno(fd)
+        if fd not in self._fds:
+            raise FileNotFoundError(2, 'No such file or directory')
+        self._fds[fd] = eventmask
+
+    def unregister(self, fd):
+        try:
+            del self._fds[_fileno(fd)]
+        except KeyError:
+            raise KeyError(fd) from None
+
+    def poll(self, timeout=None):
+        if timeout is None or timeout < 0:
+            ms = -1
+        else:
+            ms = int(timeout + 0.999999)
+        return _poll(list(self._fds.items()), ms)

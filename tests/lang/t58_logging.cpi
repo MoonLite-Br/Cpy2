@@ -1,0 +1,135 @@
+import io
+import logging
+import logging.handlers
+import os
+import tempfile
+
+stream = io.StringIO()
+logging.basicConfig(stream=stream, level=logging.DEBUG, format='%(levelname)s:%(name)s:%(funcName)s:%(message)s')
+log = logging.getLogger('app.sub')
+
+
+def work():
+    log.debug('debug %s', 1)
+    log.info('info %d %s', 2, 'x')
+    log.warning('warn %(a)s', {'a': 5})
+    log.log(25, 'custom')
+
+
+work()
+try:
+    raise ValueError('boom')
+except ValueError:
+    log.exception('caught %s', 'it')
+text = stream.getvalue()
+print(text.split('Traceback')[0] + ('Traceback' in text and 'TB' or 'noTB') + text.rsplit('\n', 2)[-2])
+print(logging.getLevelName(10), logging.getLevelName('WARNING'), logging.getLevelName(33), log, log.parent)
+print(logging.getLogger() is logging.root, logging.getLogger('app') is log.parent, log.getChild('x').name)
+
+logger = logging.getLogger('custom')
+logger.propagate = False
+logger.setLevel(logging.INFO)
+buf = io.StringIO()
+h = logging.StreamHandler(buf)
+h.setFormatter(logging.Formatter('{levelname:<8}|{name}|{message}', style='{'))
+logger.addHandler(h)
+logger.debug('hidden')
+logger.info('shown %s', 'yes')
+h2 = logging.StreamHandler(buf)
+h2.setLevel(logging.ERROR)
+h2.setFormatter(logging.Formatter('$levelname $message', style='$'))
+logger.addHandler(h2)
+logger.error('both')
+
+
+class F(logging.Filter):
+    def filter(self, record):
+        return 'skip' not in record.getMessage()
+
+
+logger.addFilter(F())
+logger.info('skip me')
+logger.info('keep me')
+print(buf.getvalue())
+
+
+class Cap(logging.Handler):
+    def __init__(self):
+        super().__init__()
+        self.records = []
+
+    def emit(self, record):
+        self.records.append((record.levelname, record.getMessage(), record.funcName, record.exc_info is not None,
+                             getattr(record, 'zz', None)))
+
+
+c = Cap()
+l3 = logging.getLogger('capture.me')
+l3.addHandler(c)
+l3.setLevel(logging.DEBUG)
+l3.propagate = False
+l3.debug('a %s', 1)
+l3.warning('c', extra={'zz': 1})
+try:
+    1 / 0
+except ZeroDivisionError:
+    l3.error('d', exc_info=True)
+print(c.records)
+ad = logging.LoggerAdapter(l3, {'zz': 'v'})
+ad.info('via adapter')
+print(c.records[-1], repr(ad))
+logging.disable(logging.ERROR)
+l3.error('disabled')
+l3.critical('still')
+print(len(c.records))
+logging.disable(logging.NOTSET)
+
+rec = logging.makeLogRecord({'msg': 'hello %s', 'args': ('w',), 'levelno': 20, 'levelname': 'INFO', 'created': 0.0,
+                             'msecs': 5.0})
+print(logging.Formatter('%(message)s|%(levelname)s').format(rec))
+print(logging.Formatter('%(asctime)s', datefmt='%Y').format(rec) in ('1970', '1969'))
+print(logging.Formatter('%(asctime)s').format(rec)[-4:])
+print(logging.Formatter('%(nope)s|%(x)s', defaults={'x': 1}, validate=False).format(
+    logging.makeLogRecord({'msg': 'm', 'nope': 'n'})))
+try:
+    logging.Formatter('%(nope)s').format(rec)
+except ValueError as e:
+    print(e)
+try:
+    logging.getLogger('x').setLevel('BAD')
+except ValueError as e:
+    print(e)
+try:
+    logging.Formatter('plain')
+except ValueError as e:
+    print(e)
+
+d = tempfile.mkdtemp()
+fn = os.path.join(d, 'r.log')
+rh = logging.handlers.RotatingFileHandler(fn, maxBytes=60, backupCount=2)
+rh.setFormatter(logging.Formatter('%(message)s'))
+rl = logging.getLogger('rot')
+rl.propagate = False
+rl.addHandler(rh)
+rl.setLevel(logging.INFO)
+for i in range(8):
+    rl.info('line number %d', i)
+rh.close()
+print(sorted(os.listdir(d)))
+for name in sorted(os.listdir(d)):
+    print(name, open(os.path.join(d, name)).read().split('\n'))
+    os.remove(os.path.join(d, name))
+os.rmdir(d)
+
+mt = io.StringIO()
+mh = logging.handlers.MemoryHandler(3, flushLevel=logging.ERROR, target=logging.StreamHandler(mt))
+ml = logging.getLogger('mem')
+ml.propagate = False
+ml.addHandler(mh)
+ml.warning('one')
+ml.warning('two')
+print(repr(mt.getvalue()))
+ml.error('three')
+print(repr(mt.getvalue()))
+print(logging.getLogger('lastresort.test').hasHandlers(), logging.root.hasHandlers())
+logging.shutdown()

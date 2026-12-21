@@ -904,9 +904,18 @@ static void compile_if(Compiler *c, const Node *n) {
   }
 }
 
-static void patch_breaks(Compiler *c, FBlock *f) {
-  for (size_t i = 0; i < f->nbreaks; i++) patch(c, f->breaks[i]);
-  f->nbreaks = 0;
+/* Compiles the else clause of a loop (the loop's frame block is already gone: break, continue and return in it
+ * belong to the enclosing blocks) and then lands the loop's own breaks after it. */
+static void compile_loop_else(Compiler *c, size_t idx, NodeList orelse) {
+  FBlock *f = &c->unit->fb[idx];
+  size_t *breaks = f->breaks;
+  size_t nbreaks = f->nbreaks;
+  f->breaks = NULL;
+  f->nbreaks = f->capbreaks = 0;
+  pop_fblock(c);
+  compile_stmts(c, orelse);
+  for (size_t i = 0; i < nbreaks; i++) patch(c, breaks[i]);
+  free(breaks);
 }
 
 static void compile_while(Compiler *c, const Node *n) {
@@ -919,10 +928,7 @@ static void compile_while(Compiler *c, const Node *n) {
   compile_stmts(c, n->u.while_.body);
   emit(c, OP_JUMP, top);
   patch(c, to_else);
-  compile_stmts(c, n->u.while_.orelse);
-  f = &c->unit->fb[idx];
-  patch_breaks(c, f);
-  pop_fblock(c);
+  compile_loop_else(c, idx, n->u.while_.orelse);
 }
 
 static void compile_async_for(Compiler *c, const Node *n) {
@@ -951,10 +957,7 @@ static void compile_async_for(Compiler *c, const Node *n) {
   size_t to_else = emit_jump(c, OP_END_ASYNC_FOR);
   c->unit->depth = base;
   patch(c, to_else);
-  compile_stmts(c, n->u.for_.orelse);
-  f = &c->unit->fb[idx];
-  patch_breaks(c, f);
-  pop_fblock(c);
+  compile_loop_else(c, idx, n->u.for_.orelse);
 }
 
 static void compile_for(Compiler *c, const Node *n) {
@@ -974,10 +977,7 @@ static void compile_for(Compiler *c, const Node *n) {
   emit(c, OP_JUMP, top);
   c->unit->depth -= 1;  /* FOR_ITER's exit path pops the iterator */
   patch(c, to_else);
-  compile_stmts(c, n->u.for_.orelse);
-  f = &c->unit->fb[idx];
-  patch_breaks(c, f);
-  pop_fblock(c);
+  compile_loop_else(c, idx, n->u.for_.orelse);
 }
 
 static void compile_try_except(Compiler *c, const Node *n) {
@@ -1294,6 +1294,13 @@ static void compile_stmt(Compiler *c, const Node *n) {
       break;
     case S_AUGASSIGN: compile_augassign(c, n); break;
     case S_ANNASSIGN:
+      if (c->unit->scope->kind == SC_CLASS && n->u.annassign.target->kind == E_NAME) {
+        const Node *t = n->u.annassign.target;
+        compile_expr(c, n->u.annassign.annotation);
+        name_op(c, "__annotations__", NA_LOAD);
+        emit_str_const(c, t->u.name, strlen(t->u.name));
+        emit(c, OP_STORE_SUBSCR, 0);
+      }
       if (n->u.annassign.value) {
         compile_expr(c, n->u.annassign.value);
         compile_store(c, n->u.annassign.target);
@@ -1395,6 +1402,21 @@ static Value finish_code(Compiler *c, Unit *u, const Params *params, uint32_t fl
 }
 
 /* Compiles a function, lambda or class-free body and leaves the function object on the stack. */
+/* The docstring of a body: its first statement when that is a plain string literal. */
+static const Node *docstring_node(const NodeList *body) {
+  if (!body || body->n == 0) return NULL;
+  const Node *s = body->v[0];
+  return s->kind == S_EXPR && s->u.child->kind == E_STR ? s->u.child : NULL;
+}
+
+/* Class and module bodies keep their docstring in __doc__. */
+static void emit_doc_store(Compiler *c, const NodeList *body) {
+  const Node *d = docstring_node(body);
+  if (d) emit_str_const(c, d->u.str.data, d->u.str.len);
+  else emit_none(c);
+  name_op(c, "__doc__", NA_STORE);
+}
+
 static void compile_function_value(Compiler *c, const Node *node, const Params *params, const NodeList *body,
                                    const Node *expr_body, const char *name) {
   Scope *fs = symtable_scope(c->st, node);
@@ -1442,12 +1464,40 @@ static void compile_function_value(Compiler *c, const Node *node, const Params *
   }
   uint32_t kind = fs->is_async ? (fs->is_generator ? CO_GENERATOR | CO_ASYNC_GEN : CO_COROUTINE) : fs->is_generator ? CO_GENERATOR : 0;
   Value code = finish_code(c, u, params, CO_FUNCTION | kind, name, node->line);
+  const Node *doc = docstring_node(body);
+  if (doc) as_code(code)->doc = (Str *)str_new(doc->u.str.data, doc->u.str.len).u.o;
   unit_free(c, u);
   c->unit = outer;
   uint32_t k = add_const(c, code, false);
   val_decref(code);
   emit(c, OP_LOAD_CONST, k);
   emit(c, OP_MAKE_FUNCTION, mf);
+  /* annotations become f.__annotations__ (evaluated eagerly, like CPython without `from __future__ import annotations`) */
+  size_t nann = 0;
+  for (size_t i = 0; i < params->npos; i++) nann += params->pos[i].annotation != NULL;
+  for (size_t i = 0; i < params->nkwonly; i++) nann += params->kwonly[i].annotation != NULL;
+  const Node *ret = node->kind == S_FUNCDEF ? node->u.funcdef.returns : NULL;
+  if (ret) nann++;
+  if (nann) {
+    emit(c, OP_COPY, 1);
+    for (size_t i = 0; i < params->npos; i++) {
+      if (!params->pos[i].annotation) continue;
+      emit_str_const(c, params->pos[i].name, strlen(params->pos[i].name));
+      compile_expr(c, params->pos[i].annotation);
+    }
+    for (size_t i = 0; i < params->nkwonly; i++) {
+      if (!params->kwonly[i].annotation) continue;
+      emit_str_const(c, params->kwonly[i].name, strlen(params->kwonly[i].name));
+      compile_expr(c, params->kwonly[i].annotation);
+    }
+    if (ret) {
+      emit_str_const(c, "return", 6);
+      compile_expr(c, ret);
+    }
+    emit(c, OP_BUILD_MAP, (uint32_t)nann);
+    emit(c, OP_SWAP, 2);
+    emit(c, OP_STORE_ATTR, name_index(c, "__annotations__"));
+  }
 }
 
 static void compile_funcdef(Compiler *c, const Node *n) {
@@ -1473,6 +1523,11 @@ static void compile_classdef(Compiler *c, const Node *n) {
   u->line = n->line;
   name_op(c, "__name__", NA_LOAD);
   name_op(c, "__module__", NA_STORE);
+  emit(c, OP_BUILD_MAP, 0);
+  name_op(c, "__annotations__", NA_STORE);
+  emit_str_const(c, qual, strlen(qual));
+  name_op(c, "__qualname__", NA_STORE);
+  emit_doc_store(c, &n->u.classdef.body);
   compile_stmts(c, n->u.classdef.body);
   Sym *cell = scope_lookup(cs, "__class__");
   if (cell && cell->kind == SYM_CELL) emit(c, OP_LOAD_CLOSURE, deref_slot(cs, cell));
@@ -1529,6 +1584,7 @@ Value compile_module(VM *vm, const Module *m, const char *filename, CompileError
   if (c.st) {
     Unit *u = unit_new(&c, symtable_module(c.st));
     u->line = 1;
+    emit_doc_store(&c, &m->body);
     compile_stmts(&c, m->body);
     emit_none(&c);
     emit(&c, OP_RETURN_VALUE, 0);

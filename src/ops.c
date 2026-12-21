@@ -33,6 +33,20 @@ int val_as_index(VM *vm, Value v, int64_t *out) {
     vm_raise(vm, EXC_OverflowError, "cannot fit 'int' into an index-sized integer");
     return -1;
   }
+  if (val_is_obj(v, K_INSTANCE)) {  /* objects with __index__ (IntEnum members, user integer types) */
+    Value m = class_lookup_cstr(((Instance *)v.u.o)->cls, "__index__");
+    if (!val_is_err(m)) {
+      Value r = vm_call1(vm, m, v);
+      if (val_is_err(r)) return -1;
+      if (r.tag != V_INT && r.tag != V_BOOL) {
+        vm_raise(vm, EXC_TypeError, "__index__ returned non-int (type %s)", val_type_name(vm, r));
+        val_decref(r);
+        return -1;
+      }
+      *out = r.u.i;
+      return 0;
+    }
+  }
   vm_raise(vm, EXC_TypeError, "'%s' object cannot be interpreted as an integer", val_type_name(vm, v));
   return -1;
 }
@@ -175,6 +189,9 @@ static int compare_builtin(VM *vm, Value a, Value b, CmpOp op) {
   if (is_number(a) && is_number(b)) {
     if ((a.tag == V_FLOAT && isnan(a.u.d)) || (b.tag == V_FLOAT && isnan(b.u.d))) return op == C_NE ? 1 : 0;
     return cmp_result(num_cmp(a, b), op);
+  }
+  if (val_is_obj(a, K_INSTANCE) || val_is_obj(b, K_INSTANCE)) {
+    if (!(a.tag == V_OBJ && b.tag == V_OBJ)) return -2;  /* user __eq__/__lt__ may accept numbers and None */
   }
   if (a.tag == V_NONE || b.tag == V_NONE) {
     if (op == C_EQ) return a.tag == b.tag;
@@ -706,6 +723,19 @@ Value val_binop(VM *vm, BinOp op, Value a, Value b, bool inplace) {
   r = call_special(vm, b, vm->rbinop_names[op], &a, 1, &found);
   if (found && (val_is_err(r) || r.tag != V_OBJ || r.u.o != vm->not_implemented.u.o)) return r;
   if (found) val_decref(r);
+  if (op == B_BITOR && (val_is_obj(a, K_CLASS) || a.tag == V_NONE) && (val_is_obj(b, K_CLASS) || b.tag == V_NONE) &&
+      !(a.tag == V_NONE && b.tag == V_NONE)) {  /* int | str, int | None: a union type, built by typing */
+    Value mod = import_name(vm, "typing", 0, VAL_NONE, NULL);
+    if (val_is_err(mod)) return VAL_ERR;
+    Value fname = str_from_cstr("_class_or");
+    Value fn = val_getattr(vm, mod, as_str(fname));
+    val_decref(fname);
+    val_decref(mod);
+    if (val_is_err(fn)) return VAL_ERR;
+    Value res = vm_call2(vm, fn, a, b);
+    val_decref(fn);
+    return res;
+  }
   if (op == B_ADD && a.tag == V_OBJ && (a.u.o->kind == K_STR || a.u.o->kind == K_LIST || a.u.o->kind == K_TUPLE) &&
       !(b.tag == V_OBJ && b.u.o->kind == K_INSTANCE)) {
     return vm_raise(vm, EXC_TypeError, "can only concatenate %s (not \"%s\") to %s", val_type_name(vm, a), val_type_name(vm, b),

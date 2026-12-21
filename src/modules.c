@@ -65,14 +65,18 @@ typedef struct NativeModule {
 
 static const NativeModule native_modules[] = {
     {"math", mod_math_init},
+    {"builtins", mod_builtins_init},
     {"sys", mod_sys_init},
     {"posix", mod_posix_init},
-    {"time", mod_time_init},
+    {"_time", mod_time_init},
     {"random", mod_random_init},
     {"_re", mod_re_init},
     {"_fp", mod_fp_init},
     {"_hashlib", mod_hashlib_init},
     {"_zlib", mod_zlib_init},
+    {"_weakref", mod_weakref_init},
+    {"_signal", mod_signal_init},
+    {"_select", mod_select_init},
 };
 
 static Value find_native(VM *vm, const char *name) {

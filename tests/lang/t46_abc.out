@@ -1,0 +1,7 @@
+Can't instantiate abstract class Shape without an implementation for abstract methods 'area', 'name'
+Can't instantiate abstract class Half without an implementation for abstract method 'name'
+sq 9 ['area', 'name'] frozenset() True True
+True True False False
+True True False ABCMeta
+Can't instantiate abstract class Z without an implementation for abstract method 'f'
+Can't instantiate abstract class Many without an implementation for abstract methods 'a', 'b', 'c'

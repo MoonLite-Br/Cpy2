@@ -1,0 +1,13 @@
+time.struct_time(tm_year=2023, tm_mon=11, tm_mday=14, tm_hour=22, tm_min=13, tm_sec=20, tm_wday=1, tm_yday=318, tm_isdst=0) 2023 2023 9 (2023, 11, 14, 22, 13, 20, 1, 318, 0) GMT 0
+2023-11-14 22:13:20 Tue Nov 318 PM % Tue Nov 14 22:13:20 2023
+time.struct_time(tm_year=1970, tm_mon=1, tm_mday=1, tm_hour=0, tm_min=0, tm_sec=0, tm_wday=3, tm_yday=1, tm_isdst=0) time.struct_time(tm_year=1969, tm_mon=1, tm_mday=1, tm_hour=0, tm_min=0, tm_sec=0, tm_wday=2, tm_yday=1, tm_isdst=0) True True True
+time.struct_time(tm_year=2024, tm_mon=2, tm_mday=29, tm_hour=13, tm_min=45, tm_sec=10, tm_wday=3, tm_yday=60, tm_isdst=-1)
+time.struct_time(tm_year=2024, tm_mon=3, tm_mday=4, tm_hour=7, tm_min=8, tm_sec=9, tm_wday=0, tm_yday=64, tm_isdst=-1)
+time.struct_time(tm_year=1999, tm_mon=12, tm_mday=31, tm_hour=23, tm_min=59, tm_sec=0, tm_wday=4, tm_yday=365, tm_isdst=-1)
+167
+time data 'x' does not match format '%Y'
+unconverted data remains:  extra
+'Q' is a bad directive in format '%Q'
+<class 'float'> True 2 True
+02/01/2020 True
+True True True

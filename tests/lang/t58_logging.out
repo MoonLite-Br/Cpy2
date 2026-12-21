@@ -1,0 +1,29 @@
+DEBUG:app.sub:work:debug 1
+INFO:app.sub:work:info 2 x
+WARNING:app.sub:work:warn 5
+Level 25:app.sub:work:custom
+ERROR:app.sub:<module>:caught it
+TBValueError: boom
+DEBUG 30 Level 33 <Logger app.sub (DEBUG)> <RootLogger root (DEBUG)>
+True True app.sub.x
+INFO    |custom|shown yes
+ERROR   |custom|both
+ERROR both
+INFO    |custom|keep me
+
+[('DEBUG', 'a 1', '<module>', False, None), ('WARNING', 'c', '<module>', False, 1), ('ERROR', 'd', '<module>', True, None)]
+('INFO', 'via adapter', '<module>', False, 'v') <LoggerAdapter capture.me (DEBUG)>
+5
+hello w|INFO
+True
+,005
+n|1
+Formatting field not found in record: 'nope'
+Unknown level: 'BAD'
+Invalid format 'plain' for '%' style
+['r.log', 'r.log.1']
+r.log ['line number 4', 'line number 5', 'line number 6', 'line number 7', '']
+r.log.1 ['line number 0', 'line number 1', 'line number 2', 'line number 3', '']
+''
+'one\ntwo\nthree\n'
+True True

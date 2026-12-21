@@ -1,0 +1,31 @@
+A
+KeyError 'x'
+TypeError unhandled
+['enter a', 'exit a', 'enter b', 'caught boom', 'exit b', 'enter c', 'caught again', 'exit c', 'enter d', 'exit d']
+generator didn't stop
+generator didn't yield
+True
+True
+not suppressed i
+'captured\n'
+5 None
+T in
+T out
+8 work
+dc in
+body
+dc out
+['cb2', 'pushed', 'cb1'] ['enter s1', 'exit s1']
+3 4
+ZDE ctx ValueError
+True True
+[2, 3, 99] [2, 3] False True False True
+True False 2
+(1, [2]) False True True
+copied deep {1: 2} {1, 2} s None
+True False
+MyList [1, 2] 5 MyList [1, 2]
+namespace(a=1, b='x', c=[1]) 1 True {'a': 1, 'b': 'x', 'c': [1]}
+True True True <class 'NoneType'> True
+K 3 True
+1 1 ['a'] {'a': 1}

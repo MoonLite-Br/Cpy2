@@ -1,0 +1,122 @@
+"""abc - abstract base classes."""
+
+__all__ = ['ABC', 'ABCMeta', 'abstractmethod', 'abstractclassmethod', 'abstractstaticmethod', 'abstractproperty',
+           'get_cache_token']
+
+
+def abstractmethod(funcobj):
+    funcobj.__isabstractmethod__ = True
+    return funcobj
+
+
+class abstractclassmethod(classmethod):
+    __isabstractmethod__ = True
+
+    def __init__(self, callable):
+        callable.__isabstractmethod__ = True
+        super().__init__(callable)
+
+
+class abstractstaticmethod(staticmethod):
+    __isabstractmethod__ = True
+
+    def __init__(self, callable):
+        callable.__isabstractmethod__ = True
+        super().__init__(callable)
+
+
+class abstractproperty(property):
+    __isabstractmethod__ = True
+
+
+def get_cache_token():
+    return 0
+
+
+def _is_abstract(value):
+    if getattr(value, '__isabstractmethod__', False):
+        return True
+    if isinstance(value, (classmethod, staticmethod)):
+        return bool(getattr(value.__func__, '__isabstractmethod__', False))
+    if isinstance(value, property):
+        for part in (value.fget, value.fset, value.fdel):
+            if part is not None and getattr(part, '__isabstractmethod__', False):
+                return True
+    return False
+
+
+class ABCMeta(type):
+    def __new__(mcls, name, bases, namespace, /, **kwargs):
+        cls = super().__new__(mcls, name, bases, namespace, **kwargs)
+        abstracts = set()
+        for key, value in namespace.items():
+            if _is_abstract(value):
+                abstracts.add(key)
+        for base in bases:
+            for key in getattr(base, '__abstractmethods__', ()):
+                value = getattr(cls, key, None)
+                if value is not None and _is_abstract(value):
+                    abstracts.add(key)
+        cls.__abstractmethods__ = frozenset(abstracts)
+        cls._abc_registry = []
+        for base in bases:
+            _subclasses.setdefault(id(base), []).append(cls)
+        return cls
+
+    def __call__(cls, *args, **kwargs):
+        abstracts = cls.__abstractmethods__
+        if abstracts:
+            names = sorted(abstracts)
+            if len(names) == 1:
+                raise TypeError("Can't instantiate abstract class %s without an implementation for abstract method '%s'" % (cls.__name__, names[0]))
+            raise TypeError("Can't instantiate abstract class %s without an implementation for abstract methods %s" % (cls.__name__, ', '.join(["'%s'" % n for n in names])))
+        return super().__call__(*args, **kwargs)
+
+    def register(cls, subclass):
+        if not isinstance(subclass, type):
+            raise TypeError('Can only register classes')
+        if issubclass(subclass, cls):
+            return subclass
+        if issubclass(cls, subclass):
+            raise RuntimeError('Refusing to create an inheritance cycle')
+        cls._abc_registry.append(subclass)
+        return subclass
+
+    def __instancecheck__(cls, instance):
+        return cls.__subclasscheck__(type(instance))
+
+    def __subclasscheck__(cls, subclass):
+        if not isinstance(subclass, type):
+            raise TypeError('issubclass() arg 1 must be a class')
+        if cls in subclass.__mro__:
+            return True
+        ok = cls.__subclasshook__(subclass)
+        if ok is not NotImplemented:
+            return bool(ok)
+        for rcls in cls._abc_registry:
+            if issubclass(subclass, rcls):
+                return True
+        for scls in cls.__subclasses__():
+            if issubclass(subclass, scls):
+                return True
+        return False
+
+    def __subclasses__(cls):
+        return list(_subclasses.get(id(cls), ()))
+
+    def _dump_registry(cls, file=None):
+        print('Class: %s.%s' % (cls.__module__, cls.__qualname__), file=file)
+
+
+_subclasses = {}
+
+
+class ABC(metaclass=ABCMeta):
+    __slots__ = ()
+
+    @classmethod
+    def __subclasshook__(cls, C):
+        return NotImplemented
+
+    def __init_subclass__(cls, **kwargs):
+        super().__init_subclass__(**kwargs)

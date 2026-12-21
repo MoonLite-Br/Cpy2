@@ -1,0 +1,55 @@
+import weakref
+class A:
+    def __init__(self, n): self.n = n
+    def m(self): return self.n
+a = A(1)
+r = weakref.ref(a)
+print(r() is a, r is weakref.ref(a), weakref.getweakrefcount(a))
+def cb(x): print('dead', x() )
+r2 = weakref.ref(a, cb)
+print(r2 is r, weakref.getweakrefcount(a))
+del a
+print(r(), r2())
+class B: pass
+b = B(); w = weakref.WeakValueDictionary(); w['k'] = b; print(len(w), w['k'] is b); del b; print(len(w), 'k' in w)
+k = B(); d = weakref.WeakKeyDictionary(); d[k] = 5; print(len(d), d[k]); del k; print(len(d))
+s = weakref.WeakSet(); x = B(); s.add(x); print(len(s), x in s); del x; print(len(s))
+p = A(7); wm = weakref.WeakMethod(p.m); print(wm()()); del p; print(wm())
+f = B(); fin = weakref.finalize(f, print, 'fin', 1); print(fin.alive); del f; print(fin.alive)
+o = A(3); px = weakref.proxy(o); print(px.n, px.m()); px.n = 4; print(o.n); del o
+try: px.n
+except ReferenceError as e: print(e)
+try: weakref.ref(5)
+except TypeError as e: print(e)
+try: weakref.ref([])
+except TypeError as e: print(e)
+def fn(): pass
+rf = weakref.ref(fn); print(rf() is fn); del fn; print(rf())
+
+# callbacks that see a dead reference, finalize detach, getweakrefs, WeakValueDictionary callbacks
+class C:
+    pass
+
+
+c = C()
+seen = []
+r1 = weakref.ref(c, lambda r: seen.append(('r1', r() is None)))
+r2 = weakref.ref(c, lambda r: seen.append(('r2', r() is None)))
+print(len(weakref.getweakrefs(c)), r1.__callback__ is not None)
+del c
+print(sorted(seen), r1.__callback__)
+c = C()
+f = weakref.finalize(c, seen.append, 'never')
+print(f.detach()[1] is seen.append, f.alive)
+del c
+print('never' in seen)
+wv = weakref.WeakValueDictionary({1: C()})
+print(len(wv), list(wv.items()))
+keep = C()
+wv[2] = keep
+print(sorted(wv.keys()), wv.get(2) is keep, wv.pop(2) is keep, wv.get(2))
+try:
+    weakref.ref(C())()
+    print('ok')
+except TypeError as e:
+    print(e)

@@ -1,0 +1,36 @@
+import functools
+def f(a, b=2): pass
+f.x = 1; f.tag = 'hi'
+print(f.x, f.tag, f.__name__, f.__qualname__, f.__doc__, f.__module__, f.__dict__, f.__defaults__, hasattr(f, 'nope'))
+f.__name__ = 'renamed'; print(f.__name__)
+del f.x; print(hasattr(f, 'x'))
+def deco(fn):
+    @functools.wraps(fn)
+    def w(*a, **k): return fn(*a, **k)
+    return w
+@deco
+def g(): "doc"; return 7
+g.extra = 1
+print(g.__name__, g.__wrapped__.__name__, g(), g.extra, sorted(g.__dict__))
+class C:
+    def m(self): pass
+    m.flag = True
+print(C().m.flag, C.m.flag, C().m.__name__)
+count = lambda: 0
+count.calls = 0
+def inc(): count.calls += 1
+inc(); inc(); print(count.calls)
+try: len.x = 1
+except AttributeError as e: print('builtin no attr')
+"""module doc"""
+def f():
+    "f doc"
+    return 1
+def g(): return 2
+class C:
+    """C doc"""
+    def m(self):
+        """m doc"""
+class D: pass
+print(__doc__, f.__doc__, g.__doc__, C.__doc__, C.m.__doc__, C().m.__doc__, D.__doc__, (lambda: 1).__doc__)
+print(C().__doc__, g.__doc__, f.__doc__)

@@ -1,0 +1,121 @@
+"""types - names for built-in types and helpers for dynamic types."""
+
+import sys
+
+FunctionType = type(lambda: None)
+LambdaType = FunctionType
+
+
+def _g():
+    yield 1
+
+
+GeneratorType = type(_g())
+BuiltinFunctionType = type(len)
+BuiltinMethodType = type([].append)
+ModuleType = type(sys)
+NoneType = type(None)
+EllipsisType = type(Ellipsis)
+NotImplementedType = type(NotImplemented)
+
+
+class _C:
+    def _m(self):
+        pass
+
+
+MethodType = type(_C()._m)
+CodeType = type(_g.__code__) if hasattr(_g, '__code__') else None
+del _g, _C
+
+
+class SimpleNamespace:
+    def __init__(self, mapping_or_iterable=(), /, **kwargs):
+        if mapping_or_iterable:
+            self.__dict__.update(dict(mapping_or_iterable))
+        self.__dict__.update(kwargs)
+
+    def __repr__(self):
+        items = ['%s=%r' % (k, v) for k, v in self.__dict__.items()]
+        return '%s(%s)' % ('namespace' if type(self) is SimpleNamespace else type(self).__name__, ', '.join(items))
+
+    def __eq__(self, other):
+        if isinstance(self, SimpleNamespace) and isinstance(other, SimpleNamespace):
+            return self.__dict__ == other.__dict__
+        return NotImplemented
+
+    __hash__ = None
+
+
+class MappingProxyType:
+    def __init__(self, mapping):
+        self._m = mapping
+
+    def __getitem__(self, k):
+        return self._m[k]
+
+    def __iter__(self):
+        return iter(self._m)
+
+    def __len__(self):
+        return len(self._m)
+
+    def __contains__(self, k):
+        return k in self._m
+
+    def __eq__(self, other):
+        return self._m == (other._m if isinstance(other, MappingProxyType) else other)
+
+    def get(self, k, default=None):
+        return self._m.get(k, default)
+
+    def keys(self):
+        return self._m.keys()
+
+    def values(self):
+        return self._m.values()
+
+    def items(self):
+        return self._m.items()
+
+    def copy(self):
+        return self._m.copy()
+
+    def __repr__(self):
+        return 'mappingproxy(%r)' % (self._m,)
+
+    def __str__(self):
+        return str(self._m)
+
+
+def new_class(name, bases=(), kwds=None, exec_body=None):
+    meta, ns, kwds = prepare_class(name, bases, kwds)
+    if exec_body is not None:
+        exec_body(ns)
+    return meta(name, tuple(bases), ns, **kwds)
+
+
+def prepare_class(name, bases=(), kwds=None):
+    if kwds is None:
+        kwds = {}
+    else:
+        kwds = dict(kwds)
+    if 'metaclass' in kwds:
+        meta = kwds.pop('metaclass')
+    elif bases:
+        meta = type(bases[0])
+    else:
+        meta = type
+    return meta, {}, kwds
+
+
+def resolve_bases(bases):
+    return tuple(bases)
+
+
+class DynamicClassAttribute(property):
+    pass
+
+
+def coroutine(func):
+    return func

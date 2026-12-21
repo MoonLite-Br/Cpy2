@@ -82,6 +82,13 @@ static int check_kw(VM *vm, const CallArgs *a, const char *fname, const char *co
 
 /* ---- print and input ---- */
 
+/* globals(): the namespace of the calling code (natives have no frame of their own). */
+static Value b_globals(VM *vm, const CallArgs *a) {
+  if (a->npos != 0) return vm_raise(vm, EXC_TypeError, "globals() takes no arguments (%zu given)", a->npos);
+  if (!vm->frame || !vm->frame->globals) return vm_raise(vm, EXC_RuntimeError, "globals(): no active frame%s", "");
+  return val_incref(val_obj(vm->frame->globals));
+}
+
 static Value b_print(VM *vm, const CallArgs *a) {
   static const char *const allowed[] = {"sep", "end", "file", "flush"};
   if (check_kw(vm, a, "print", allowed, 4) < 0) return VAL_ERR;
@@ -91,6 +98,14 @@ static Value b_print(VM *vm, const CallArgs *a) {
   if (!val_is_err(sepv) && sepv.tag != V_NONE && !(sep = arg_str(vm, sepv, "sep"))) return VAL_ERR;
   if (!val_is_err(endv) && endv.tag != V_NONE && !(end = arg_str(vm, endv, "end"))) return VAL_ERR;
   Value filev = args_get(a, a->npos, "file");
+  if (val_is_err(filev) || filev.tag == V_NONE) {
+    /* no explicit file: follow the current sys.stdout (redirect_stdout, user replacements) */
+    Value sysm = dict_get_cstr(vm->modules, "sys");
+    if (!val_is_err(sysm) && val_is_obj(sysm, K_MODULE)) {
+      Value cur = dict_get_cstr(((ModuleObj *)sysm.u.o)->dict, "stdout");
+      if (!val_is_err(cur) && cur.tag != V_NONE) filev = cur;
+    }
+  }
   FILE *out = stdout;
   Value writer = VAL_NONE;  /* a Python-level object with write(), used when file is not a native stream */
   if (!val_is_err(filev) && filev.tag != V_NONE) {
@@ -561,28 +576,52 @@ static int class_check(VM *vm, Value cls, const char *fname) {
   return -1;
 }
 
-static bool isinstance_of(VM *vm, Value x, Value cls) {
+/* isinstance()/issubclass() with a metaclass that defines __instancecheck__ / __subclasscheck__ (abc, typing protocols). */
+static int meta_check(VM *vm, Value cls, const char *hook, Value arg, bool *handled) {
+  *handled = false;
+  Class *m = ((Class *)cls.u.o)->meta;
+  if (!m) return 0;
+  Value h = class_lookup_cstr(m, hook);
+  if (!val_is_obj(h, K_FUNC)) return 0;
+  *handled = true;
+  Value r = vm_call2(vm, h, cls, arg);
+  if (val_is_err(r)) return -1;
+  int t = val_truthy(vm, r);
+  val_decref(r);
+  return t;
+}
+
+static int isinstance_of(VM *vm, Value x, Value cls) {
   if (val_is_obj(cls, K_TUPLE)) {
     for (size_t i = 0; i < as_tuple(cls)->n; i++) {
-      if (isinstance_of(vm, x, as_tuple(cls)->items[i])) return true;
+      int r = isinstance_of(vm, x, as_tuple(cls)->items[i]);
+      if (r != 0) return r;
     }
-    return false;
+    return 0;
   }
+  bool handled;
+  int r = meta_check(vm, cls, "__instancecheck__", x, &handled);
+  if (handled) return r;
   return val_isinstance(vm, x, (Class *)cls.u.o);
 }
 
 static Value b_isinstance(VM *vm, const CallArgs *a) {
   if (args_count(vm, a, "isinstance", 2, 2) < 0 || class_check(vm, a->pos[1], "isinstance") < 0) return VAL_ERR;
-  return val_bool(isinstance_of(vm, a->pos[0], a->pos[1]));
+  int r = isinstance_of(vm, a->pos[0], a->pos[1]);
+  return r < 0 ? VAL_ERR : val_bool(r);
 }
 
-static bool issubclass_of(Value c, Value cls) {
+static int issubclass_of(VM *vm, Value c, Value cls) {
   if (val_is_obj(cls, K_TUPLE)) {
     for (size_t i = 0; i < as_tuple(cls)->n; i++) {
-      if (issubclass_of(c, as_tuple(cls)->items[i])) return true;
+      int r = issubclass_of(vm, c, as_tuple(cls)->items[i]);
+      if (r != 0) return r;
     }
-    return false;
+    return 0;
   }
+  bool handled;
+  int r = meta_check(vm, cls, "__subclasscheck__", c, &handled);
+  if (handled) return r;
   return class_is_subclass((Class *)c.u.o, (Class *)cls.u.o);
 }
 
@@ -590,7 +629,114 @@ static Value b_issubclass(VM *vm, const CallArgs *a) {
   if (args_count(vm, a, "issubclass", 2, 2) < 0) return VAL_ERR;
   if (!val_is_obj(a->pos[0], K_CLASS)) return vm_raise(vm, EXC_TypeError, "issubclass() arg 1 must be a class");
   if (class_check(vm, a->pos[1], "issubclass") < 0) return VAL_ERR;
-  return val_bool(issubclass_of(a->pos[0], a->pos[1]));
+  int r = issubclass_of(vm, a->pos[0], a->pos[1]);
+  return r < 0 ? VAL_ERR : val_bool(r);
+}
+
+/* Adds the string keys of d to the set-like dict names. */
+static int dir_collect(VM *vm, Dict *names, Dict *d) {
+  for (size_t i = 0; i < d->nentries; i++) {
+    Value k = d->entries[i].key;
+    if (val_is_err(k) || !val_is_str(k)) continue;
+    if (dict_set(vm, names, k, VAL_NONE) < 0) return -1;
+  }
+  return 0;
+}
+
+/* dir(obj): the attribute names of an instance, class (with its bases) or module, sorted; a user __dir__ wins.
+ * Without an argument, the names of the calling module's globals. */
+static Value b_dir(VM *vm, const CallArgs *a) {
+  if (args_count(vm, a, "dir", 0, 1) < 0) return VAL_ERR;
+  Value names = dict_new();
+  Dict *nd = (Dict *)names.u.o;
+  int rc = 0;
+  if (a->npos == 0) {
+    if (!vm->frame || !vm->frame->globals) {
+      val_decref(names);
+      return vm_raise(vm, EXC_RuntimeError, "dir(): no active frame%s", "");
+    }
+    rc = dir_collect(vm, nd, vm->frame->globals);
+  } else {
+    Value x = a->pos[0];
+    if (val_is_obj(x, K_INSTANCE)) {
+      Value m = class_lookup_cstr(((Instance *)x.u.o)->cls, "__dir__");
+      if (!val_is_err(m)) {
+        val_decref(names);
+        Value r = vm_call1(vm, m, x);
+        if (val_is_err(r)) return r;
+        Value l = list_new(0);
+        Value it = val_iter(vm, r);
+        val_decref(r);
+        if (val_is_err(it)) {
+          val_decref(l);
+          return VAL_ERR;
+        }
+        for (Value v = val_next(vm, it); !val_is_err(v); v = val_next(vm, it)) list_append(as_list(l), v);
+        val_decref(it);
+        if (!val_is_err(vm->exc)) {
+          val_decref(l);
+          return VAL_ERR;
+        }
+        if (list_sort(vm, as_list(l), VAL_NONE, false) < 0) {
+          val_decref(l);
+          return VAL_ERR;
+        }
+        return l;
+      }
+      rc = dir_collect(vm, nd, ((Instance *)x.u.o)->dict);
+    } else if (val_is_obj(x, K_MODULE)) {
+      rc = dir_collect(vm, nd, ((ModuleObj *)x.u.o)->dict);
+    }
+    if (rc == 0) {
+      Class *c = val_is_obj(x, K_CLASS) ? (Class *)x.u.o : class_of(vm, x);
+      for (size_t i = 0; rc == 0 && c && i < c->nmro; i++) rc = dir_collect(vm, nd, c->mro[i]->dict);
+    }
+  }
+  if (rc < 0) {
+    val_decref(names);
+    return VAL_ERR;
+  }
+  Value l = list_new(nd->used);
+  for (size_t i = 0; i < nd->nentries; i++)
+    if (!val_is_err(nd->entries[i].key)) list_append(as_list(l), val_incref(nd->entries[i].key));
+  val_decref(names);
+  if (list_sort(vm, as_list(l), VAL_NONE, false) < 0) {
+    val_decref(l);
+    return VAL_ERR;
+  }
+  return l;
+}
+
+static Value call_dunder0(VM *vm, Value x, const char *name) {
+  Value key = str_from_cstr(name);
+  Value m = val_getattr(vm, x, as_str(key));
+  val_decref(key);
+  if (val_is_err(m)) return VAL_ERR;
+  Value r = vm_call(vm, m, NULL, 0, NULL, NULL, 0);
+  val_decref(m);
+  return r;
+}
+
+static Value b_aiter(VM *vm, const CallArgs *a) {
+  if (args_count(vm, a, "aiter", 1, 1) < 0) return VAL_ERR;
+  return call_dunder0(vm, a->pos[0], "__aiter__");
+}
+
+static Value b_anext(VM *vm, const CallArgs *a) {
+  if (args_count(vm, a, "anext", 1, 1) < 0) return VAL_ERR;
+  return call_dunder0(vm, a->pos[0], "__anext__");
+}
+
+static Value b_vars(VM *vm, const CallArgs *a) {
+  if (args_count(vm, a, "vars", 1, 1) < 0) return VAL_ERR;
+  Value key = str_from_cstr("__dict__");
+  Value r = val_getattr(vm, a->pos[0], as_str(key));
+  val_decref(key);
+  if (val_is_err(r)) {
+    vm_clear_error(vm);
+    return vm_raise(vm, EXC_TypeError, "vars() argument must have __dict__ attribute%s", "");
+  }
+  return r;
 }
 
 static Value b_callable(VM *vm, const CallArgs *a) {
@@ -848,6 +994,11 @@ static Value b_exit(VM *vm, const CallArgs *a) {
   if (a->npos > 0) as_tuple(args)->items[0] = val_incref(a->pos[0]);
   Value exc = exc_new(vm, vm->exc_class[EXC_SystemExit], args);
   val_decref(args);
+  if (val_is_obj(exc, K_INSTANCE)) {  /* exc_new skips __init__, so set SystemExit.code here */
+    Value key = str_from_cstr("code");
+    dict_set_str(((Instance *)exc.u.o)->dict, as_str(key), a->npos > 0 ? a->pos[0] : VAL_NONE);
+    val_decref(key);
+  }
   tb_clear(vm);
   val_set(&vm->exc, exc);
   return VAL_ERR;
@@ -865,16 +1016,16 @@ static void define(VM *vm, const char *name, NativeFn fn) {
 
 void builtins_funcs_init(VM *vm) {
   static const MethodDef funcs[] = {
-      {"print", b_print},       {"input", b_input},     {"abs", b_abs},         {"divmod", b_divmod},
+      {"print", b_print}, {"globals", b_globals},       {"input", b_input},     {"abs", b_abs},         {"divmod", b_divmod},
       {"pow", b_pow},           {"round", b_round},     {"sum", b_sum},         {"min", b_min},
       {"max", b_max},           {"any", b_any},         {"all", b_all},         {"hex", b_hex},
       {"bin", b_bin},           {"oct", b_oct},         {"chr", b_chr},         {"ord", b_ord},
       {"repr", b_repr},         {"ascii", b_repr},      {"format", b_format},   {"len", b_len},
       {"id", b_id},             {"hash", b_hash},       {"isinstance", b_isinstance}, {"issubclass", b_issubclass},
-      {"callable", b_callable}, {"getattr", b_getattr}, {"hasattr", b_hasattr}, {"setattr", b_setattr},
+      {"callable", b_callable}, {"vars", b_vars}, {"getattr", b_getattr}, {"hasattr", b_hasattr}, {"setattr", b_setattr},
       {"delattr", b_delattr},   {"iter", b_iter},       {"next", b_next},       {"enumerate", b_enumerate},
       {"open", builtin_open}, {"zip", b_zip},           {"map", b_map},         {"filter", b_filter},   {"reversed", b_reversed},
-      {"sorted", b_sorted},     {"exit", b_exit},       {"quit", b_exit},
+      {"sorted", b_sorted},     {"dir", b_dir},         {"aiter", b_aiter},     {"anext", b_anext},     {"exit", b_exit},       {"quit", b_exit},
   };
   for (size_t i = 0; i < sizeof funcs / sizeof *funcs; i++) define(vm, funcs[i].name, funcs[i].fn);
   define(vm, "__build_class__", builtin_build_class);
@@ -901,4 +1052,15 @@ void builtins_init(VM *vm) {
   dict_set_str(vm->builtins, as_str(n2), os);
   val_decref(n1);
   val_decref(n2);
+}
+
+/* `import builtins`: a module view of the builtin namespace (a snapshot taken at first import). */
+Value mod_builtins_init(VM *vm) {
+  Value m = mod_create(vm, "builtins");
+  for (size_t i = 0; i < vm->builtins->nentries; i++) {
+    const DictEntry *e = &vm->builtins->entries[i];
+    if (val_is_err(e->key) || !val_is_obj(e->key, K_STR)) continue;
+    mod_set(vm, m, as_str(e->key)->data, val_incref(e->value));
+  }
+  return m;
 }

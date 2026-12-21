@@ -1,5 +1,6 @@
 /* mod_io.c - text file objects and the open() builtin. */
 #include <errno.h>
+#include <ctype.h>
 #include <string.h>
 #include <unistd.h>
 #include <sys/stat.h>
@@ -139,8 +140,44 @@ static Value open_impl(VM *vm, const CallArgs *a) {
   return fv;
 }
 
+/* The native text files are UTF-8 with strict errors. Another encoding, or a non-strict error handler, is served by
+ * io._open_text (lib/io.cpi) on top of the codecs module. */
+static bool needs_codec_wrapper(const CallArgs *a) {
+  const Value *mode = a->npos > 1 ? &a->pos[1] : NULL, *enc = a->npos > 3 ? &a->pos[3] : NULL,
+              *errs = a->npos > 4 ? &a->pos[4] : NULL;
+  for (size_t k = 0; k < a->nkw; k++) {
+    if (strcmp(a->kwn[k]->data, "mode") == 0) mode = &a->kwv[k];
+    else if (strcmp(a->kwn[k]->data, "encoding") == 0) enc = &a->kwv[k];
+    else if (strcmp(a->kwn[k]->data, "errors") == 0) errs = &a->kwv[k];
+  }
+  if (mode && val_is_str(*mode) && strchr(as_str(*mode)->data, 'b')) return false;
+  if (enc && val_is_str(*enc)) {
+    char norm[16];
+    size_t n = as_str(*enc)->len < sizeof norm - 1 ? as_str(*enc)->len : sizeof norm - 1;
+    for (size_t i = 0; i < n; i++) {
+      char c = (char)tolower((unsigned char)as_str(*enc)->data[i]);
+      norm[i] = c == '_' ? '-' : c;
+    }
+    norm[n] = 0;
+    if (as_str(*enc)->len >= sizeof norm || (strcmp(norm, "utf-8") && strcmp(norm, "utf8") && strcmp(norm, "u8"))) return true;
+  }
+  return errs && val_is_str(*errs) && strcmp(as_str(*errs)->data, "strict") != 0;
+}
+
 /* open() accepts os.PathLike objects: convert via __fspath__ and delegate. */
 Value builtin_open(VM *vm, const CallArgs *a) {
+  if (needs_codec_wrapper(a)) {
+    Value mod = import_name(vm, "io", 0, VAL_NONE, NULL);
+    if (val_is_err(mod)) return VAL_ERR;
+    Value fname = str_from_cstr("_open_text");
+    Value fn = val_getattr(vm, mod, as_str(fname));
+    val_decref(fname);
+    val_decref(mod);
+    if (val_is_err(fn)) return VAL_ERR;
+    Value r = vm_call(vm, fn, a->pos, a->npos, a->kwn, a->kwv, a->nkw);
+    val_decref(fn);
+    return r;
+  }
   Value *slot = NULL;
   Value pos[8], kwv[8];
   if (a->npos > 8 || a->nkw > 8) return open_impl(vm, a);

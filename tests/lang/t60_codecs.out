@@ -1,0 +1,46 @@
+utf-8 iso8859-1 cp1252 CodecInfo
+utf-8 b'a\xc3\xa9\xe2\x82\xac\xc3\x9f' 
+ascii b'a???' b'a&#233;&#8364;&#223;'
+latin-1 b'a\xe9?\xdf' b'a\xe9&#8364;\xdf'
+utf-16 b'\xff\xfea\x00\xe9\x00\xac \xdf\x00' b'\xff\xfea\x00\xe9\x00\xac \xdf\x00'
+cp1252 b'a\xe9\x80\xdf' b'a\xe9\x80\xdf'
+cp437 b'a\x82?\xe1' b'a\x82&#8364;\xe1'
+koi8-r b'a???' b'a&#233;&#8364;&#223;'
+iso8859-15 b'a\xe9\xa4\xdf' b'a\xe9\xa4\xdf'
+utf-8-sig b'\xef\xbb\xbfa\xc3\xa9\xe2\x82\xac\xc3\x9f' b'\xef\xbb\xbfa\xc3\xa9\xe2\x82\xac\xc3\x9f'
+mac-roman b'a\x8e\xdb\xa7' b'a\x8e\xdb\xa7'
+cp1251 b'a?\x88?' b'a&#233;\x88&#223;'
+strict ERR UnicodeEncodeError 'ascii' codec can't encode characters in position 1-3: ordinal not in range(128)
+ignore b'ax'
+replace b'a???x'
+backslashreplace b'a\\xe9\\u20ac\\U0001d11ex'
+xmlcharrefreplace b'a&#233;&#8364;&#119070;x'
+UnicodeDecodeError 'charmap' codec can't decode byte 0x81 in position 1: character maps to <undefined>
+UnicodeDecodeError 'charmap' codec can't decode byte 0x81 in position 1: character maps to <undefined>
+a�b a\x81b
+a\xffb\xc3 a�b
+b'68656c6c6f' b'hello' Uryyb
+b'aGVsbG8gd29ybGQ=\n' True
+'hex' is not a text encoding; use codecs.encode() to handle arbitrary codecs
+unknown encoding: nope
+b'a\\nb\\tc\\xe9\\u20ac\\\\' a
+bA€\ A
+b'\xe9\\u20ac' €\xe9
+b'a<1-3>b' a<1-2>b
+['', 'é', '', '', '€', '', '', '', '𝄞'] 
+'a' '' 'b'
+b'\xff\xfea\x00' b'b\x00'
+b'\xef\xbb\xbfa' b'b'
+[b'a', b'\xe9'] ['€']
+héllo
+ wörld
+
+b'h\x00i\x00'
+{97: 0, 98: 1, 99: 2} b'\xef\xbb\xbf' ('ab', 2) 
+café a�b
+b'caf\xe9\x80\nline2\n' ['café€', 'line2'] café
+
+b'\xff\xfeh\x00\xe9\x00' hé
+b'\xff\xfeh\x00\xe9\x00!\x00' hé!
+ok�bad 'ok\\xffbad'
+h�

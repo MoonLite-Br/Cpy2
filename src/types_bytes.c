@@ -594,10 +594,13 @@ static Value m_bytearray_fromhex(VM *vm, const CallArgs *a) { return hex_to_byte
 
 /* ---- codecs ---- */
 
-typedef enum Enc { ENC_UTF8, ENC_ASCII, ENC_LATIN1 } Enc;
+typedef enum Enc { ENC_UTF8, ENC_ASCII, ENC_LATIN1, ENC_UTF8_SIG, ENC_UTF16, ENC_UTF16LE, ENC_UTF16BE, ENC_UTF32, ENC_UTF32LE, ENC_UTF32BE } Enc;
 typedef enum Errs { ERR_STRICT, ERR_IGNORE, ERR_REPLACE } Errs;
 
-static const char *enc_name(Enc e) { return e == ENC_UTF8 ? "utf-8" : e == ENC_ASCII ? "ascii" : "latin-1"; }
+static const char *enc_name(Enc e) {
+  static const char *const names[] = {"utf-8", "ascii", "latin-1", "utf-8-sig", "utf-16", "utf-16-le", "utf-16-be", "utf-32", "utf-32-le", "utf-32-be"};
+  return names[e];
+}
 
 static int enc_lookup(VM *vm, Value *v, Enc *out) {
   *out = ENC_UTF8;
@@ -614,6 +617,13 @@ static int enc_lookup(VM *vm, Value *v, Enc *out) {
   if (!strcmp(norm, "utf-8") || !strcmp(norm, "utf8") || !strcmp(norm, "u8")) *out = ENC_UTF8;
   else if (!strcmp(norm, "ascii") || !strcmp(norm, "us-ascii")) *out = ENC_ASCII;
   else if (!strcmp(norm, "latin-1") || !strcmp(norm, "latin1") || !strcmp(norm, "iso-8859-1") || !strcmp(norm, "l1")) *out = ENC_LATIN1;
+  else if (!strcmp(norm, "utf-8-sig") || !strcmp(norm, "utf8-sig")) *out = ENC_UTF8_SIG;
+  else if (!strcmp(norm, "utf-16") || !strcmp(norm, "utf16") || !strcmp(norm, "u16")) *out = ENC_UTF16;
+  else if (!strcmp(norm, "utf-16-le") || !strcmp(norm, "utf-16le")) *out = ENC_UTF16LE;
+  else if (!strcmp(norm, "utf-16-be") || !strcmp(norm, "utf-16be")) *out = ENC_UTF16BE;
+  else if (!strcmp(norm, "utf-32") || !strcmp(norm, "utf32") || !strcmp(norm, "u32")) *out = ENC_UTF32;
+  else if (!strcmp(norm, "utf-32-le") || !strcmp(norm, "utf-32le")) *out = ENC_UTF32LE;
+  else if (!strcmp(norm, "utf-32-be") || !strcmp(norm, "utf-32be")) *out = ENC_UTF32BE;
   else {
     vm_raise(vm, EXC_LookupError, "unknown encoding: %s", s->data);
     return -1;
@@ -636,7 +646,157 @@ static int errs_lookup(VM *vm, Value *v, Errs *out) {
   return 0;
 }
 
+static Value decode_bytes(VM *vm, const unsigned char *p, size_t n, Enc enc, Errs errs);
+
+/* Encodings and error handlers beyond the built-in ones are served by lib/codecs.cpi (its registry, charmap
+ * codecs and error handler protocol). Called after enc_lookup/errs_lookup raised: a LookupError means "not
+ * built in", anything else is the caller's error and propagates. */
+static Value codec_fallback(VM *vm, const char *fn, Value subject, Value *enc, Value *errs) {
+  if (!vm_exc_matches(vm, vm->exc, val_obj(vm->exc_class[EXC_LookupError]))) return VAL_ERR;
+  vm_clear_error(vm);
+  Value mod = import_name(vm, "codecs", 0, VAL_NONE, NULL);
+  if (val_is_err(mod)) return VAL_ERR;
+  Value fname = str_from_cstr(fn);
+  Value f = val_getattr(vm, mod, as_str(fname));
+  val_decref(fname);
+  val_decref(mod);
+  if (val_is_err(f)) return VAL_ERR;
+  Value args[3] = {subject, enc ? *enc : str_from_cstr("utf-8"), errs ? *errs : str_from_cstr("strict")};
+  Value r = vm_call(vm, f, args, 3, NULL, NULL, 0);
+  if (!enc) val_decref(args[1]);
+  if (!errs) val_decref(args[2]);
+  val_decref(f);
+  return r;
+}
+
+/* Raises UnicodeEncodeError/UnicodeDecodeError with the five CPython fields; steals obj. */
+static Value raise_unicode(VM *vm, ExcId id, const char *enc, Value obj, size_t start, size_t end, const char *reason) {
+  Value args[5] = {str_from_cstr(enc), obj, val_int((int64_t)start), val_int((int64_t)end), str_from_cstr(reason)};
+  Value exc = vm_call(vm, val_obj(vm->exc_class[id]), args, 5, NULL, NULL, 0);
+  val_decref(args[0]);
+  val_decref(args[1]);
+  val_decref(args[4]);
+  if (val_is_err(exc)) return exc;
+  Value r = vm_raise_obj(vm, exc);
+  val_decref(exc);
+  return r;
+}
+
+static Value raise_decode(VM *vm, Enc enc, const unsigned char *p, size_t n, size_t start, size_t end, const char *why);
+
+static void put_unit(Buf *out, uint32_t v, int width, bool big) {
+  for (int k = 0; k < width; k++) {
+    int shift = big ? 8 * (width - 1 - k) : 8 * k;
+    buf_putc(out, (char)((v >> shift) & 0xFF));
+  }
+}
+
+/* UTF-8-sig / UTF-16 / UTF-32 families. Native byte order is little-endian, as on every platform we target. */
+static Value encode_wide(Str *s, Enc enc) {
+  Buf out = {0};
+  if (enc == ENC_UTF8_SIG) {
+    buf_add(&out, "\xEF\xBB\xBF", 3);
+    buf_add(&out, s->data, s->len);
+  } else {
+    bool w32 = enc >= ENC_UTF32;
+    bool big = enc == ENC_UTF16BE || enc == ENC_UTF32BE;
+    if (enc == ENC_UTF16 || enc == ENC_UTF32) put_unit(&out, 0xFEFF, w32 ? 4 : 2, false);
+    size_t i = 0;
+    while (i < s->len) {
+      uint32_t cp = u8_decode(s->data, s->len, &i);
+      if (w32) {
+        put_unit(&out, cp, 4, big);
+      } else if (cp >= 0x10000) {
+        cp -= 0x10000;
+        put_unit(&out, 0xD800 | (cp >> 10), 2, big);
+        put_unit(&out, 0xDC00 | (cp & 0x3FF), 2, big);
+      } else {
+        put_unit(&out, cp, 2, big);
+      }
+    }
+  }
+  Value r = bytes_new(out.p ? out.p : "", out.len, false);
+  buf_free(&out);
+  return r;
+}
+
+static Value decode_wide(VM *vm, const unsigned char *p, size_t n, Enc enc, Errs errs) {
+  Buf out = {0};
+  size_t i = 0;
+  if (enc == ENC_UTF8_SIG) {
+    if (n >= 3 && p[0] == 0xEF && p[1] == 0xBB && p[2] == 0xBF) i = 3;
+    return decode_bytes(vm, p + i, n - i, ENC_UTF8, errs);
+  }
+  bool w32 = enc >= ENC_UTF32;
+  size_t w = w32 ? 4 : 2;
+  bool big = enc == ENC_UTF16BE || enc == ENC_UTF32BE;
+  if (enc == ENC_UTF16 || enc == ENC_UTF32) {
+    if (n >= w) {
+      uint32_t bom = 0;
+      for (size_t k = 0; k < w; k++) bom |= (uint32_t)p[k] << (8 * k);
+      uint32_t bom_be = 0;
+      for (size_t k = 0; k < w; k++) bom_be = (bom_be << 8) | p[k];
+      if (bom == 0xFEFF) i = w;
+      else if (bom_be == 0xFEFF) {
+        big = true;
+        i = w;
+      }
+    }
+  }
+  while (i < n) {
+    const char *why = NULL;
+    size_t used = w;
+    uint32_t cp = 0;
+    if (n - i < w) {
+      why = "truncated data";
+      used = n - i;
+    } else {
+      uint32_t u = 0;
+      for (size_t k = 0; k < w; k++) u |= (uint32_t)p[i + (big ? w - 1 - k : k)] << (8 * k);
+      cp = u;
+      if (w32) {
+        if (u > 0x10FFFF || (u >= 0xD800 && u <= 0xDFFF)) why = "code point not in range(0x110000)";
+      } else if (u >= 0xD800 && u <= 0xDBFF) {
+        if (n - i < 4) {
+          why = "unexpected end of data";
+          used = n - i;
+        } else {
+          uint32_t lo = 0;
+          for (size_t k = 0; k < 2; k++) lo |= (uint32_t)p[i + 2 + (big ? 1 - k : k)] << (8 * k);
+          if (lo >= 0xDC00 && lo <= 0xDFFF) {
+            cp = 0x10000 + ((u - 0xD800) << 10) + (lo - 0xDC00);
+            used = 4;
+          } else {
+            why = "illegal UTF-16 surrogate";
+          }
+        }
+      } else if (u >= 0xDC00 && u <= 0xDFFF) {
+        why = "illegal encoding";
+      }
+    }
+    if (why) {
+      if (errs == ERR_STRICT) {
+        buf_free(&out);
+        return raise_decode(vm, enc, p, n, i, i + used, why);
+      }
+      if (errs == ERR_REPLACE) buf_cstr(&out, "\xEF\xBF\xBD");
+      i += used;
+      continue;
+    }
+    char tmp[4];
+    int k = u8_encode(cp, tmp);
+    buf_add(&out, tmp, (size_t)k);
+    i += used;
+  }
+  return buf_to_str(&out);
+}
+
+static Value raise_decode(VM *vm, Enc enc, const unsigned char *p, size_t n, size_t start, size_t end, const char *why) {
+  return raise_unicode(vm, EXC_UnicodeDecodeError, enc_name(enc), bytes_new((const char *)p, n, false), start, end, why);
+}
+
 static Value encode_str(VM *vm, Str *s, Enc enc, Errs errs) {
+  if (enc >= ENC_UTF8_SIG) return encode_wide(s, enc);
   if (enc == ENC_UTF8) return bytes_new(s->data, s->len, false);
   unsigned limit = enc == ENC_ASCII ? 0x80 : 0x100;
   Buf out = {0};
@@ -648,13 +808,14 @@ static Value encode_str(VM *vm, Str *s, Enc enc, Errs errs) {
     } else if (errs == ERR_REPLACE) {
       buf_putc(&out, '?');
     } else if (errs == ERR_STRICT) {
-      char esc[16];
-      if (cp < 0x100) snprintf(esc, sizeof esc, "\\x%02x", cp);
-      else if (cp < 0x10000) snprintf(esc, sizeof esc, "\\u%04x", cp);
-      else snprintf(esc, sizeof esc, "\\U%08x", cp);
+      size_t end = pos + 1;
+      for (size_t j = i; j < s->len;) {
+        if (u8_decode(s->data, s->len, &j) < limit) break;
+        end++;
+      }
       buf_free(&out);
-      return vm_raise(vm, EXC_UnicodeEncodeError, "'%s' codec can't encode character '%s' in position %zu: ordinal not in range(%u)",
-                      enc_name(enc), esc, pos, limit);
+      return raise_unicode(vm, EXC_UnicodeEncodeError, enc_name(enc), val_incref(val_obj(s)), pos, end,
+                           enc == ENC_ASCII ? "ordinal not in range(128)" : "ordinal not in range(256)");
     }
     pos++;
   }
@@ -667,7 +828,8 @@ static Value m_encode(VM *vm, const CallArgs *a) {
   if (a->npos < 1 || !val_is_str(a->pos[0])) return vm_raise(vm, EXC_TypeError, "descriptor 'encode' requires a 'str' object");
   Enc enc;
   Errs errs;
-  if (enc_lookup(vm, opt_arg(a, 1, "encoding"), &enc) < 0 || errs_lookup(vm, opt_arg(a, 2, "errors"), &errs) < 0) return VAL_ERR;
+  if (enc_lookup(vm, opt_arg(a, 1, "encoding"), &enc) < 0 || errs_lookup(vm, opt_arg(a, 2, "errors"), &errs) < 0)
+    return codec_fallback(vm, "_str_encode", a->pos[0], opt_arg(a, 1, "encoding"), opt_arg(a, 2, "errors"));
   return encode_str(vm, as_str(a->pos[0]), enc, errs);
 }
 
@@ -708,6 +870,7 @@ static size_t utf8_seq(const unsigned char *p, size_t n, size_t i, const char **
 }
 
 static Value decode_bytes(VM *vm, const unsigned char *p, size_t n, Enc enc, Errs errs) {
+  if (enc >= ENC_UTF8_SIG) return decode_wide(vm, p, n, enc, errs);
   Buf out = {0};
   size_t i = 0;
   while (i < n) {
@@ -733,10 +896,8 @@ static Value decode_bytes(VM *vm, const unsigned char *p, size_t n, Enc enc, Err
     }
     if (errs == ERR_STRICT) {
       buf_free(&out);
-      if (bad > 1 && enc == ENC_UTF8 && why[0] == 'u') {
-        return vm_raise(vm, EXC_UnicodeDecodeError, "'%s' codec can't decode bytes in position %zu-%zu: %s", enc_name(enc), i, i + bad - 1, why);
-      }
-      return vm_raise(vm, EXC_UnicodeDecodeError, "'%s' codec can't decode byte 0x%02x in position %zu: %s", enc_name(enc), p[i], i, why);
+      if (bad > 1 && enc == ENC_UTF8 && why[0] == 'u') return raise_decode(vm, enc, p, n, i, i + bad, why);
+      return raise_decode(vm, enc, p, n, i, i + 1, why);
     }
     if (errs == ERR_REPLACE) buf_cstr(&out, "\xEF\xBF\xBD");
     i += bad;
@@ -748,7 +909,8 @@ static Value m_decode(VM *vm, const CallArgs *a) {
   SELF("decode");
   Enc enc;
   Errs errs;
-  if (enc_lookup(vm, opt_arg(a, 1, "encoding"), &enc) < 0 || errs_lookup(vm, opt_arg(a, 2, "errors"), &errs) < 0) return VAL_ERR;
+  if (enc_lookup(vm, opt_arg(a, 1, "encoding"), &enc) < 0 || errs_lookup(vm, opt_arg(a, 2, "errors"), &errs) < 0)
+    return codec_fallback(vm, "_bytes_decode", a->pos[0], opt_arg(a, 1, "encoding"), opt_arg(a, 2, "errors"));
   return decode_bytes(vm, self->data, self->len, enc, errs);
 }
 
@@ -865,8 +1027,9 @@ static Value construct(VM *vm, const CallArgs *a, bool mut) {
     if (!enc) return vm_raise(vm, EXC_TypeError, "string argument without an encoding");
     Enc e;
     Errs er;
-    if (enc_lookup(vm, enc, &e) < 0 || errs_lookup(vm, errs, &er) < 0) return VAL_ERR;
-    Value r = encode_str(vm, as_str(*src), e, er);
+    Value r;
+    if (enc_lookup(vm, enc, &e) < 0 || errs_lookup(vm, errs, &er) < 0) r = codec_fallback(vm, "_str_encode", *src, enc, errs);
+    else r = encode_str(vm, as_str(*src), e, er);
     if (!val_is_err(r) && mut) {
       Value m = bytes_new(as_bytes(r)->data, as_bytes(r)->len, true);
       val_decref(r);

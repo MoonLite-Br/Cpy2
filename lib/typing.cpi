@@ -1,0 +1,757 @@
+"""typing - runtime support for type hints (subset): aliases, Union/Optional, Generic, Protocol, NamedTuple, TypedDict.
+
+Hints are not checked; this module only has to let annotated programs import and run, and to expose the same
+introspection (get_origin, get_args, get_type_hints without string evaluation) that CPython has."""
+
+import collections as _collections
+
+TYPE_CHECKING = False
+
+
+def _type_repr(obj):
+    if isinstance(obj, type):
+        if obj.__module__ == 'builtins':
+            return obj.__qualname__
+        return obj.__module__ + '.' + obj.__qualname__
+    if obj is ...:
+        return '...'
+    if obj is None:
+        return 'None'
+    if callable(obj) and hasattr(obj, '__name__') and not hasattr(obj, '_name'):
+        return obj.__module__ + '.' + obj.__qualname__
+    return repr(obj)
+
+
+class _SpecialForm:
+    def __init__(self, name, doc=''):
+        self._name = name
+        self.__doc__ = doc
+
+    def __repr__(self):
+        return 'typing.' + self._name
+
+    def __getitem__(self, params):
+        return _SPECIAL_GETITEM[self._name](params)
+
+    def __call__(self, *a, **k):
+        raise TypeError('Cannot instantiate %r' % (self,))
+
+    def __or__(self, other):
+        return Union[self, other]
+
+    def __ror__(self, other):
+        return Union[other, self]
+
+    def __eq__(self, other):
+        return self is other
+
+    def __hash__(self):
+        return hash(self._name)
+
+
+Any = _SpecialForm('Any')
+NoReturn = _SpecialForm('NoReturn')
+Never = _SpecialForm('Never')
+Self = _SpecialForm('Self')
+LiteralString = _SpecialForm('LiteralString')
+TypeAlias = _SpecialForm('TypeAlias')
+Concatenate = _SpecialForm('Concatenate')
+TypeGuard = _SpecialForm('TypeGuard')
+TypeIs = _SpecialForm('TypeIs')
+Required = _SpecialForm('Required')
+NotRequired = _SpecialForm('NotRequired')
+ReadOnly = _SpecialForm('ReadOnly')
+Unpack = _SpecialForm('Unpack')
+ClassVar = _SpecialForm('ClassVar')
+Final = _SpecialForm('Final')
+Union = _SpecialForm('Union')
+Optional = _SpecialForm('Optional')
+Literal = _SpecialForm('Literal')
+Annotated = _SpecialForm('Annotated')
+
+
+class _Alias:
+    """A parameterised generic: `origin[args]`; `name` is the typing name when the origin is a builtin."""
+
+    def __init__(self, origin, args, name=None, special=None, pipe=False):
+        self.__origin__ = origin
+        self.__args__ = args
+        self._name = name
+        self._special = special
+        self._pipe = pipe
+
+    def __repr__(self):
+        if self._special == 'Union':
+            args = self.__args__
+            if self._pipe:
+                return ' | '.join(['None' if a is type(None) else _type_repr(a) for a in args])
+            if len(args) == 2 and args[1] is type(None):
+                return 'typing.Optional[%s]' % _type_repr(args[0])
+            return 'typing.Union[%s]' % ', '.join([_type_repr(a) for a in args])
+        if self._special == 'Callable':
+            a = self.__args__
+            if len(a) == 2 and a[0] is ...:
+                params = '...'
+            else:
+                params = '[' + ', '.join([_type_repr(x) for x in a[:-1]]) + ']'
+            return 'typing.Callable[%s, %s]' % (params, _type_repr(a[-1]))
+        if self._special in ('Literal', 'Annotated'):
+            if self._special == 'Annotated':
+                return 'typing.Annotated[%s, %s]' % (_type_repr(self.__args__[0]), ', '.join([repr(x) for x in self.__metadata__]))
+            return 'typing.Literal[%s]' % ', '.join([repr(x) for x in self.__args__])
+        if self._special == 'ClassVar':
+            return 'typing.ClassVar[%s]' % _type_repr(self.__args__[0])
+        if self._special == 'Final':
+            return 'typing.Final[%s]' % _type_repr(self.__args__[0])
+        base = 'typing.' + self._name if self._name else _type_repr(self.__origin__)
+        if not self.__args__:
+            return base + '[()]'
+        return '%s[%s]' % (base, ', '.join([_type_repr(a) for a in self.__args__]))
+
+    def __eq__(self, other):
+        if not isinstance(other, _Alias):
+            return NotImplemented
+        if self._special == 'Union':
+            return other._special == 'Union' and set(self.__args__) == set(other.__args__)
+        return self.__origin__ == other.__origin__ and self.__args__ == other.__args__ and self._special == other._special
+
+    def __hash__(self):
+        if self._special == 'Union':
+            return hash(('Union', frozenset(self.__args__)))
+        return hash((self._special, self.__args__))
+
+    def __or__(self, other):
+        return Union[self, other]
+
+    def __ror__(self, other):
+        return Union[other, self]
+
+    def __getitem__(self, params):
+        if self._special is None and self.__origin__ is not None and not self.__args__ and False:
+            pass
+        if not isinstance(params, tuple):
+            params = (params,)
+        tvars = _collect_typevars(self.__args__)
+        if tvars:
+            mapping = {}
+            for i in range(min(len(tvars), len(params))):
+                mapping[tvars[i]] = params[i]
+            new_args = tuple([_subst(a, mapping) for a in self.__args__])
+            return _Alias(self.__origin__, new_args, self._name, self._special)
+        raise TypeError('%r is not a generic class' % (self,))
+
+    def __call__(self, *args, **kwargs):
+        if self._special is not None:
+            raise TypeError('Cannot instantiate %r' % (self,))
+        o = self.__origin__(*args, **kwargs)
+        try:
+            o.__orig_class__ = self
+        except (AttributeError, TypeError):
+            pass
+        return o
+
+    def __getattr__(self, name):
+        if name.startswith('__') and name.endswith('__'):
+            raise AttributeError(name)
+        return getattr(self.__origin__, name)
+
+    @property
+    def __parameters__(self):
+        return tuple(_collect_typevars(self.__args__))
+
+
+def _collect_typevars(args):
+    out = []
+    for a in args:
+        if isinstance(a, TypeVar):
+            if a not in out:
+                out.append(a)
+        elif isinstance(a, _Alias):
+            for t in _collect_typevars(a.__args__):
+                if t not in out:
+                    out.append(t)
+        elif isinstance(a, (list, tuple)):
+            for t in _collect_typevars(a):
+                if t not in out:
+                    out.append(t)
+    return out
+
+
+def _subst(a, mapping):
+    if isinstance(a, TypeVar):
+        return mapping.get(a, a)
+    if isinstance(a, _Alias):
+        return _Alias(a.__origin__, tuple([_subst(x, mapping) for x in a.__args__]), a._name, a._special)
+    return a
+
+
+class _SpecialGeneric:
+    """typing.List and friends: indexable aliases of builtin/collections.abc classes."""
+
+    def __init__(self, origin, name, nparams=1):
+        self.__origin__ = origin
+        self._name = name
+        self._nparams = nparams
+
+    def __repr__(self):
+        return 'typing.' + self._name
+
+    def __getitem__(self, params):
+        if not isinstance(params, tuple):
+            params = (params,)
+        params = tuple([_check_arg(p) for p in params])
+        if self._nparams is not None and len(params) != self._nparams and self._name != 'Tuple':
+            raise TypeError('Too %s arguments for %r; actual %d, expected %d' % (
+                'many' if len(params) > self._nparams else 'few', self, len(params), self._nparams))
+        return _Alias(self.__origin__, params, self._name)
+
+    def __call__(self, *args, **kwargs):
+        if self.__origin__ in (list, dict, set, frozenset, tuple, type, _collections.OrderedDict,
+                               _collections.defaultdict, _collections.deque, _collections.Counter):
+            return self.__origin__(*args, **kwargs)
+        raise TypeError("Type %s cannot be instantiated; use %s() instead" % (self._name, self.__origin__.__name__))
+
+    def __or__(self, other):
+        return Union[self, other]
+
+    def __ror__(self, other):
+        return Union[other, self]
+
+    def __eq__(self, other):
+        return isinstance(other, _SpecialGeneric) and self._name == other._name
+
+    def __hash__(self):
+        return hash(self._name)
+
+    def __mro_entries__(self, bases):
+        return (self.__origin__,)
+
+
+def _check_arg(p):
+    if p is None:
+        return type(None)
+    if isinstance(p, str):
+        return ForwardRef(p)
+    return p
+
+
+class ForwardRef:
+    def __init__(self, arg):
+        self.__forward_arg__ = arg
+
+    def __repr__(self):
+        return 'ForwardRef(%r)' % (self.__forward_arg__,)
+
+    def __eq__(self, other):
+        return isinstance(other, ForwardRef) and self.__forward_arg__ == other.__forward_arg__
+
+    def __hash__(self):
+        return hash(self.__forward_arg__)
+
+
+List = _SpecialGeneric(list, 'List')
+Dict = _SpecialGeneric(dict, 'Dict', 2)
+Set = _SpecialGeneric(set, 'Set')
+FrozenSet = _SpecialGeneric(frozenset, 'FrozenSet')
+Tuple = _SpecialGeneric(tuple, 'Tuple', None)
+Type = _SpecialGeneric(type, 'Type')
+Deque = _SpecialGeneric(_collections.deque, 'Deque')
+DefaultDict = _SpecialGeneric(_collections.defaultdict, 'DefaultDict', 2)
+OrderedDict = _SpecialGeneric(_collections.OrderedDict, 'OrderedDict', 2)
+Counter = _SpecialGeneric(_collections.Counter, 'Counter')
+ChainMap = _SpecialGeneric(getattr(_collections, 'ChainMap', dict), 'ChainMap', 2)
+
+_abc_names = [('Iterable', 1), ('Iterator', 1), ('Generator', 3), ('Sequence', 1), ('MutableSequence', 1),
+              ('Mapping', 2), ('MutableMapping', 2), ('Set', None), ('MutableSet', 1), ('AbstractSet', 1),
+              ('Collection', 1), ('Container', 1), ('Reversible', 1), ('Hashable', 0), ('Sized', 0),
+              ('Awaitable', 1), ('Coroutine', 3), ('AsyncIterable', 1), ('AsyncIterator', 1),
+              ('AsyncGenerator', 2), ('KeysView', 1), ('ValuesView', 1), ('ItemsView', 2), ('MappingView', 0)]
+
+
+class _ABCStub:
+    """Stand-in origin for collections.abc names that Cpy2 does not provide as classes."""
+
+
+def _make_abc_alias(name, n):
+    origin = type(name, (), {'__module__': 'collections.abc'})
+    return _SpecialGeneric(origin, name, n if n else None)
+
+
+for _n, _k in _abc_names:
+    if _n == 'Set':
+        continue
+    globals()[_n] = _make_abc_alias(_n, _k)
+AbstractSet = _make_abc_alias('AbstractSet', 1)
+Callable = _SpecialForm('Callable')
+
+
+class _CallableForm:
+    pass
+
+
+def _callable_getitem(params):
+    if not isinstance(params, tuple) or len(params) != 2:
+        raise TypeError('Callable must be used as Callable[[arg, ...], result].')
+    args, result = params
+    if args is ...:
+        return _Alias(None, (..., result), 'Callable', 'Callable')
+    if not isinstance(args, (list, tuple)):
+        raise TypeError('Callable[args, result]: args must be a list. Got %r' % (args,))
+    return _Alias(None, tuple(args) + (_check_arg(result),), 'Callable', 'Callable')
+
+
+def _flatten_union(params):
+    out = []
+    for p in params:
+        if isinstance(p, _Alias) and p._special == 'Union':
+            for q in p.__args__:
+                if q not in out:
+                    out.append(q)
+        else:
+            p = _check_arg(p)
+            if p not in out:
+                out.append(p)
+    return out
+
+
+def _union_getitem(params):
+    if not isinstance(params, tuple):
+        params = (params,)
+    args = _flatten_union(params)
+    if len(args) == 1:
+        return args[0]
+    return _Alias(None, tuple(args), 'Union', 'Union')
+
+
+def _optional_getitem(p):
+    return _union_getitem((p, type(None)))
+
+
+def _class_or(a, b):
+    args = _flatten_union((a, b))
+    if len(args) == 1:
+        return args[0]
+    return _Alias(None, tuple(args), 'Union', 'Union', True)
+
+
+def _literal_getitem(params):
+    if not isinstance(params, tuple):
+        params = (params,)
+    out = []
+    for p in params:
+        if p not in out:
+            out.append(p)
+    return _Alias(None, tuple(out), 'Literal', 'Literal')
+
+
+def _classvar_getitem(p):
+    return _Alias(None, (_check_arg(p),), 'ClassVar', 'ClassVar')
+
+
+def _final_getitem(p):
+    return _Alias(None, (_check_arg(p),), 'Final', 'Final')
+
+
+def _annotated_getitem(params):
+    if not isinstance(params, tuple) or len(params) < 2:
+        raise TypeError('Annotated[...] should be used with at least two arguments (a type and an annotation).')
+    a = _Alias(None, (_check_arg(params[0]),), 'Annotated', 'Annotated')
+    a.__metadata__ = tuple(params[1:])
+    a.__origin__ = params[0]
+    return a
+
+
+def _identity_getitem(p):
+    return p
+
+
+_SPECIAL_GETITEM = {
+    'Union': _union_getitem, 'Optional': _optional_getitem, 'Literal': _literal_getitem, 'ClassVar': _classvar_getitem,
+    'Final': _final_getitem, 'Annotated': _annotated_getitem, 'Callable': _callable_getitem,
+    'Required': _identity_getitem, 'NotRequired': _identity_getitem, 'ReadOnly': _identity_getitem,
+    'TypeGuard': _identity_getitem, 'TypeIs': _identity_getitem, 'Unpack': _identity_getitem,
+    'Concatenate': _identity_getitem,
+}
+
+
+class TypeVar:
+    def __init__(self, name, *constraints, bound=None, covariant=False, contravariant=False, infer_variance=False,
+                 default=None):
+        self.__name__ = name
+        self.__constraints__ = constraints
+        self.__bound__ = bound
+        self.__covariant__ = covariant
+        self.__contravariant__ = contravariant
+
+    def __repr__(self):
+        prefix = '+' if self.__covariant__ else ('-' if self.__contravariant__ else '~')
+        return prefix + self.__name__
+
+    def __or__(self, other):
+        return Union[self, other]
+
+    def __ror__(self, other):
+        return Union[other, self]
+
+
+class ParamSpec(TypeVar):
+    pass
+
+
+class TypeVarTuple(TypeVar):
+    pass
+
+
+T = TypeVar('T')
+KT = TypeVar('KT')
+VT = TypeVar('VT')
+T_co = TypeVar('T_co', covariant=True)
+V_co = TypeVar('V_co', covariant=True)
+VT_co = TypeVar('VT_co', covariant=True)
+T_contra = TypeVar('T_contra', contravariant=True)
+AnyStr = TypeVar('AnyStr', bytes, str)
+
+
+class _GenericMeta(type):
+    pass
+
+
+class Generic:
+    """Base for generic classes: `class Box(Generic[T])`, `Box[int]` is an alias that builds a Box."""
+
+    def __class_getitem__(cls, params):
+        if not isinstance(params, tuple):
+            params = (params,)
+        if cls is Generic:
+            return Generic
+        return _Alias(cls, tuple([_check_arg(p) for p in params]))
+
+
+class _ProtocolMeta(type):
+    def __instancecheck__(cls, instance):
+        if cls.__dict__.get('_is_protocol', False):
+            if not cls.__dict__.get('_is_runtime_protocol', False):
+                raise TypeError('Instance and class checks can only be used with @runtime_checkable protocols')
+            for attr in _protocol_attrs(cls):
+                if not hasattr(instance, attr):
+                    return False
+            return True
+        return cls in type(instance).__mro__
+
+    def __subclasscheck__(cls, other):
+        if cls.__dict__.get('_is_protocol', False):
+            if not cls.__dict__.get('_is_runtime_protocol', False):
+                raise TypeError('Instance and class checks can only be used with @runtime_checkable protocols')
+            for attr in _protocol_attrs(cls):
+                if not any([attr in b.__dict__ for b in other.__mro__]):
+                    return False
+            return True
+        return cls in other.__mro__
+
+
+def _protocol_attrs(cls):
+    attrs = []
+    for b in cls.__mro__[:-1]:
+        if b.__name__ in ('Protocol', 'Generic') or not b.__dict__.get('_is_protocol', False):
+            continue
+        for a in list(b.__dict__) + list(b.__dict__.get('__annotations__', {})):
+            if a.startswith('_abc_') or a in ('__module__', '__qualname__', '__doc__', '__dict__', '__annotations__',
+                                              '_is_protocol', '_is_runtime_protocol', '__init__', '__subclasshook__',
+                                              '__weakref__', '__parameters__', '__orig_bases__', '__class_getitem__',
+                                              '__slots__', '__match_args__'):
+                continue
+            if a not in attrs:
+                attrs.append(a)
+    return attrs
+
+
+class Protocol(metaclass=_ProtocolMeta):
+    _is_protocol = True
+
+    def __init_subclass__(cls, **kwargs):
+        super().__init_subclass__(**kwargs)
+        if '_is_protocol' not in cls.__dict__:
+            cls._is_protocol = any([b is Protocol for b in cls.__bases__])
+
+    def __class_getitem__(cls, params):
+        if cls is Protocol:
+            return Protocol
+        if not isinstance(params, tuple):
+            params = (params,)
+        return _Alias(cls, tuple([_check_arg(p) for p in params]))
+
+
+def runtime_checkable(cls):
+    if not cls.__dict__.get('_is_protocol', False):
+        raise TypeError('@runtime_checkable can be only applied to protocol classes, got %r' % (cls,))
+    cls._is_runtime_protocol = True
+    return cls
+
+
+class _NamedTupleMeta(type):
+    def __new__(mcs, name, bases, ns):
+        if not any([isinstance(b, _NamedTupleMeta) for b in bases]):
+            return type.__new__(mcs, name, bases, ns)
+        ann = ns.get('__annotations__', {})
+        fields = list(ann)
+        defaults = []
+        for f in fields:
+            if f in ns:
+                defaults.append(ns[f])
+            elif defaults:
+                raise TypeError('Non-default namedtuple field %s cannot follow default field%s %s' % (
+                    f, 's' if len(defaults) > 1 else '', ', '.join(fields[len(fields) - len(defaults) - 1:][:len(defaults)])))
+        nt = _collections.namedtuple(name, fields, defaults=defaults or None)
+        nt.__annotations__ = dict(ann)
+        nt.__module__ = ns.get('__module__', nt.__module__)
+        for k, v in ns.items():
+            if k in ('__module__', '__qualname__', '__annotations__', '__doc__') or k in fields:
+                continue
+            if k in ('__new__', '__init__', '__slots__', '__getnewargs__', '_fields', '_field_defaults', '_make',
+                     '_replace', '_asdict', '_source'):
+                raise AttributeError('Cannot overwrite NamedTuple attribute ' + k)
+            setattr(nt, k, v)
+        return nt
+
+
+class NamedTuple(metaclass=_NamedTupleMeta):
+    """class P(NamedTuple): x: int; y: int = 0  -- also NamedTuple('P', [('x', int)])."""
+
+    def __new__(cls, typename, fields=None, **kwargs):
+        if fields is None:
+            fields = list(kwargs.items())
+        nt = _collections.namedtuple(typename, [n for n, t in fields])
+        nt.__annotations__ = dict(fields)
+        return nt
+
+
+class _TypedDictMeta(type):
+    def __new__(mcs, name, bases, ns, total=True):
+        if not any([isinstance(b, _TypedDictMeta) for b in bases]) and name == 'TypedDict':
+            return type.__new__(mcs, name, bases, ns)
+        ann = {}
+        req = set()
+        opt = set()
+        for b in bases:
+            ann.update(getattr(b, '__annotations__', {}))
+            req |= getattr(b, '__required_keys__', set())
+            opt |= getattr(b, '__optional_keys__', set())
+        own = ns.get('__annotations__', {})
+        for k, v in own.items():
+            ann[k] = v
+            if _type_name(v) == 'NotRequired':
+                opt.add(k)
+            elif _type_name(v) == 'Required' or total:
+                req.add(k)
+            else:
+                opt.add(k)
+        cls = type.__new__(mcs, name, (), dict(ns))
+        cls.__annotations__ = ann
+        cls.__required_keys__ = frozenset(req)
+        cls.__optional_keys__ = frozenset(opt)
+        cls.__total__ = total
+        return cls
+
+    def __call__(cls, *args, **kwargs):
+        return dict(*args, **kwargs)
+
+    def __instancecheck__(cls, instance):
+        raise TypeError('TypedDict does not support instance and class checks')
+
+    def __subclasscheck__(cls, other):
+        raise TypeError('TypedDict does not support instance and class checks')
+
+
+def _type_name(v):
+    return getattr(v, '_name', None)
+
+
+class TypedDict(metaclass=_TypedDictMeta):
+    pass
+
+
+def NewType(name, tp):
+    def new_type(x):
+        return x
+    new_type.__name__ = name
+    new_type.__qualname__ = name
+    new_type.__supertype__ = tp
+    return new_type
+
+
+def cast(typ, val):
+    return val
+
+
+def overload(func):
+    return _overload_dummy
+
+
+def _overload_dummy(*args, **kwds):
+    raise NotImplementedError('You should not call an overloaded function. A series of @overload-decorated functions '
+                              'outside a stub module should always be followed by an implementation that is not @overload-decorated.')
+
+
+def final(f):
+    try:
+        f.__final__ = True
+    except (AttributeError, TypeError):
+        pass
+    return f
+
+
+def no_type_check(arg):
+    return arg
+
+
+def no_type_check_decorator(decorator):
+    return decorator
+
+
+def type_check_only(func_or_cls):
+    return func_or_cls
+
+
+def override(method):
+    try:
+        method.__override__ = True
+    except (AttributeError, TypeError):
+        pass
+    return method
+
+
+def dataclass_transform(*, eq_default=True, order_default=False, kw_only_default=False, frozen_default=False,
+                        field_specifiers=(), **kwargs):
+    def decorator(cls_or_fn):
+        return cls_or_fn
+    return decorator
+
+
+def assert_never(arg):
+    raise AssertionError('Expected code to be unreachable, but got: %r' % (arg,))
+
+
+def assert_type(val, typ):
+    return val
+
+
+def reveal_type(obj):
+    return obj
+
+
+def clear_overloads():
+    pass
+
+
+def get_overloads(func):
+    return []
+
+
+def get_origin(tp):
+    if isinstance(tp, _Alias):
+        if tp._special == 'Union':
+            return Union
+        if tp._special in ('Literal', 'Annotated', 'ClassVar', 'Final'):
+            return globals()[tp._special]
+        if tp._special == 'Callable':
+            return Callable
+        return tp.__origin__
+    if isinstance(tp, _SpecialGeneric):
+        return tp.__origin__
+    if tp is Generic:
+        return Generic
+    return None
+
+
+def get_args(tp):
+    if isinstance(tp, _Alias):
+        if tp._special == 'Callable':
+            a = tp.__args__
+            if len(a) == 2 and a[0] is ...:
+                return a
+            return (list(a[:-1]), a[-1])
+        if tp._special == 'Annotated':
+            return (tp.__args__[0],) + tp.__metadata__
+        return tp.__args__
+    return ()
+
+
+def get_type_hints(obj, globalns=None, localns=None, include_extras=False):
+    if isinstance(obj, type):
+        hints = {}
+        for b in reversed(obj.__mro__):
+            ns = _hint_namespace(b, globalns)
+            for k, v in b.__dict__.get('__annotations__', {}).items():
+                hints[k] = _strip_hint(v, include_extras, ns)
+        return hints
+    ann = getattr(obj, '__annotations__', None)
+    if ann is None:
+        if isinstance(obj, (type(len), type(lambda: 0))):
+            return {}
+        raise TypeError('%r is not a module, class, method, or function.' % (obj,))
+    ns = _hint_namespace(obj, globalns)
+    return dict([(k, _strip_hint(v, include_extras, ns)) for k, v in ann.items()])
+
+
+def _resolve_ref(name, ns):
+    # Cpy2 has no eval(): plain (dotted) names are resolved, anything more complex stays a forward reference.
+    cur = None
+    for i, part in enumerate(name.split('.')):
+        if not part.isidentifier():
+            return None
+        if i == 0:
+            import builtins
+            if part in ns:
+                cur = ns[part]
+            elif hasattr(builtins, part):
+                cur = getattr(builtins, part)
+            else:
+                return None
+        else:
+            if not hasattr(cur, part):
+                return None
+            cur = getattr(cur, part)
+    return cur
+
+
+def _hint_namespace(obj, globalns):
+    if globalns is not None:
+        return globalns
+    import sys
+    mod = sys.modules.get(getattr(obj, '__module__', None))
+    return dict(mod.__dict__) if mod is not None else {}
+
+
+def _strip_hint(v, include_extras, ns=None):
+    if isinstance(v, str) and ns is not None:
+        r = _resolve_ref(v, ns)
+        v = ForwardRef(v) if r is None else r
+    if v is None:
+        return type(None)
+    if not include_extras and isinstance(v, _Alias) and v._special == 'Annotated':
+        return v.__args__[0]
+    return v
+
+
+def is_typeddict(tp):
+    return isinstance(tp, _TypedDictMeta)
+
+
+def is_protocol(tp):
+    return isinstance(tp, type) and tp.__dict__.get('_is_protocol', False)
+
+
+def get_protocol_members(tp):
+    return frozenset(_protocol_attrs(tp))
+
+
+# typing.re / io pseudo-namespaces are not provided; Text and friends are plain aliases.
+Text = str
+Pattern = _SpecialGeneric(type(None), 'Pattern')
+Match = _SpecialGeneric(type(None), 'Match')
+SupportsInt = Protocol
+SupportsFloat = Protocol
+SupportsAbs = Protocol
+SupportsIndex = Protocol
+
+__all__ = [n for n in list(globals()) if not n.startswith('_') and n not in ('TYPE_CHECKING_',)]

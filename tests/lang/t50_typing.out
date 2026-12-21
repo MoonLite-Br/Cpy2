@@ -1,0 +1,24 @@
+typing.List[int] typing.Dict[str, int] typing.Optional[int] typing.Union[int, str] typing.Union[int, str, NoneType] typing.Tuple[int, ...] typing.Set[str]
+typing.Callable[[int, str], bool] typing.Callable[..., int] typing.Literal[1, 'a'] typing.ClassVar[int] typing.Any typing.Annotated[int, 'm']
+True True <class 'int'> typing.Union[int, str, bytes]
+~T ~U +V <class 'int'> (<class 'bytes'>, <class 'str'>)
+<class 'list'> (<class 'str'>, <class 'int'>) True (<class 'int'>, <class 'NoneType'>) None
+([<class 'int'>], <class 'str'>) (1, 2)
+5 __main__.Box[int] 1 True
+[]
+P(x=3, y=-4) 7 {'x': 3, 'y': -4} P(x=1, y=0) P(x=9, y=-4) {'x': <class 'int'>, 'y': <class 'int'>} True ('x', 'y')
+E2(a=1, b='x')
+{'name': 'a', 'year': 1} {'name': 'b', 'year': 2} {'name': <class 'str'>, 'year': <class 'int'>} ['name', 'year'] True
+['k'] {}
+True False True
+5 3 False
+{'a': <class 'int'>, 'b': <class 'str'>, 'return': typing.Optional[int]}
+int | str int | None typing.Union[int, NoneType, str] typing.Optional[typing.List[int]]
+typing.Final[int] <class 'str'>
+1 True True True
+typing.List[typing.Dict[str, typing.Tuple[int, ...]]] typing.Tuple[()] typing.Tuple[int, str]
+{'a': <class 'int'>, 'b': <class 'str'>, 'c': <class 'float'>, 'return': <class 'bool'>} {}
+{'x': <class 'int'>, 'return': None} {'z': typing.ClassVar[int], 'w': <class 'int'>}
+DC(a=1, b=[]) ['a', 'b'] 5
+True True
+2 True

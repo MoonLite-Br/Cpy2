@@ -41,6 +41,7 @@ Value mod_create(VM *vm, const char *name);                       /* a new modul
 void mod_set(VM *vm, Value mod, const char *name, Value v);       /* steals v */
 void mod_def(VM *vm, Value mod, const char *name, NativeFn fn);
 Value mod_math_init(VM *vm);
+Value mod_builtins_init(VM *vm);
 Value mod_sys_init(VM *vm);
 Value mod_posix_init(VM *vm);
 void posix_proc_init(VM *vm, Value m);
@@ -51,6 +52,9 @@ Value object_new_fn(VM *vm, const CallArgs *a);
 Value mod_fp_init(VM *vm);
 Value mod_hashlib_init(VM *vm);
 Value mod_zlib_init(VM *vm);
+Value mod_weakref_init(VM *vm);
+Value mod_signal_init(VM *vm);
+Value mod_select_init(VM *vm);
 void builtins_funcs_init(VM *vm);
 
 /* format.c */

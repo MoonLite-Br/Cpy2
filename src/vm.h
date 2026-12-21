@@ -2,6 +2,7 @@
 #ifndef CPY2_VM_H
 #define CPY2_VM_H
 
+#include <signal.h>
 #include <stdio.h>
 
 #include "ast.h"
@@ -32,6 +33,15 @@
   X(EOFError, Exception) \
   X(UnboundLocalError, NameError) \
   X(OSError, Exception) \
+  X(BlockingIOError, OSError) \
+  X(ChildProcessError, OSError) \
+  X(ConnectionError, OSError) \
+  X(BrokenPipeError, ConnectionError) \
+  X(ConnectionAbortedError, ConnectionError) \
+  X(ConnectionRefusedError, ConnectionError) \
+  X(ConnectionResetError, ConnectionError) \
+  X(InterruptedError, OSError) \
+  X(ProcessLookupError, OSError) \
   X(FileNotFoundError, OSError) \
   X(FileExistsError, OSError) \
   X(PermissionError, OSError) \
@@ -41,13 +51,32 @@
   X(RuntimeError, Exception) \
   X(NotImplementedError, RuntimeError) \
   X(RecursionError, RuntimeError) \
+  X(ReferenceError, Exception) \
   X(SyntaxError, Exception) \
   X(IndentationError, SyntaxError) \
   X(TypeError, Exception) \
   X(ValueError, Exception) \
   X(UnicodeError, ValueError) \
   X(UnicodeDecodeError, UnicodeError) \
-  X(UnicodeEncodeError, UnicodeError)
+  X(UnicodeEncodeError, UnicodeError) \
+  X(UnicodeTranslateError, UnicodeError) \
+  X(BufferError, Exception) \
+  X(FloatingPointError, ArithmeticError) \
+  X(SystemError, Exception) \
+  X(TabError, IndentationError) \
+  X(PythonFinalizationError, RuntimeError) \
+  X(Warning, Exception) \
+  X(UserWarning, Warning) \
+  X(DeprecationWarning, Warning) \
+  X(PendingDeprecationWarning, Warning) \
+  X(SyntaxWarning, Warning) \
+  X(RuntimeWarning, Warning) \
+  X(FutureWarning, Warning) \
+  X(ImportWarning, Warning) \
+  X(UnicodeWarning, Warning) \
+  X(BytesWarning, Warning) \
+  X(ResourceWarning, Warning) \
+  X(EncodingWarning, Warning)
 
 /* Interned special-method and attribute names. */
 #define NAME_LIST(X) \
@@ -150,6 +179,9 @@ int vm_exc_message(VM *vm, Value exc, char **out);  /* malloc'd "Type: message" 
 /* ---- calls ---- */
 
 /* Calls any callable. kwn/kwv may be NULL when nkw == 0. */
+/* Set by the C signal handler; the evaluation loop and interrupted blocking calls then run signal_dispatch. */
+extern volatile sig_atomic_t signal_pending_flag;
+int signal_dispatch(VM *vm);
 Value vm_call(VM *vm, Value fn, Value *args, size_t nargs, Str **kwn, Value *kwv, size_t nkw);
 Value vm_call0(VM *vm, Value fn);
 Value vm_call1(VM *vm, Value fn, Value a);

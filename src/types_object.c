@@ -61,15 +61,57 @@ static Value type_new_fn(VM *vm, const CallArgs *a) {
   for (size_t i = 0; i < bases->n; i++) {
     if (!val_is_obj(bases->items[i], K_CLASS)) return vm_raise(vm, EXC_TypeError, "bases must be types");
   }
+  if (val_is_obj(a->pos[0], K_CLASS)) {  /* a base with a more derived metaclass takes over */
+    Class *winner = class_pick_meta(vm, a->pos[0], bases);
+    if (val_obj(winner).u.o != a->pos[0].u.o && class_is_subclass(winner, (Class *)a->pos[0].u.o)) {
+      return vm_call(vm, val_obj(winner), a->pos + 1, 3, a->kwn, a->kwv, a->nkw);
+    }
+  }
   Value ns = dict_new();
   Dict *src = as_dict(a->pos[3]);
   for (size_t i = 0; i < src->nentries; i++) {
     if (src->entries[i].key.tag == V_ERR) continue;
     dict_set(vm, as_dict(ns), src->entries[i].key, src->entries[i].value);
   }
+  if (val_is_err(dict_get_cstr(as_dict(ns), "__qualname__"))) dict_set_str(as_dict(ns), vm->names[N_qualname], a->pos[1]);
   Class *c = class_new(vm, as_str(a->pos[1]), bases, as_dict(ns));
   val_decref(ns);
-  return c ? val_obj(c) : VAL_ERR;
+  if (!c) return VAL_ERR;
+  if (val_is_obj(a->pos[0], K_CLASS) && (Class *)a->pos[0].u.o != vm->type_class) {
+    c->meta = (Class *)val_incref(a->pos[0]).u.o;
+  }
+  if (class_finish(vm, c, a->kwn, a->kwv, a->nkw) < 0) {
+    val_decref(val_obj(c));
+    return VAL_ERR;
+  }
+  return val_obj(c);
+}
+
+/* type.__call__(cls, *args): ordinary instance creation, for metaclasses that override __call__. */
+static Value type_call_fn(VM *vm, const CallArgs *a) {
+  if (a->npos < 1 || !val_is_obj(a->pos[0], K_CLASS)) return vm_raise(vm, EXC_TypeError, "descriptor '__call__' requires a type%s", "");
+  return type_call(vm, (Class *)a->pos[0].u.o, a->pos + 1, a->npos - 1, a->kwn, a->kwv, a->nkw);
+}
+
+/* type.__prepare__(name, bases): the namespace for a class body (always a plain dict here). */
+static Value type_prepare_fn(VM *vm, const CallArgs *a) {
+  (void)vm;
+  (void)a;
+  return dict_new();
+}
+
+/* object.__init_subclass__(cls, **kw): does nothing, but rejects keyword arguments nobody consumed. */
+static Value object_init_subclass_fn(VM *vm, const CallArgs *a) {
+  if (a->nkw && a->npos >= 1 && val_is_obj(a->pos[0], K_CLASS)) {
+    return vm_raise(vm, EXC_TypeError, "%s.__init_subclass__() takes no keyword arguments", ((Class *)a->pos[0].u.o)->name->data);
+  }
+  return VAL_NONE;
+}
+
+static Value type_init_fn(VM *vm, const CallArgs *a) {
+  (void)vm;
+  (void)a;
+  return VAL_NONE;
 }
 
 /* ---- exceptions ---- */
@@ -141,6 +183,64 @@ static Value oe_str(VM *vm, const CallArgs *a) {
   return buf_to_str(&b);
 }
 
+/* UnicodeEncodeError/UnicodeDecodeError(encoding, object, start, end, reason) keep the five fields as attributes
+ * and format their message the way CPython does. */
+static Value ue_init(VM *vm, const CallArgs *a) {
+  Value r = e_init(vm, a);
+  if (val_is_err(r)) return r;
+  if (a->npos != 6) return vm_raise(vm, EXC_TypeError, "function takes exactly 5 arguments (%zu given)", a->npos - 1);
+  static const char *const names[5] = {"encoding", "object", "start", "end", "reason"};
+  Dict *d = ((Instance *)a->pos[0].u.o)->dict;
+  for (size_t i = 0; i < 5; i++) {
+    Value k = str_from_cstr(names[i]);
+    dict_set_str(d, as_str(k), a->pos[i + 1]);
+    val_decref(k);
+  }
+  return VAL_NONE;
+}
+
+static Value ue_str(VM *vm, const CallArgs *a) {
+  if (a->npos != 1 || !val_is_obj(a->pos[0], K_INSTANCE)) return e_str(vm, a);
+  Dict *d = ((Instance *)a->pos[0].u.o)->dict;
+  Value enc = dict_get_cstr(d, "encoding"), obj = dict_get_cstr(d, "object"), st = dict_get_cstr(d, "start"),
+        en = dict_get_cstr(d, "end"), why = dict_get_cstr(d, "reason");
+  if (val_is_err(enc) || val_is_err(obj) || val_is_err(st) || val_is_err(en) || val_is_err(why) || st.tag != V_INT ||
+      en.tag != V_INT || !val_is_str(enc) || !val_is_str(why))
+    return e_str(vm, a);
+  bool encode = class_is_subclass(class_of(vm, a->pos[0]), vm->exc_class[EXC_UnicodeEncodeError]);
+  Buf b = {0};
+  char tmp[96];
+  buf_putc(&b, '\'');
+  buf_cstr(&b, as_str(enc)->data);
+  if (encode) buf_cstr(&b, "' codec can't encode ");
+  else buf_cstr(&b, "' codec can't decode ");
+  int64_t start = st.u.i, end = en.u.i;
+  if (end == start + 1 || end <= start) {
+    if (encode) {
+      uint32_t cp = 0;
+      if (val_is_str(obj)) {
+        size_t i = 0, idx = 0;
+        while (i < as_str(obj)->len) {
+          uint32_t c = u8_decode(as_str(obj)->data, as_str(obj)->len, &i);
+          if ((int64_t)idx++ == start) { cp = c; break; }
+        }
+      }
+      if (cp < 0x100) snprintf(tmp, sizeof tmp, "character '\\x%02x' in position %lld: ", cp, (long long)start);
+      else if (cp < 0x10000) snprintf(tmp, sizeof tmp, "character '\\u%04x' in position %lld: ", cp, (long long)start);
+      else snprintf(tmp, sizeof tmp, "character '\\U%08x' in position %lld: ", cp, (long long)start);
+    } else {
+      unsigned byte = 0;
+      if (val_is_obj(obj, K_BYTES) && start >= 0 && (size_t)start < as_bytes(obj)->len) byte = as_bytes(obj)->data[start];
+      snprintf(tmp, sizeof tmp, "byte 0x%02x in position %lld: ", byte, (long long)start);
+    }
+  } else {
+    snprintf(tmp, sizeof tmp, "%s in position %lld-%lld: ", encode ? "characters" : "bytes", (long long)start, (long long)end - 1);
+  }
+  buf_cstr(&b, tmp);
+  buf_cstr(&b, as_str(why)->data);
+  return buf_to_str(&b);
+}
+
 /* StopIteration(value) exposes its first argument as .value */
 static Value si_init(VM *vm, const CallArgs *a) {
   Value r = e_init(vm, a);
@@ -148,6 +248,25 @@ static Value si_init(VM *vm, const CallArgs *a) {
   Value key = str_from_cstr("value");
   dict_set_str(((Instance *)a->pos[0].u.o)->dict, as_str(key), a->npos > 1 ? a->pos[1] : VAL_NONE);
   val_decref(key);
+  return VAL_NONE;
+}
+
+/* SystemExit.code: the single argument, None without arguments, otherwise the args tuple */
+static Value sysexit_init(VM *vm, const CallArgs *a) {
+  Value r = e_init(vm, a);
+  if (val_is_err(r)) return r;
+  Value code = VAL_NONE;
+  if (a->npos == 2) {
+    code = a->pos[1];
+  } else if (a->npos > 2) {
+    Value t = tuple_new(a->npos - 1);
+    for (size_t i = 1; i < a->npos; i++) as_tuple(t)->items[i - 1] = val_incref(a->pos[i]);
+    code = t;
+  }
+  Value key = str_from_cstr("code");
+  dict_set_str(((Instance *)a->pos[0].u.o)->dict, as_str(key), code);
+  val_decref(key);
+  if (a->npos > 2) val_decref(code);
   return VAL_NONE;
 }
 
@@ -332,6 +451,16 @@ static void add_missing(VM *vm, Class *cls, const MethodDef *defs, size_t n) {
   }
 }
 
+static Value gd_repr(VM *vm, const CallArgs *a) {
+  if (a->npos != 1) return vm_raise(vm, EXC_TypeError, "__repr__() takes no arguments (%zu given)", a->npos - 1);
+  return val_repr_raw(vm, a->pos[0]);
+}
+
+static Value gd_str_self(VM *vm, const CallArgs *a) {
+  if (a->npos != 1) return vm_raise(vm, EXC_TypeError, "__str__() takes no arguments (%zu given)", a->npos - 1);
+  return val_is_str(a->pos[0]) ? val_incref(a->pos[0]) : val_repr_raw(vm, a->pos[0]);
+}
+
 void types_generic_dunders_init(VM *vm) {
   static const MethodDef arith[] = {
       {"__add__", gd_add}, {"__radd__", gd_radd}, {"__sub__", gd_sub}, {"__rsub__", gd_rsub}, {"__mul__", gd_mul},
@@ -366,17 +495,29 @@ void types_generic_dunders_init(VM *vm) {
   }
   add_missing(vm, vm->int_class, idx, 1);
   add_missing(vm, vm->bool_class, idx, 1);
+  static const MethodDef reprs[] = {{"__repr__", gd_repr}};
+  static const MethodDef strs[] = {{"__str__", gd_str_self}};
+  Class *repr_types[] = {vm->int_class, vm->float_class, vm->bool_class, vm->str_class, vm->bytes_class,
+                         vm->bytearray_class, vm->frozenset_class};
+  for (size_t i = 0; i < sizeof repr_types / sizeof *repr_types; i++) add_missing(vm, repr_types[i], reprs, 1);
+  add_missing(vm, vm->str_class, strs, 1);
 }
 
 void types_object_init(VM *vm) {
   static const MethodDef object_defs[] = {{"__init__", o_init}, {"__repr__", o_repr}, {"__str__", o_str},
                                           {"__eq__", o_eq},     {"__ne__", o_ne},     {"__hash__", o_hash},
                                           {"__setattr__", o_setattr}, {"__delattr__", o_delattr}, {"__new__", object_new_fn}};
-  static const MethodDef type_defs[] = {{"__new__", type_new_fn}};
+  static const MethodDef type_defs[] = {{"__new__", type_new_fn}, {"__call__", type_call_fn}, {"__init__", type_init_fn}, {"__prepare__", type_prepare_fn}};
   static const MethodDef exc_defs[] = {{"__init__", e_init}, {"__str__", e_str}, {"__repr__", e_repr}};
   static const MethodDef super_defs[] = {{"__new__", super_new_fn}};
   register_methods(vm, vm->object_class, object_defs, sizeof object_defs / sizeof *object_defs);
   register_methods(vm, vm->type_class, type_defs, sizeof type_defs / sizeof *type_defs);
+  register_classmethod(vm, vm->type_class, "__prepare__");
+  {
+    static const MethodDef isc[] = {{"__init_subclass__", object_init_subclass_fn}};
+    register_methods(vm, vm->object_class, isc, 1);
+    register_classmethod(vm, vm->object_class, "__init_subclass__");
+  }
   register_methods(vm, vm->exc_class[EXC_BaseException], exc_defs, sizeof exc_defs / sizeof *exc_defs);
   {
     Dict *d = vm->exc_class[EXC_BaseException]->dict;
@@ -385,6 +526,11 @@ void types_object_init(VM *vm) {
     dict_set_str(d, vm->names[N_suppress_context], val_bool(false));
     dict_set_str(d, vm->names[N_traceback], VAL_NONE);
   }
+  static const MethodDef sysexit_defs[] = {{"__init__", sysexit_init}};
+  register_methods(vm, vm->exc_class[EXC_SystemExit], sysexit_defs, 1);
+  static const MethodDef unicode_defs[] = {{"__init__", ue_init}, {"__str__", ue_str}};
+  register_methods(vm, vm->exc_class[EXC_UnicodeEncodeError], unicode_defs, 2);
+  register_methods(vm, vm->exc_class[EXC_UnicodeDecodeError], unicode_defs, 2);
   static const MethodDef stopiter_defs[] = {{"__init__", si_init}};
   register_methods(vm, vm->exc_class[EXC_StopIteration], stopiter_defs, 1);
   static const MethodDef oserror_defs[] = {{"__init__", oe_init}, {"__str__", oe_str}};

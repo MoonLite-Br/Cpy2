@@ -193,6 +193,43 @@ static Value gcd_values(VM *vm, Value x, Value y) {
   return a;
 }
 
+static Value m_frexp(VM *vm, const CallArgs *a) {
+  if (args_count(vm, a, "frexp", 1, 1) < 0) return VAL_ERR;
+  double x;
+  if (val_as_double(vm, a->pos[0], &x) < 0) return VAL_ERR;
+  int e = 0;
+  double m = (isfinite(x) && x != 0) ? frexp(x, &e) : x;
+  Value t = tuple_new(2);
+  as_tuple(t)->items[0] = val_float(m);
+  as_tuple(t)->items[1] = val_int(e);
+  return t;
+}
+
+static Value m_ldexp(VM *vm, const CallArgs *a) {
+  if (args_count(vm, a, "ldexp", 2, 2) < 0) return VAL_ERR;
+  double x;
+  int64_t e;
+  if (val_as_double(vm, a->pos[0], &x) < 0 || val_as_index(vm, a->pos[1], &e) < 0) return VAL_ERR;
+  if (e > 100000) e = 100000;
+  if (e < -100000) e = -100000;
+  double r = ldexp(x, (int)e);
+  if (isinf(r) && isfinite(x)) return vm_raise(vm, EXC_OverflowError, "math range error%s", "");
+  return val_float(r);
+}
+
+static Value m_modf(VM *vm, const CallArgs *a) {
+  if (args_count(vm, a, "modf", 1, 1) < 0) return VAL_ERR;
+  double x;
+  if (val_as_double(vm, a->pos[0], &x) < 0) return VAL_ERR;
+  double ip;
+  double fp = modf(x, &ip);
+  if (isinf(x)) fp = copysign(0.0, x);
+  Value t = tuple_new(2);
+  as_tuple(t)->items[0] = val_float(fp);
+  as_tuple(t)->items[1] = val_float(ip);
+  return t;
+}
+
 static Value m_gcd(VM *vm, const CallArgs *a) {
   Value g = val_int(0);
   for (size_t i = 0; i < a->npos; i++) {
@@ -330,7 +367,7 @@ Value mod_math_init(VM *vm) {
       {"sqrt", m_sqrt},     {"exp", m_exp},         {"log", m_log},       {"log2", m_log2},     {"log10", m_log10},
       {"pow", m_pow},       {"fabs", m_fabs},       {"fmod", m_fmod},     {"copysign", m_copysign}, {"hypot", m_hypot},
       {"degrees", m_degrees}, {"radians", m_radians}, {"floor", m_floor}, {"ceil", m_ceil},     {"trunc", m_trunc},
-      {"isnan", m_isnan},   {"isinf", m_isinf},     {"isfinite", m_isfinite}, {"isclose", m_isclose}, {"gcd", m_gcd},
+      {"isnan", m_isnan},   {"isinf", m_isinf},     {"isfinite", m_isfinite}, {"isclose", m_isclose}, {"gcd", m_gcd}, {"frexp", m_frexp}, {"ldexp", m_ldexp}, {"modf", m_modf},
       {"lcm", m_lcm},       {"factorial", m_factorial}, {"isqrt", m_isqrt}, {"comb", m_comb},   {"perm", m_perm},
   };
   for (size_t i = 0; i < sizeof fns / sizeof *fns; i++) mod_def(vm, m, fns[i].name, fns[i].fn);

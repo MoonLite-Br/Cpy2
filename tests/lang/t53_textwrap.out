@@ -1,0 +1,19 @@
+['The quick brown fox', 'jumps over the lazy', 'dog -- a well-known', 'pangram, used for', "testing. It's", '3.14159 times longer', "than 'hello'.  Two", 'spaces.    Tab here.']
+['The quick brown fox jumps over the lazy', 'dog -- a well-known pangram, used for', "testing. It's 3.14159 times longer than", "'hello'.  Two  spaces.    Tab here."]
+['The quick brown fox jumps over the lazy dog -- a well-known pangram,', "used for testing. It's 3.14159 times longer than 'hello'.  Two  spaces.", 'Tab here.']
+* The quick brown fox jumps
+  over the lazy dog -- a well-
+  known pangram, used for
+  testing. It's 3.14159 times
+  longer than 'hello'.  Two
+  spaces.    Tab here.
+The quick brown fox jumps over the lazy dog [...] | Hello world! | ...
+['aaaaaaaaaa', 'aaaaaaaaaa', 'aaaaa b'] ['aaaaaaaaaaaaaaaaaaaaaaaaa'] ['well-known', 'self-', 'contained'] ['well-known', 'self-conta', 'ined']
+['The quick brown fox jumps over', 'the lazy dog -- a well- [...]'] [] [] Hello.  World.  Yes?  No
+'\nhello\n  world\n\nx\n' '  a\n\tb' '\n\nx\n y'
+'> a\n> b\n\n>   c\n' '+a\n+\n+b'
+['one two', ' three'] ['x', 'y'] ['tab', 'sep', 'ed']
+invalid width 0 (must be > 0)
+['alpha beta', '    gamma delta', '    epsilon'] héllo wörld
+    ünïcode
+    tëxt

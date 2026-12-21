@@ -35,7 +35,7 @@ void *xrealloc(void *p, size_t n) {
 /* ---- cycle collector registry ---- */
 
 /* Circular list of every live container. The collector (phase 3) walks it. */
-static GcObj gc_head = {{0, K_TUPLE, 0}, &gc_head, &gc_head};
+static GcObj gc_head = {{0, K_TUPLE, 0, 0}, &gc_head, &gc_head};
 
 void gc_track(GcObj *o) {
   o->gc_next = gc_head.gc_next;
@@ -99,6 +99,7 @@ static void free_code(Code *c) {
   val_decref(val_obj(c->name));
   val_decref(val_obj(c->qualname));
   val_decref(val_obj(c->filename));
+  if (c->doc) val_decref(val_obj(c->doc));
 }
 
 Sub *obj_sub(Value v) {
@@ -117,6 +118,7 @@ static void release_sub(Sub *s) {
 }
 
 void obj_free(Obj *o) {
+  if (o->weak) weakref_target_dying(o);
   if (o->gc_tracked) gc_untrack((GcObj *)o);
   {
     Sub *s = obj_sub((Value){V_OBJ, {.o = o}});
@@ -170,6 +172,8 @@ void obj_free(Obj *o) {
       if (f->kwdefaults) val_decref(val_obj(f->kwdefaults));
       release_tuple(f->closure);
       val_decref(val_obj(f->name));
+      if (f->attrs) val_decref(val_obj(f->attrs));
+      if (f->meta) val_decref(val_obj(f->meta));
       break;
     }
     case K_CODE:
@@ -181,6 +185,7 @@ void obj_free(Obj *o) {
       release_tuple(c->bases);
       val_decref(val_obj(c->dict));
       free(c->mro);
+      if (c->meta) val_decref(val_obj(c->meta));
       break;
     }
     case K_INSTANCE: {

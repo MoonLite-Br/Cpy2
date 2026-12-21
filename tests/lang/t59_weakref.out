@@ -1,0 +1,29 @@
+True True 1
+False 2
+dead None
+None None
+1 True
+0 False
+1 5
+0
+1 True
+0
+7
+None
+True
+fin 1
+False
+3 3
+4
+weakly-referenced object no longer exists
+cannot create weak reference to 'int' object
+cannot create weak reference to 'list' object
+True
+None
+2 True
+[('r1', True), ('r2', True)] None
+False False
+False
+0 []
+[2] True True None
+ok

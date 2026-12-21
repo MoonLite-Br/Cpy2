@@ -59,6 +59,7 @@ struct Obj {
   size_t rc;
   ObjKind kind;
   uint8_t gc_tracked;
+  uint8_t weak;  /* weak references to this object exist (see mod_weakref.c) */
 };
 
 /* Container objects are linked into the cycle collector's list (see gc.c). */
@@ -84,6 +85,8 @@ static inline bool val_is_none(Value v) { return v.tag == V_NONE; }
 static inline bool val_is_obj(Value v, ObjKind k) { return v.tag == V_OBJ && v.u.o->kind == k; }
 
 void obj_free(Obj *o);
+void weakref_target_dying(Obj *o);  /* obj_free hook for objects that have weak references */
+void weakref_shutdown(void);
 void gc_track(GcObj *o);
 void gc_untrack(GcObj *o);
 void *xmalloc(size_t n);
@@ -210,6 +213,7 @@ typedef struct Class {
   Dict *dict;
   struct Class **mro;
   size_t nmro;
+  struct Class *meta;  /* metaclass, or NULL for plain `type` */
 } Class;
 
 typedef struct Instance {

@@ -1,0 +1,16 @@
+['A', 'B'] {'flavor': 'x'} {} A B A B
+<Meta A> <Meta B> ['a', 'b'] ['c'] 2 1 True False A ('B', 5)
+True True True True True Meta
+True 1
+True False True False True
+['D1', 'D2'] one None
+TE D3.__init_subclass__() takes n
+['x', 'y'] 5 unset x {'x': 5}
+Conflict1
+G[<class 'int'>] G[a]
+[1]
+TE2
+{} type 1 Meta
+True {} ['type', 'Meta', 'Meta']
+KeyError ('k',)
+None

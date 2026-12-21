@@ -1,0 +1,37 @@
+P(x=1, y=0, tags=[]) P(x=1, y=2, tags=['a']) True False P(x=1, y=0, tags=[])
+['t'] []
+x ['x', 'y', 'tags'] {'x': 1, 'y': 0, 'tags': ['t']} (1, 0, ['t']) True False
+P(x=1, y=5, tags=['t'])
+P.__init__() missing 1 required positional argument: 'x'
+P.__init__() takes from 2 to 4 positional arguments but 5 were given
+P.__init__() got an unexpected keyword argument 'z'
+P.__init__() got multiple values for argument 'x'
+cannot assign to field 'a'
+True [F(a=1, b='b'), F(a=3, b='b')] True 1
+non-default argument 'b' follows default argument 'a'
+mutable default <class 'list'> for field a is not allowed: use default_factory
+Post(a=1, b=11) Post(a=1, b=6) ['a', 'b']
+Child(x=1, y=2, tags=[], z=3) ['x', 'y', 'tags', 'z']
+K(a=1, b=2, c=5) K(a=1, b=2, c=3)
+K.__init__() takes 2 positional arguments but 3 were given
+{'p': {'x': 1, 'y': 0, 'tags': []}, 'items': [{'x': 2, 'y': 0, 'tags': []}]}
+C(x=1, y=5) True
+unhashable type: 'P'
+True
+False E2(a=3)
+('x', 'y', 'tags') P.__init__
+Q.__init__() missing 3 required positional arguments: 'a', 'b', and 'c'
+Q.__init__() missing 2 required positional arguments: 'b' and 'c'
+Q.__init__() takes 4 positional arguments but 5 were given
+R(a=1, c='c') True R(a=1, c='z') v
+False True
+Node(val=1, nxt=...)
+cannot inherit non-frozen dataclass from a frozen one
+FD(a=1, b=2) FD(a=1, b=9)
+cannot delete field 'a'
+eq must be true if order is true
+[('a', 1), ('b', 2), ('c', 'c')] (3, 4, 'c')
+True True False
+WithClassVar(a=1) {} ['a']
+Derived(a=1, b=2, c=3) Derived(a=1, b=5, c=6) {'c': <class 'int'>}
+non-default argument 'd' follows default argument 'b'

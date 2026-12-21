@@ -1,0 +1,172 @@
+"""copy - shallow and deep copy operations."""
+
+import types
+
+__all__ = ['Error', 'error', 'copy', 'deepcopy']
+
+
+class Error(Exception):
+    pass
+
+
+error = Error
+
+_ATOMIC = (type(None), int, float, bool, str, bytes, type, range, type(len), type(lambda: 0), type(Ellipsis),
+           type(NotImplemented), frozenset if False else type(None))
+
+
+def _is_atomic(cls):
+    return cls in _ATOMIC or cls is complex_type
+
+
+try:
+    complex_type = complex
+except NameError:
+    complex_type = type(None)
+
+
+def _instance_copy(x):
+    cls = type(x)
+    y = object.__new__(cls)
+    d = getattr(x, '__dict__', None)
+    if d is not None:
+        y.__dict__.update(d)
+    return y
+
+
+def copy(x):
+    cls = type(x)
+    if cls in _ATOMIC or cls is complex_type:
+        return x
+    if cls is list:
+        return list(x)
+    if cls is dict:
+        return dict(x)
+    if cls is set:
+        return set(x)
+    if cls is bytearray:
+        return bytearray(x)
+    if cls is tuple or cls is frozenset:
+        return x
+    if isinstance(x, type):
+        return x
+    cp = getattr(cls, '__copy__', None)
+    if cp is not None:
+        return cp(x)
+    if isinstance(x, (list, dict, set)):
+        y = cls.__new__(cls)
+        if isinstance(x, list):
+            y.extend(x)
+        elif isinstance(x, dict):
+            y.update(x)
+        else:
+            y.update(x)
+        if hasattr(x, '__dict__'):
+            y.__dict__.update(x.__dict__)
+        return y
+    if isinstance(x, tuple):
+        return x
+    rv = getattr(cls, '__reduce_ex__', None)
+    if hasattr(x, '__dict__') or hasattr(cls, '__slots__'):
+        return _instance_copy(x)
+    raise Error('un(shallow)copyable object of type %s' % cls)
+
+
+def deepcopy(x, memo=None, _nil=[]):
+    if memo is None:
+        memo = {}
+    d = id(x)
+    y = memo.get(d, _nil)
+    if y is not _nil:
+        return y
+    cls = type(x)
+    if cls in _ATOMIC or cls is complex_type:
+        return x
+    if cls is list:
+        y = []
+        memo[d] = y
+        for a in x:
+            y.append(deepcopy(a, memo))
+    elif cls is tuple:
+        y = tuple([deepcopy(a, memo) for a in x])
+        try:
+            y = memo[d]
+        except KeyError:
+            pass
+        else:
+            for k, j in zip(x, y):
+                if k is not j:
+                    break
+            else:
+                y = x
+    elif cls is dict:
+        y = {}
+        memo[d] = y
+        for key, value in x.items():
+            y[deepcopy(key, memo)] = deepcopy(value, memo)
+    elif cls is set:
+        y = set()
+        memo[d] = y
+        for a in x:
+            y.add(deepcopy(a, memo))
+    elif cls is frozenset:
+        y = frozenset([deepcopy(a, memo) for a in x])
+    elif cls is bytearray:
+        y = bytearray(x)
+    elif isinstance(x, type):
+        return x
+    else:
+        dc = getattr(cls, '__deepcopy__', None)
+        if dc is not None:
+            y = dc(x, memo)
+        elif isinstance(x, (list, dict, set, tuple)):
+            y = _deepcopy_container(x, memo)
+        elif hasattr(x, '__dict__') or hasattr(cls, '__slots__'):
+            y = object.__new__(cls)
+            memo[d] = y
+            state = getattr(x, '__dict__', None)
+            if state is not None:
+                for k, v in state.items():
+                    y.__dict__[deepcopy(k, memo)] = deepcopy(v, memo)
+            for klass in cls.__mro__:
+                for slot in getattr(klass, '__slots__', ()):
+                    if hasattr(x, slot):
+                        setattr(y, slot, deepcopy(getattr(x, slot), memo))
+        else:
+            raise Error('un(deep)copyable object of type %s' % cls)
+    if y is not x:
+        memo[d] = y
+        _keep_alive(x, memo)
+    return y
+
+
+def _deepcopy_container(x, memo):
+    cls = type(x)
+    if isinstance(x, list):
+        y = cls.__new__(cls)
+        memo[id(x)] = y
+        for a in x:
+            y.append(deepcopy(a, memo))
+    elif isinstance(x, dict):
+        y = cls.__new__(cls)
+        memo[id(x)] = y
+        for k, v in x.items():
+            y[deepcopy(k, memo)] = deepcopy(v, memo)
+    elif isinstance(x, set):
+        y = cls.__new__(cls)
+        memo[id(x)] = y
+        for a in x:
+            y.add(deepcopy(a, memo))
+    else:
+        return x
+    if hasattr(x, '__dict__'):
+        for k, v in x.__dict__.items():
+            y.__dict__[k] = deepcopy(v, memo)
+    return y
+
+
+def _keep_alive(x, memo):
+    try:
+        memo[id(memo)].append(x)
+    except KeyError:
+        memo[id(memo)] = [x]

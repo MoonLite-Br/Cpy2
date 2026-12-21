@@ -46,6 +46,7 @@ typedef struct Code {
   Str *name;
   Str *qualname;  /* dotted name, e.g. "Outer.method" or "f.<locals>.g" */
   Str *filename;
+  Str *doc;       /* docstring of a function, or NULL */
   int firstline;
 } Code;
 
@@ -57,6 +58,8 @@ typedef struct Func {
   Dict *kwdefaults; /* keyword-only defaults, or NULL */
   Tuple *closure;   /* cells, or NULL */
   Str *name;
+  Dict *meta;       /* overridden __qualname__, __doc__, __module__, or NULL */
+  Dict *attrs;      /* function attributes (f.x = 1, __wrapped__, ...), created on first write */
 } Func;
 
 static inline Code *as_code(Value v) { return (Code *)v.u.o; }

@@ -391,6 +391,17 @@ static int pct_int_arg(VM *vm, Value v, char conv, int64_t *out) {
     *out = (int64_t)v.u.d;
     return 0;
   }
+  if (val_is_obj(v, K_INSTANCE)) {
+    Value m = class_lookup_cstr(((Instance *)v.u.o)->cls, "__index__");
+    if (!val_is_err(m)) {
+      Value r = vm_call1(vm, m, v);
+      if (val_is_err(r)) return -1;
+      bool ok = r.tag == V_INT || r.tag == V_BOOL;
+      if (ok) *out = r.u.i;
+      val_decref(r);
+      if (ok) return 0;
+    }
+  }
   vm_raise(vm, EXC_TypeError, "%%%c format: %s is required, not %s", conv, strchr("diu", conv) ? "a real number" : "an integer",
            val_type_name(vm, v));
   return -1;

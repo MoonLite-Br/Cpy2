@@ -1,0 +1,40 @@
+Traceback (most recent call last):
+  File "T", line 7, in <module>
+    raise ValueError('boom')
+ValueError: boom
+
+Traceback (most recent call last):
+  File "T", line 7, in <module>
+    raise ValueError('boom')
+ValueError: boom
+
+True
+['ValueError: boom\n'] [('<module>', 7)]
+Traceback (most recent call last):
+  File "T", line 15, in <module>
+    raise ZeroDivisionError('z')
+ZeroDivisionError: z
+
+The above exception was the direct cause of the following exception:
+
+Traceback (most recent call last):
+  File "T", line 17, in <module>
+    raise KeyError('k') from z
+KeyError: 'k'
+
+Traceback (most recent call last):
+  File "T", line 22, in <module>
+    raise OSError('a')
+OSError: a
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "T", line 24, in <module>
+    raise RuntimeError
+RuntimeError
+
+['ValueError\n']
+NoneType: None
+
+MainThread True

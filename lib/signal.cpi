@@ -1,0 +1,75 @@
+"""signal - set handlers for asynchronous events.
+
+Handlers run between interpreter instructions in the main (only) thread, as in CPython. The default SIGINT
+behaviour is left to the operating system until a handler is installed (signal.default_int_handler raises
+KeyboardInterrupt)."""
+
+import enum
+import _signal
+from _signal import (alarm, pause, setitimer, getitimer, siginterrupt, set_wakeup_fd, strsignal, sigpending,
+                     default_int_handler, ITIMER_REAL, ITIMER_VIRTUAL, ITIMER_PROF, NSIG)
+
+_names = ['SIGHUP', 'SIGINT', 'SIGQUIT', 'SIGILL', 'SIGTRAP', 'SIGABRT', 'SIGBUS', 'SIGFPE', 'SIGKILL', 'SIGUSR1',
+          'SIGSEGV', 'SIGUSR2', 'SIGPIPE', 'SIGALRM', 'SIGTERM', 'SIGCHLD', 'SIGCONT', 'SIGSTOP', 'SIGTSTP', 'SIGTTIN',
+          'SIGTTOU', 'SIGURG', 'SIGXCPU', 'SIGXFSZ', 'SIGVTALRM', 'SIGPROF', 'SIGWINCH', 'SIGIO', 'SIGSYS']
+
+Signals = enum.IntEnum('Signals', [(n, getattr(_signal, n)) for n in _names] + [('SIGIOT', _signal.SIGABRT),
+                                                                              ('SIGPOLL', _signal.SIGIO)])
+Handlers = enum.IntEnum('Handlers', [('SIG_DFL', 0), ('SIG_IGN', 1)])
+Sigmasks = enum.IntEnum('Sigmasks', [('SIG_BLOCK', _signal.SIG_BLOCK), ('SIG_UNBLOCK', _signal.SIG_UNBLOCK),
+                                     ('SIG_SETMASK', _signal.SIG_SETMASK)])
+
+for _m in list(Signals) + list(Handlers) + list(Sigmasks):
+    globals()[_m.name] = _m
+SIGIOT = Signals.SIGABRT
+SIGPOLL = Signals.SIGIO
+SIGCLD = Signals.SIGCHLD
+
+
+def _handler_out(h):
+    if h == 0 and type(h) is int:
+        return Handlers.SIG_DFL
+    if h == 1 and type(h) is int:
+        return Handlers.SIG_IGN
+    return h
+
+
+def signal(signalnum, handler):
+    if isinstance(handler, Handlers):
+        handler = int(handler)
+    return _handler_out(_signal.signal(int(signalnum), handler))
+
+
+def getsignal(signalnum):
+    return _handler_out(_signal.getsignal(int(signalnum)))
+
+
+def raise_signal(signalnum):
+    _signal.raise_signal(int(signalnum))
+
+
+def valid_signals():
+    return set(Signals)
+
+
+def pthread_sigmask(how, mask):
+    old = _signal._mask(int(how), [int(s) for s in mask])
+    return set(_to_sig(s) for s in old)
+
+
+def _to_sig(n):
+    try:
+        return Signals(n)
+    except ValueError:
+        return n
+
+
+def sigwait(sigset):
+    """Waits for one of the signals in sigset (which must be blocked) and returns its number."""
+    wanted = set(int(s) for s in sigset)
+    import time
+    while True:
+        pending = [int(s) for s in sigpending() if int(s) in wanted]
+        if pending:
+            return _to_sig(pending[0])
+        time.sleep(0.001)

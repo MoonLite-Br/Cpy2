@@ -366,6 +366,44 @@ static Value f_is_integer(VM *vm, const CallArgs *a) {
   return val_bool(isfinite(d) && d == floor(d));
 }
 
+/* float.as_integer_ratio(): exact (numerator, denominator) in lowest terms; denominator is a power of two */
+static Value f_as_integer_ratio(VM *vm, const CallArgs *a) {
+  double d = a->pos[0].u.d;
+  if (isnan(d)) return vm_raise(vm, EXC_ValueError, "cannot convert NaN to integer ratio%s", "");
+  if (isinf(d)) return vm_raise(vm, EXC_OverflowError, "cannot convert Infinity to integer ratio%s", "");
+  int e;
+  double m = frexp(d, &e);
+  int64_t num = (int64_t)ldexp(m, 53);  /* exact: m has at most 53 significant bits */
+  e -= 53;
+  while (num != 0 && (num & 1) == 0 && e < 0) {
+    num /= 2;
+    e++;
+  }
+  if (num == 0) e = 0;
+  Value n = val_int(num), one = val_int(1), sh = val_int(e < 0 ? -e : e);
+  Value den, numv;
+  if (e >= 0) {
+    numv = val_binop(vm, B_LSHIFT, n, sh, false);
+    den = one;
+  } else {
+    numv = n;
+    den = val_binop(vm, B_LSHIFT, one, sh, false);
+  }
+  if (val_is_err(numv) || val_is_err(den)) return VAL_ERR;
+  Value t = tuple_new(2);
+  as_tuple(t)->items[0] = numv;
+  as_tuple(t)->items[1] = den;
+  return t;
+}
+
+static Value i_as_integer_ratio(VM *vm, const CallArgs *a) {
+  (void)vm;
+  Value t = tuple_new(2);
+  as_tuple(t)->items[0] = val_incref(a->pos[0]);
+  as_tuple(t)->items[1] = val_int(1);
+  return t;
+}
+
 static Value bool_new_fn(VM *vm, const CallArgs *a) {
   if (a->npos == 1) return val_bool(false);
   int t = val_truthy(vm, a->pos[1]);
@@ -378,8 +416,8 @@ static Value none_new_fn(VM *vm, const CallArgs *a) {
 }
 
 void types_num_init(VM *vm) {
-  static const MethodDef int_defs[] = {{"bit_length", i_bit_length}, {"to_bytes", i_to_bytes}, {"from_bytes", i_from_bytes}, {"__new__", int_new_fn}};
-  static const MethodDef float_defs[] = {{"is_integer", f_is_integer}, {"__new__", float_new_fn}};
+  static const MethodDef int_defs[] = {{"bit_length", i_bit_length}, {"to_bytes", i_to_bytes}, {"from_bytes", i_from_bytes}, {"as_integer_ratio", i_as_integer_ratio}, {"__new__", int_new_fn}};
+  static const MethodDef float_defs[] = {{"is_integer", f_is_integer}, {"as_integer_ratio", f_as_integer_ratio}, {"__new__", float_new_fn}};
   static const MethodDef bool_defs[] = {{"__new__", bool_new_fn}};
   static const MethodDef none_defs[] = {{"__new__", none_new_fn}};
   register_methods(vm, vm->int_class, int_defs, sizeof int_defs / sizeof *int_defs);

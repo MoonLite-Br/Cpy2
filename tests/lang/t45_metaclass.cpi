@@ -1,0 +1,85 @@
+class Meta(type):
+    registry = []
+    def __new__(mcs, name, bases, ns, **kw):
+        cls = super().__new__(mcs, name, bases, ns)
+        cls.kw = kw
+        Meta.registry.append(name)
+        return cls
+    def __init__(cls, name, bases, ns, **kw):
+        super().__init__(name, bases, ns)
+        cls.inited = name
+    def __call__(cls, *a, **k):
+        obj = super().__call__(*a, **k)
+        obj.made_by = cls.__name__
+        return obj
+    def __repr__(cls): return '<Meta %s>' % cls.__name__
+    def __iter__(cls): return iter(sorted(k for k in cls.__dict__ if not k.startswith('_') and k not in ('kw', 'inited')))
+    def __len__(cls): return len([k for k in cls])
+    def __getitem__(cls, k): return cls.__dict__[k]
+    def __contains__(cls, k): return k in cls.__dict__
+    @property
+    def upper(cls): return cls.__name__.upper()
+    def helper(cls, x): return (cls.__name__, x)
+class A(metaclass=Meta, flavor='x'):
+    a = 1
+    b = 2
+class B(A):
+    c = 3
+a = A()
+print(Meta.registry, A.kw, B.kw, A.inited, B.inited, a.made_by, B().made_by)
+print(repr(A), str(B), list(A), list(B), len(A), A['a'], 'a' in A, 'z' in A, A.upper, B.helper(5))
+print(type(A) is Meta, type(B) is Meta, isinstance(A, Meta), isinstance(A, type), issubclass(Meta, type), A.__class__.__name__)
+class Singleton(type):
+    _inst = {}
+    def __call__(cls, *a, **k):
+        if cls not in Singleton._inst: Singleton._inst[cls] = super().__call__(*a, **k)
+        return Singleton._inst[cls]
+class S(metaclass=Singleton):
+    def __init__(self, v): self.v = v
+print(S(1) is S(2), S(3).v)
+class Checker(type):
+    def __instancecheck__(cls, inst): return hasattr(inst, 'quack')
+    def __subclasscheck__(cls, sub): return hasattr(sub, 'quack')
+class Duck(metaclass=Checker): pass
+class Q:
+    def quack(self): pass
+print(isinstance(Q(), Duck), isinstance(1, Duck), issubclass(Q, Duck), issubclass(int, Duck), isinstance(Q(), (int, Duck)))
+class Base:
+    subs = []
+    def __init_subclass__(cls, tag=None, **kw):
+        super().__init_subclass__(**kw)
+        cls.tag = tag; Base.subs.append(cls.__name__)
+class D1(Base, tag='one'): pass
+class D2(Base): pass
+print(Base.subs, D1.tag, D2.tag)
+try:
+    class D3(Base, bad=1): pass
+except TypeError as e: print('TE', str(e)[:30])
+class Field:
+    def __set_name__(self, owner, name): self.name = name; owner.fields = getattr(owner, 'fields', []) + [name]
+    def __get__(self, obj, typ=None): return self if obj is None else obj.__dict__.get(self.name, 'unset')
+    def __set__(self, obj, v): obj.__dict__[self.name] = v
+class Model:
+    x = Field(); y = Field()
+m = Model(); m.x = 5
+print(Model.fields, m.x, m.y, Model.x.name, vars(m))
+class Conflict1(type): pass
+class Conflict2(type): pass
+class X1(metaclass=Conflict1): pass
+class Y1(X1): pass
+print(type(Y1).__name__)
+class G:
+    def __class_getitem__(cls, item): return 'G[%s]' % (item,)
+print(G[int], G["a"])
+x: list[int] = [1]; print(x)
+try: len[3]
+except TypeError as e: print('TE2')
+print(type('Dyn', (A,), {'q': 1}).kw, type(type('Dyn2', (), {})).__name__, Meta('Made', (), {'z': 1}).z, type(Meta('Made', (), {})).__name__)
+def deco(cls): cls.decorated = True; return cls
+@deco
+class Dd(metaclass=Meta): pass
+print(Dd.decorated, Dd.kw, [type(c).__name__ for c in (int, A, Dd)])
+import sys
+try: raise KeyError('k')
+except KeyError: print(sys.exc_info()[0].__name__, sys.exc_info()[1].args)
+print(sys.exc_info()[0])

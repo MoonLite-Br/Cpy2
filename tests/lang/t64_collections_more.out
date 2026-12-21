@@ -1,0 +1,9 @@
+True
+1 3 2 ['a', 'b'] [('a', 1), ('b', 3)] ChainMap({'a': 1}, {'a': 2, 'b': 3})
+{'a': 1, 'z': 9} True 0 ChainMap({'a': 2, 'b': 3})
+1 1 3
+"Key not found in the first mapping: 'b'"
+{'a': 2, 'b': 4} 2 {'a': 2, 'b': 4} {'a': 4, 'b': 8} ['a', 'b']
+[0, 1, 2, 3] [1, 2] [0, 1, 2, 3, 5] 4 True True
+HELLO el hello! 5 True True ['he', '', 'o'] 'hello'
+True True True

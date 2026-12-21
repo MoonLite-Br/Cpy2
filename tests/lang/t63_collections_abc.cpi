@@ -1,0 +1,31 @@
+from collections.abc import *
+import collections.abc as c
+vals = [[], (), "a", b"a", bytearray(), {}, set(), frozenset(), range(3), 1, 1.5, None, (i for i in []), len, lambda: 0, int]
+names = ['Iterable','Iterator','Generator','Sized','Container','Callable','Collection','Sequence','MutableSequence','Mapping','MutableMapping','Set','MutableSet','Hashable','Reversible','ByteString','KeysView','ItemsView','ValuesView']
+for v in vals:
+    print(''.join('1' if isinstance(v, getattr(c, n)) else '0' for n in names))
+class M(Mapping):
+    def __init__(s): s.d = {'a': 1}
+    def __getitem__(s, k): return s.d[k]
+    def __iter__(s): return iter(s.d)
+    def __len__(s): return len(s.d)
+m = M(); print(dict(m), list(m.keys()), list(m.items()), 'a' in m, m.get('z', 5), m == {'a': 1}, len(m.values()))
+class S(Sequence):
+    def __getitem__(s, i): return [1,2,3][i]
+    def __len__(s): return 3
+s = S(); print(list(s), 2 in s, s.index(3), s.count(1), list(reversed(s)))
+class Bad(Mapping): pass
+try: Bad()
+except TypeError as e: print(e)
+class I:
+    def __iter__(s): return s
+    def __next__(s): raise StopIteration
+print(isinstance(I(), Iterator), issubclass(I, Iterable), issubclass(I, Sized))
+class MS(MutableSet):
+    def __init__(s, it=()): s.d = set(it)
+    def __contains__(s, x): return x in s.d
+    def __iter__(s): return iter(s.d)
+    def __len__(s): return len(s.d)
+    def add(s, v): s.d.add(v)
+    def discard(s, v): s.d.discard(v)
+x = MS(); x |= [1,2]; x.add(3); x.remove(1); print(sorted(x), x <= {2,3,4}, len(x & {2}))

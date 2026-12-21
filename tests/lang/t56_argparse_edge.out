@@ -1,0 +1,55 @@
+Namespace(x=True, y=True, files=['a', '-z', '+x'])
+Namespace(x=False, y=False, files=['a'])
+Namespace(a='x', b=['--', 'y'])
+Namespace(a='x', b=['y', 'z'])
+exit 2
+exit 2
+ArgumentError argument --n: invalid int value: 'x'
+ArgumentError unrecognized arguments: --zz
+Namespace(n=42, l=['1', '2'], pos=7)
+Namespace(n=1, l=['1', '2'], pos=5)
+Namespace(n=3, rest=['from_file', 'x'])
+exit 2
+exit 2
+FileType('w') FileType('r', 1, encoding='utf-8')
+ArgumentError argument --f: conflicting option string: --f
+ArgumentError argument -h: conflicting option string: -h
+ValueError nargs for store actions must be != 0; if you have nothing to store, actions such as store true or store const may be more appropriate
+TypeError 'required' is an invalid argument for positionals
+ValueError unknown action "nope"
+ValueError 3 is not callable
+ok
+TypeError _ActionsContainer._get_positional_kwargs() missing 1 required positional argument: 'dest'
+ValueError dest= is required for options like '-'
+ValueError dest supplied twice for positional argument
+ver 1.2
+exit 0
+usage: conf [-h] [--all ALL] [-a ANOTHER]
+
+options:
+  -h, --help            show this help message and exit
+  --all ALL             old
+  -a, --another ANOTHER
+                        new
+Namespace(e=[1, 2, 3], c=None)
+exit 2
+usage: mt [custom] usage
+usage: mt [custom] usage
+
+options:
+  -h, --help  show this help message and exit
+  --x 
+Namespace(u='ABC:--u')
+None UpperAction(option_strings=['--u'], dest='u', nargs=None, co
+exit 2
+exit 2
+exit 2
+usage: tup [-h] [--p LO HI] {a,b} [{a,b} ...]
+
+positional arguments:
+  {a,b}
+
+options:
+  -h, --help  show this help message and exit
+  --p LO HI
+exit 2
