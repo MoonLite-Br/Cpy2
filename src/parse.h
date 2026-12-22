@@ -42,7 +42,7 @@ Node *node_new(Parser *p, NodeKind kind, int line, int col);
 const Token *tok(Parser *p);
 const Token *tok_at(Parser *p, size_t ahead);
 const Token *advance(Parser *p);
-bool accept(Parser *p, TokKind kind);
+bool parser_accept(Parser *p, TokKind kind);
 const Token *expect(Parser *p, TokKind kind, const char *msg);
 _Noreturn void parser_fail(Parser *p, const char *kind, int line, int col, const char *fmt, ...);
 _Noreturn void fail_at_token(Parser *p, const Token *t, const char *msg);

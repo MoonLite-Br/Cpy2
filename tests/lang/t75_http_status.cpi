@@ -1,0 +1,5 @@
+import http
+from http import HTTPStatus
+print(HTTPStatus.OK, repr(HTTPStatus.NOT_FOUND), HTTPStatus(404).phrase, HTTPStatus.IM_A_TEAPOT.phrase, HTTPStatus.OK.is_success, HTTPStatus(500).is_server_error, HTTPStatus.CONTENT_TOO_LARGE.value)
+print(int(HTTPStatus.CREATED), HTTPStatus.OK == 200, HTTPStatus.NO_CONTENT.description)
+print(http.HTTPMethod.GET, repr(http.HTTPMethod.POST), http.HTTPMethod("PUT") is http.HTTPMethod.PUT)

@@ -1,0 +1,13 @@
+from urllib.parse import *
+u = urlparse("http://user:pw@Example.com:8080/a/b;p?x=1&y=2#frag")
+print(u, u.hostname, u.port, u.username, u.password, u.geturl())
+print(urlsplit("//host/p?q"), urlsplit("mailto:a@b.c"), urlsplit("/x/y"))
+print(urljoin("http://a/b/c/d;p?q", "../g"), urljoin("http://a/b/c/d", "//x/y"), urljoin("http://a/b", "?z=1"), urljoin("http://a/b/c", "g#s"))
+print(quote("a b/ü?&"), quote("a b", safe=""), quote_plus("a b&c=d"), unquote("a%20b%C3%BC%zz"), unquote_plus("a+b%21"))
+print(urlencode({"a": 1, "b": "x y", "c": [1, 2]}, doseq=True), urlencode([("k", "é")]))
+print(parse_qs("a=1&b=2&a=3&c="), parse_qsl("a=1&b=2&c=", keep_blank_values=True))
+print(urldefrag("http://a/b#c"), urlunparse(("https", "h", "/p", "", "q=1", "f")), urlunsplit(("", "", "x", "", "")))
+print(urlparse(b"http://h/p?q"), u._replace(path="/z").geturl())
+try: urlparse("http://[::1").port
+except ValueError as e: print(e)
+print(urlparse("http://h:99999/").netloc, urlparse("HTTP://H/").scheme)

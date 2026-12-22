@@ -1,5 +1,3 @@
 t100_ffi
 t101_sqlite3
-t103_complex
-t13_net
 t99_gc

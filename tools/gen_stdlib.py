@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
-"""Embed lib/**/*.cpi into src/stdlib_data.c (byte arrays). Package __init__ is also registered under the package name."""
 from pathlib import Path
 
 def main():
     root = Path(__file__).resolve().parent.parent
     lib = root / "lib"
     files = sorted(lib.glob("**/*.cpi"))
-    entries = []  # (name, file_index)
+    entries = []
     for i, f in enumerate(files):
         rel = f.relative_to(lib).with_suffix("").as_posix().replace("/", ".")
         entries.append((rel, i))
@@ -37,7 +36,6 @@ def main():
     lines.append("    if (strcmp(m->name, name) == 0) return m;\n")
     lines.append("  return NULL;\n")
     lines.append("}\n")
-    # helper: is package if any table key is name + "."
     lines.append("\nint cpy2_stdlib_is_package(const char *name) {\n")
     lines.append("  size_t n = strlen(name);\n")
     lines.append("  for (const StdlibModule *m = cpy2_stdlib; m->name; m++) {\n")
@@ -48,7 +46,7 @@ def main():
     lines.append("}\n")
     out = root / "src" / "stdlib_data.c"
     out.write_text("".join(lines))
-    print(f"embedded {len(files)} files, {len(entries)} names -> {out}")
+    print(f"embedded {len(files)} files, {len(entries)} names -> {out.stat().st_size} bytes")
 
 if __name__ == "__main__":
     main()

@@ -1,1 +1,1 @@
-2:1: SyntaxError: invalid syntax
+2:1: SyntaxError: invalid syntax: unexpected 'elif'

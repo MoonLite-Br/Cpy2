@@ -1,38 +1,148 @@
 # Changelog
 
-## 2.0.0-dev.10 (patch: package embed)
-
-- **Fix:** embedded packages (`collections`, `logging`, …): `__init__.cpi` registered under the package name; submodule import tries embed before filesystem
-- `import collections` / `collections.abc` / `asyncio` work without external `lib/`
-
-## 2.0.0-dev.10
-
-- `collections` package + `collections.abc`; `abc.ABCMeta` subclass tracking
-- Builtins `dir`, `aiter`, `anext`; expanded exception hierarchy / errno mapping
-- Fix: `return`/`break`/`continue` in `for`/`while` `else` (wrong block / use-after-free)
-- `signal` and `select` modules; interruptible sleep/select/poll; `__index__` for native ints
-- `codecs` registry, error handlers, incremental/stream APIs
-- 176 tests pass / 5 xfail; 52 stdlib modules embedded
-
-## 2.0.0-dev.9
-
-- pathlib, os/posix, subprocess, shutil, glob, tempfile
-- zlib / gzip / zipfile / tarfile (pure C DEFLATE)
-- 152 tests; 30 modules embedded
-
-## 2.0.0-dev.8
-
-- hashlib / hmac (pure C, no OpenSSL)
-
-## 2.0.0-dev.7
-
-- struct / binascii / base64; int.to_bytes / from_bytes
-
-## 2.0.0-dev.6
-
-- Embedded stdlib pipeline (`tools/gen_stdlib.py` → `src/stdlib_data.c`)
-- Regex engine (`_re` + `lib/re.cpi`)
-
 ## 2.0.0-dev
 
-- Phase 0+ interpreter core (VM, compiler, modules)
+- Android/bionic: `pwd.getpwall()` probes uids because bionic has no `getpwent()` (build fix).
+- Networking: native `_socket` (BSD socket calls on file descriptors) with `lib/socket.cpi` (`socket` class with
+  timeouts and non-blocking mode, `makefile`, `accept`, `create_connection`, `create_server`, `socketpair`,
+  `getaddrinfo` and friends, address-family and socket-kind enums, `gaierror`); `http` (`HTTPStatus`, `HTTPMethod`),
+  `http.client` (plain HTTP/1.1, chunked bodies), `urllib.parse`, `urllib.error`, `urllib.response`,
+  `urllib.request` (`urlopen`, `Request`, redirects, `file:`). There is no TLS: `https` URLs raise `URLError`.
+  `sys.executable`; `enum` functional API accepts a mapping; `namedtuple` repr uses the subclass name;
+  the parser's internal `accept` was renamed (it shadowed libc `accept`). t13 is no longer an expected failure.
+- Complex numbers: the `3j` literal and the `complex` type (`lib/_complex.cpi`, loaded on first use: arithmetic,
+  CPython repr/hash/format, string parsing) and `cmath` (all functions, CPython's algorithms and branch cuts);
+  `int.conjugate`/`float.conjugate`. t103 is no longer an expected failure.
+- `pwd` and `grp` (native `_pwd`/`_grp` plus named-tuple wrappers): `getpwnam`, `getpwuid`, `getpwall`, `getgrnam`,
+  `getgrgid`, `getgrall`, `struct_passwd`, `struct_group`.
+- Diagnostics: tracebacks collapse runs of identical frames (`[Previous line repeated N more times]`, a
+  RecursionError traceback went from ~59 KB to 350 bytes) and cut long source lines and messages; `NameError`
+  shortens very long identifiers; syntax errors escape control and invalid bytes, show a window around the caret and
+  count columns in characters; an unclosed bracket is reported at the bracket (`'[' was never closed`);
+  "invalid syntax" now says what was found and, where known, what was expected.
+- Command line: `cpy2 -c CODE`, `--` ends options, unknown options are an error, the message for an unreadable file
+  gives the reason (missing, permission, is a directory), a directory is no longer run silently, a NUL byte in the
+  source is a SyntaxError. Exit status: 0 ok, 1 uncaught exception, 2 command line or file error, 3 syntax error,
+  130 KeyboardInterrupt; `SystemExit` keeps its own code.
+- `re`: `RegexFlag` (an `IntFlag` with CPython's repr) and `Scanner`. `json` is now a package with `json.decoder`,
+  `json.encoder`, `json.scanner` and `json.detect_encoding`.
+- `random` is now native `_random` plus `lib/random.cpi`: independent `Random` instances (own state, subclassable,
+  `getstate`/`setstate` in CPython's format), `SystemRandom`, `randbytes`, `triangular`, `normalvariate`,
+  `lognormvariate`, `expovariate`, `vonmisesvariate`, `gammavariate`, `betavariate`, `paretovariate`,
+  `weibullvariate`, `binomialvariate`; seeded int sequences match CPython.
+- `math` is now `_math` (native) plus `lib/math.cpi` (`prod`, `sumprod`); added `acosh`, `asinh`, `atanh`, `cbrt`, `erf`,
+  `erfc`, `exp2`, `expm1`, `log1p`, `gamma`/`lgamma` (CPython's Lanczos implementation), `remainder`, `fma`, `ulp`,
+  `nextafter`, `fsum` (exact), `dist`.
+- `functools`: `partialmethod`, `cached_property`, `singledispatch`, `singledispatchmethod`, `recursive_repr`,
+  `partial` flattening and CPython's repr; `operator`: in-place functions, `matmul`, `call`, `indexOf`,
+  `length_hint`; `itertools.batched`; `int`/`float` `real`/`imag`/`numerator`/`denominator`.
+- Fixed `itertools.islice` reading one element past `stop`.
+- `collections` is now a package: `collections.abc` (full ABC set with registration of the built-in types) plus
+  `ChainMap`, `UserDict`, `UserList`, `UserString`. `abc.ABCMeta` tracks subclasses itself.
+- Builtins `dir`, `aiter`, `anext`; the `Warning` family, `ConnectionError` family, `BlockingIOError`,
+  `ChildProcessError`, `InterruptedError`, `ProcessLookupError`, `BufferError`, `FloatingPointError`, `SystemError`,
+  `TabError`, `UnicodeTranslateError`; OS errors map `errno` to those subclasses. `dict(obj)` uses `keys()` and
+  `__getitem__` of mapping-like objects.
+- Fixed: `return`/`break`/`continue` in the `else` clause of a `for`/`while` was compiled inside the loop's own
+  block (popping the iterator twice: use-after-free; `break` in an inner loop's `else` bound to the wrong loop).
+- `signal` (`signal`, `getsignal`, `raise_signal`, `alarm`, `pause`, `setitimer`/`getitimer`, `siginterrupt`,
+  `set_wakeup_fd`, `pthread_sigmask`, `sigpending`, `Signals`/`Handlers`/`Sigmasks` enums) and `select`
+  (`select`, `poll`, `POLL*`). The C handler only records the signal; Python handlers run between instructions
+  (calls, jumps, loop steps) and after an interrupted `time.sleep`/`select`/`poll`, which then resume. SIGINT keeps the
+  operating system default until a handler is installed (`signal.default_int_handler` raises `KeyboardInterrupt`).
+  Native functions taking integers now accept objects with `__index__` (e.g. `IntEnum` members).
+- `codecs`: registry (`register`, `lookup`, `CodecInfo`), error handlers (`strict`, `ignore`, `replace`,
+  `backslashreplace`, `xmlcharrefreplace`, `register_error`), incremental and stream codecs, `codecs.open`,
+  `EncodedFile`, single-byte charmap codecs (cp437/850/866/1250-1254/1256, koi8-r/u, iso8859-2/5/7/9/15, mac-roman;
+  tables generated by `tools/gen_charmaps.py`), `hex`/`base64`/`zlib`/`rot13`/`unicode_escape` codecs.
+  `str.encode`, `bytes.decode`, `str(bytes, encoding)` and `open(..., encoding=, errors=)` use them for anything the
+  built-in utf-8/16/32, ascii and latin-1 do not cover. Not supported: `surrogateescape`, `surrogatepass`,
+  `namereplace`, and `+` modes with a non-UTF-8 encoding.
+- `UnicodeEncodeError`/`UnicodeDecodeError` carry `encoding`, `object`, `start`, `end`, `reason` and CPython's messages
+  (including `characters in position a-b` for runs).
+- `weakref` (`ref`, `proxy`, `WeakMethod`, `WeakSet`, `WeakKeyDictionary`, `WeakValueDictionary`, `finalize`,
+  `getweakrefcount`, `getweakrefs`) on a native registry: references clear and callbacks run the moment the target is
+  released. Instances, functions, classes, modules and sets are referenceable; `ReferenceError` added. `finalize` does
+  not run at exit (no `atexit` yet).
+- `logging` (levels, `LogRecord`, `Formatter` with `%`/`{`/`$` styles, filters, `StreamHandler`, `FileHandler`,
+  `NullHandler`, logger hierarchy, `LoggerAdapter`, `basicConfig`, `disable`, `shutdown`) and `logging.handlers`
+  (`RotatingFileHandler`, `MemoryHandler`, `BufferingHandler`, `QueueHandler`); caller info (`funcName`, `lineno`)
+  comes from the new `sys._callstack()`. Also `traceback`, a single-thread `threading` stand-in and `string.Formatter`.
+- `textwrap` (`wrap`, `fill`, `shorten`, `dedent`, `indent`, `TextWrapper`) and `argparse` (positionals/optionals, `nargs`,
+  all standard actions, groups, mutually exclusive groups, subparsers, parents, abbreviations, `fromfile_prefix_chars`,
+  `parse_known_args`, `parse_intermixed_args`, help/usage formatting identical to CPython 3.13).
+- `str.translate`, `str.maketrans`; `SystemExit.code`.
+- `time`: native `_time` primitives (`localtime`, `gmtime`, `mktime`, `strftime`, timezone info) plus `lib/time.cpi` with
+  `struct_time`, `asctime`, `ctime`, `strptime` (C locale), `timezone`/`altzone`/`daylight`/`tzname`/`tzset`.
+- `datetime`: `date`, `time`, `datetime`, `timedelta`, `timezone`, `tzinfo`, ISO 8601 parsing/formatting, `strftime`/
+  `strptime`, aware arithmetic, local-time conversion with DST `fold`. Output matches CPython in UTC, Asia/Ho_Chi_Minh,
+  America/New_York, Europe/London and Australia/Lord_Howe.
+- `float.as_integer_ratio`, `int.as_integer_ratio`, `math.frexp`, `math.ldexp`, `math.modf`.
+- `typing`: `Any`, `Optional`, `Union`, `List`/`Dict`/`Set`/`Tuple`/... aliases, `Callable`, `Literal`, `ClassVar`, `Final`,
+  `Annotated`, `TypeVar`, `Generic`, `Protocol` + `runtime_checkable`, `NamedTuple` (class and functional form),
+  `TypedDict`, `NewType`, `cast`, `overload`, `get_origin`, `get_args`, `get_type_hints` (plain names only; there is no
+  `eval`). Hints are not checked.
+- `int | str` and `int | None` build union types; functions record `__annotations__` (parameters and `return`);
+  builtin `globals()`; `import builtins`; native classes report `__module__ == 'builtins'` and `__qualname__`.
+- `dataclasses`: `dataclass` (`init`, `repr`, `eq`, `order`, `unsafe_hash`, `frozen`, `kw_only`, `match_args`; `slots` is
+  accepted and ignored), `field`, `fields`, `asdict`, `astuple`, `replace`, `make_dataclass`, `is_dataclass`, `InitVar`,
+  `KW_ONLY`, `MISSING`, `FrozenInstanceError`, `__post_init__`; constructor errors use CPython's wording.
+- Class bodies record annotations in `__annotations__`; `type(name, bases, ns)` sets `__qualname__`.
+  (`list[int]`-style annotations are still the bare class.)
+- `docs/bug_will_fix_later.md`: known error-reporting/CLI/parser issues scheduled for later.
+- `enum`: `Enum`, `IntEnum`, `StrEnum`, `Flag`, `IntFlag`, `auto`, `unique`, aliases, functional API, `_missing_`,
+  tuple values with `__init__`, member/class protocol (`len`, iteration, `in`, `[]`, `__members__`).
+  Limits: no `str`/`int` mixin bases (`IntEnum`/`StrEnum` emulate them), `auto()` cannot be combined in the class body.
+- Classes have `__qualname__`; `__index__` is honoured by list/tuple/str/bytes indexing and `%d`/`%x`; `==`/`<` etc.
+  reach a user `__eq__`/`__lt__` when the other operand is a number or `None`; metaclass `__setattr__`/`__delattr__`.
+- `abc` (`ABCMeta`, `ABC`, `abstractmethod`, `register`, CPython's instantiation errors), `contextlib` (`contextmanager`,
+  `ContextDecorator`, `closing`, `suppress`, `redirect_stdout/stderr`, `nullcontext`, `chdir`, `ExitStack`), `copy`
+  (`copy`, `deepcopy` with memo, `__copy__`/`__deepcopy__`/`__reduce__`-free object copying) and `types`
+  (`FunctionType`, `ModuleType`, `SimpleNamespace`, `MappingProxyType`, `new_class`, ...).
+- `print()` writes to the current `sys.stdout` (so `redirect_stdout` and user replacements work); instances of
+  `list`/`dict`/... subclasses expose `__dict__`.
+- Metaclasses: `class A(metaclass=M, key=value)`, metaclass `__new__`/`__init__`/`__call__`, dunders and properties
+  on the metaclass (`__iter__`, `__len__`, `__getitem__`, `__contains__`, `__repr__`, ...), `__instancecheck__`/
+  `__subclasscheck__`, `type.__call__`, `type.__prepare__`, `super()` inside metaclass methods, metaclass inheritance.
+- `__init_subclass__` (with keyword arguments), `__set_name__`, user-defined descriptors (`__get__`/`__set__`/
+  `__delete__`), `__class_getitem__`, `instance.__dict__`, `vars()`, `sys.exc_info()`.
+  `list[int]`-style subscripts of builtin classes return the class itself (annotations only).
+- Function attributes (`f.x = 1`, `f.__dict__`, writable `__name__`/`__qualname__`/`__doc__`/`__module__`), docstrings
+  for modules, classes and functions (`__doc__`), and a real `functools.wraps`/`update_wrapper`.
+- `json`: `loads`/`load`/`dumps`/`dump`, `JSONEncoder`/`JSONDecoder` with hooks, `indent`, `separators`, `sort_keys`,
+  `ensure_ascii`, `allow_nan`, `skipkeys`, bytes input with encoding detection, `JSONDecodeError` with CPython's messages.
+  Pure `.cpi` implementation (about 5 MB/s); a native accelerator is on the backlog.
+- Codecs `utf-16`, `utf-16-le/be`, `utf-32`, `utf-32-le/be`, `utf-8-sig` for `str.encode`/`bytes.decode`.
+- `int.__repr__`, `float.__repr__`, `str.__repr__`, `str.__str__` and friends are real methods; `SomeClass.__class__`.
+- `gzip` (multi-member, text mode, CRC/length checks), `zipfile` (stored/deflated, read/write/append, `mkdir`,
+  `open(..., 'w')`, extraction that drops `..` and absolute parts; no ZIP64, no encryption) and `tarfile` (ustar, GNU
+  long names, PAX headers, hard/symbolic links, gzip, append mode, extraction filters `fully_trusted`/`tar`/`data`;
+  default filter is `data`; no bzip2/xz). `shutil.make_archive`/`unpack_archive` for zip, tar, gztar.
+- File objects gained `truncate`, `fileno`, `seekable`; `int()` and `float()` accept bytes.
+- `subprocess` (`Popen`, `run`, `call`, `check_call`, `check_output`, `getoutput`, `getstatusoutput`, `communicate` with input and timeout, `PIPE`/`STDOUT`/`DEVNULL`, `CompletedProcess`, `CalledProcessError`, `TimeoutExpired`) over native `posix.spawn` (fork/exec with an error pipe, so exec failures raise `FileNotFoundError`/`PermissionError`), `posix.waitpid` and `posix.poll`. Not supported: `preexec_fn`, `pass_fds`, `user`/`group`/`umask`.
+- `pathlib` (`PurePath`, `PurePosixPath`, `Path`, `PosixPath`): joins, parts, suffixes, `relative_to(walk_up=)`, `match`, `glob`/`rglob`, `walk`, read/write helpers, `touch`, `mkdir`, rename/replace, symlinks, `as_uri`. `open()` accepts any `os.PathLike`.
+- Fix: use-after-free of the path in `posix` error reporting (found by ASan).
+- Filesystem stack: native `posix` module (stat, scandir, symlinks, utimensat, fd I/O, pipes, statvfs, environment),
+  and in `lib/`: `os` (stat_result, DirEntry/scandir, walk, makedirs, environ that writes through), `os.path`
+  (`posixpath`), `stat`, `errno`, `io` (BytesIO, StringIO), `fnmatch`, `glob`, `tempfile`, `shutil`.
+- Builtin types answer operator dunders (`(1).__add__`, `'a'.__len__`, `[].__contains__`, ...).
+- `print(file=obj)` works with any object that has `write()`.
+- `zlib`: dependency-free DEFLATE (`src/zdeflate.c`, structured after zlib's levels 1-9, strategies, window and memory
+  levels) and inflate (`src/zinflate.c`) with zlib, raw, gzip and auto-detected framing; `compress`, `decompress`,
+  `compressobj`, `decompressobj`, `crc32`, `adler32`. Limits: `compressobj` emits data at `flush()`, preset
+  dictionaries (`zdict`) are not supported, level 0 uses 65535-byte stored blocks.
+- `hashlib` (md5, sha1, sha2, sha3, shake, blake2b/s with key/salt/person, `pbkdf2_hmac`) and `hmac`, all in
+  dependency-free C (`src/hashes.c`); `str.isascii`; `object.__new__`.
+- `struct` (all formats, native/standard sizes and alignment, `Struct`, `pack_into`, `iter_unpack`), `binascii` and
+  `base64` (b16/b32/b32hex/b64/a85/b85/z85) in `lib/`; native `_fp` for half/single/double packing.
+- `int.to_bytes` / `int.from_bytes` (any size, signed or unsigned).
+- `re` module: backtracking regex engine (`src/regex.c`), native binding `_re`, public API in `lib/re.cpi`.
+  CPython-compatible syntax errors, groups, backreferences, lookaround, atomic groups, possessive and lazy
+  repeats, conditionals, flags. Recursion depth is bounded by a 3 MB stack budget (`RecursionError`).
+- `\d` and `str.isdigit` recognise Unicode decimal digits; `str.isidentifier`.
+- async: `async for`, `async with`, async generators and comprehensions, `StopAsyncIteration`.
+- async/await coroutines and `asyncio` (`lib/asyncio.cpi`); `__qualname__` in call-error messages.
+- `frozenset`, set ordering operators, `dict |`, `dict.fromkeys`; stdlib in `lib/`: collections, itertools,
+  functools, operator, heapq, bisect, string.
+- Subclassing `list`, `tuple`, `dict` and `set`.
+- Phase 0: specification draft, repository and CI scaffolding, test backlog migrated from Cpy 1.14.

@@ -1,0 +1,54 @@
+import random
+
+r = random.Random(42)
+print(r.random(), r.randint(1, 100), r.getrandbits(40), r.randrange(0, 50, 5))
+print(random.Random(42).random())
+random.seed(7)
+g = random.random()
+print(g, random.Random(7).random())
+
+s = r.getstate()
+a = [r.random() for _ in range(3)]
+r.setstate(s)
+print(a == [r.random() for _ in range(3)])
+print(s[0], len(s[1]))
+
+print(r.gauss(0, 1), r.normalvariate(0, 1), r.lognormvariate(0, 1), r.expovariate(2), r.triangular(0, 10, 3))
+print(r.gammavariate(2.5, 1.5), r.gammavariate(0.5, 2), r.betavariate(2, 3), r.paretovariate(3))
+print(r.weibullvariate(1, 2), r.vonmisesvariate(1, 2))
+print(r.binomialvariate(10, 0.3), r.binomialvariate(100, 0.4), r.binomialvariate(1000, 0.7))
+print(r.randbytes(5), r.sample(range(100), 5), r.choices("abc", k=4), r.choice([1, 2, 3]))
+l = list(range(10))
+r.shuffle(l)
+print(l)
+
+# instances are independent of each other and of the module-level generator
+a, b = random.Random(1), random.Random(1)
+a.random()
+print(a.random() == b.random(), b.random() == random.Random(1).random())
+random.seed(5)
+x = random.random()
+y = random.Random(9).random()
+random.seed(5)
+print(x == random.random())
+
+print(random.gammavariate(2, 2) > 0, len(random.randbytes(3)))
+sr = random.SystemRandom()
+print(0 <= sr.random() < 1, 1 <= sr.randint(1, 6) <= 6, len(sr.sample(range(10), 3)))
+try:
+    sr.getstate()
+except NotImplementedError as e:
+    print("NotImplementedError")
+
+
+class Half(random.Random):
+    def random(self):
+        return 0.5
+
+
+print(Half().triangular(0, 1), Half().expovariate(1.0))
+for bad in (lambda: r.gammavariate(0, 1), lambda: r.binomialvariate(-1), lambda: r.binomialvariate(5, 2)):
+    try:
+        bad()
+    except ValueError as e:
+        print("ValueError", e)

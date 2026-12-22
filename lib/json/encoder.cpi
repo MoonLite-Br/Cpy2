@@ -1,0 +1,5 @@
+"""json.encoder - JSON encoder (implemented in the json package)."""
+
+from json import JSONEncoder, encode_basestring, encode_basestring_ascii, py_encode_basestring, py_encode_basestring_ascii
+
+__all__ = ['JSONEncoder']

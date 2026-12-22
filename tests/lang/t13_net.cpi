@@ -1,6 +1,6 @@
-import socket
 import json
-import urllib
+import socket
+from urllib import error, request
 
 # constants and basic object shape (no live network needed for these)
 print(socket.AF_INET > 0, socket.SOCK_STREAM > 0)
@@ -10,7 +10,7 @@ s.settimeout(2)
 print(s.gettimeout())
 s.close()
 try:
-    s.send("x")
+    s.send(b"x")
 except OSError as e:
     print("closed socket error:", type(e).__name__)
 
@@ -19,10 +19,10 @@ try:
 except ConnectionRefusedError as e:
     print("refused:", type(e).__name__)
 
-# hermetic: nothing listens on 127.0.0.1:1, so this fails the same way with or without OpenSSL
+# hermetic: nothing listens on 127.0.0.1:1, so this fails the same way with or without TLS support
 try:
-    urllib.get("https://127.0.0.1:1/")
-except urllib.URLError as e:
+    request.urlopen("https://127.0.0.1:1/")
+except error.URLError as e:
     print("https blocked as expected")
 
 print(json.dumps({"b": 2, "a": 1}, sort_keys=True))

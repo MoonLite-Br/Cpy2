@@ -1,0 +1,10 @@
+ParseResult(scheme='http', netloc='user:pw@Example.com:8080', path='/a/b', params='p', query='x=1&y=2', fragment='frag') example.com 8080 user pw http://user:pw@Example.com:8080/a/b;p?x=1&y=2#frag
+SplitResult(scheme='', netloc='host', path='/p', query='q', fragment='') SplitResult(scheme='mailto', netloc='', path='a@b.c', query='', fragment='') SplitResult(scheme='', netloc='', path='/x/y', query='', fragment='')
+http://a/b/g http://x/y http://a/b?z=1 http://a/b/g#s
+a%20b/%C3%BC%3F%26 a%20b a+b%26c%3Dd a bü%zz a b!
+a=1&b=x+y&c=1&c=2 k=%C3%A9
+{'a': ['1', '3'], 'b': ['2']} [('a', '1'), ('b', '2'), ('c', '')]
+DefragResult(url='http://a/b', fragment='c') https://h/p?q=1#f x
+ParseResultBytes(scheme=b'http', netloc=b'h', path=b'/p', params=b'', query=b'q', fragment=b'') http://user:pw@Example.com:8080/z;p?x=1&y=2#frag
+Invalid IPv6 URL
+h:99999 http

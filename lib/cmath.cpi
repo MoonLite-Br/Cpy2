@@ -1,0 +1,248 @@
+"""cmath - mathematical functions for complex numbers (CPython's algorithms)."""
+
+import math as _m
+from _complex import complex as _complex
+
+pi = _m.pi
+e = _m.e
+tau = _m.tau
+inf = _m.inf
+nan = _m.nan
+infj = _complex(0.0, _m.inf)
+nanj = _complex(0.0, _m.nan)
+
+_LARGE = 1.7976931348623157e308 / 4.0
+_LOG_LARGE = _m.log(_LARGE) + _m.log(2.0)
+_DBL_MIN = 2.2250738585072014e-308
+
+
+def _c(z):
+    if isinstance(z, _complex):
+        return z.real, z.imag
+    if hasattr(type(z), "__complex__"):
+        w = z.__complex__()
+        return w.real, w.imag
+    try:
+        return float(z), 0.0
+    except TypeError:
+        raise TypeError("must be real number, not %s" % type(z).__name__) from None
+
+
+def _sqrt(x, y):
+    if x == 0.0 and y == 0.0:
+        return 0.0, y
+    ax = abs(x)
+    ay = abs(y)
+    if ax < _DBL_MIN and ay < _DBL_MIN:
+        ax = _m.ldexp(ax, 53)
+        s = _m.ldexp(_m.sqrt(ax + _m.hypot(ax, _m.ldexp(ay, 53))), -27)
+    else:
+        ax /= 8.0
+        s = 2.0 * _m.sqrt(ax + _m.hypot(ax, ay / 8.0))
+    d = ay / (2.0 * s)
+    if x >= 0.0:
+        return s, _m.copysign(d, y)
+    return d, _m.copysign(s, y)
+
+
+def _sinh(x, y):
+    return _m.cos(y) * _m.sinh(x), _m.sin(y) * _m.cosh(x)
+
+
+def _cosh(x, y):
+    return _m.cos(y) * _m.cosh(x), _m.sin(y) * _m.sinh(x)
+
+
+def _tanh(x, y):
+    if abs(x) > _LOG_LARGE:
+        return _m.copysign(1.0, x), 4.0 * _m.sin(y) * _m.cos(y) * _m.exp(-2.0 * abs(x))
+    tx = _m.tanh(x)
+    ty = _m.tan(y)
+    cx = 1.0 / _m.cosh(x)
+    txty = tx * ty
+    denom = 1.0 + txty * txty
+    return tx * (1.0 + ty * ty) / denom, ((ty / denom) * cx) * cx
+
+
+def _asinh(x, y):
+    s1 = _sqrt(1.0 + y, -x)
+    s2 = _sqrt(1.0 - y, x)
+    return _m.asinh(s1[0] * s2[1] - s2[0] * s1[1]), _m.atan2(y, s1[0] * s2[0] - s1[1] * s2[1])
+
+
+def _atanh(x, y):
+    if x < 0.0:
+        r = _atanh(-x, -y)
+        return -r[0], -r[1]
+    ay = abs(y)
+    if x > _LARGE or ay > _LARGE:
+        h = _m.hypot(x / 2.0, y / 2.0)
+        return (x / 4.0) / h / h, _m.copysign(pi / 2.0, y)
+    if x == 1.0 and ay < 1.0:
+        return -_m.log(_m.sqrt(ay) / _m.sqrt(_m.hypot(ay, 2.0))), _m.copysign(_m.atan2(2.0, -ay) / 2.0, y)
+    return (_m.log1p(4.0 * x / ((1.0 - x) * (1.0 - x) + ay * ay)) / 4.0,
+            -_m.atan2(-2.0 * y, (1.0 - x) * (1.0 + x) - ay * ay) / 2.0)
+
+
+def _wrap(pair):
+    return _complex(pair[0], pair[1])
+
+
+def _check(pair):
+    if _m.isinf(pair[0]) or _m.isinf(pair[1]):
+        raise OverflowError("math range error")
+    return pair
+
+
+def sqrt(z):
+    return _wrap(_sqrt(*_c(z)))
+
+
+def exp(z):
+    x, y = _c(z)
+    l = _m.exp(x)
+    if _m.isinf(l):
+        raise OverflowError("math range error")
+    return _wrap((l * _m.cos(y), l * _m.sin(y)))
+
+
+def _log(x, y):
+    ax = abs(x)
+    ay = abs(y)
+    if x == 0.0 and y == 0.0:
+        raise ValueError("math domain error")
+    h = _m.hypot(ax, ay)
+    if 0.71 <= h <= 1.73:
+        am = max(ax, ay)
+        an = min(ax, ay)
+        re = _m.log1p((am - 1.0) * (am + 1.0) + an * an) / 2.0
+    else:
+        re = _m.log(h)
+    return re, _m.atan2(y, x)
+
+
+def log(z, base=None):
+    r = _log(*_c(z))
+    if base is not None:
+        b = _log(*_c(base))
+        return _complex(r[0], r[1]) / _complex(b[0], b[1])
+    return _wrap(r)
+
+
+def log10(z):
+    r = _log(*_c(z))
+    k = 1.0 / _m.log(10.0)
+    return _complex(r[0] * k, r[1] * k)
+
+
+def sinh(z):
+    return _wrap(_check(_sinh(*_c(z))))
+
+
+def cosh(z):
+    return _wrap(_check(_cosh(*_c(z))))
+
+
+def tanh(z):
+    return _wrap(_tanh(*_c(z)))
+
+
+def sin(z):
+    x, y = _c(z)
+    s = _sinh(-y, x)
+    return _wrap(_check((s[1], -s[0])))
+
+
+def cos(z):
+    x, y = _c(z)
+    return _wrap(_check(_cosh(-y, x)))
+
+
+def tan(z):
+    x, y = _c(z)
+    s = _tanh(-y, x)
+    return _wrap((s[1], -s[0]))
+
+
+def asin(z):
+    x, y = _c(z)
+    s1 = _sqrt(1.0 - x, -y)
+    s2 = _sqrt(1.0 + x, y)
+    return _complex(_m.atan2(x, s1[0] * s2[0] - s1[1] * s2[1]), _m.asinh(s1[0] * s2[1] - s2[0] * s1[1]))
+
+
+def acos(z):
+    x, y = _c(z)
+    s1 = _sqrt(1.0 - x, -y)
+    s2 = _sqrt(1.0 + x, y)
+    return _complex(2.0 * _m.atan2(s1[0], s2[0]), _m.asinh(s2[0] * s1[1] - s2[1] * s1[0]))
+
+
+def atan(z):
+    x, y = _c(z)
+    s = _atanh(-y, x)
+    return _complex(s[1], -s[0])
+
+
+def asinh(z):
+    return _wrap(_asinh(*_c(z)))
+
+
+def acosh(z):
+    x, y = _c(z)
+    s1 = _sqrt(x - 1.0, y)
+    s2 = _sqrt(x + 1.0, y)
+    return _complex(_m.asinh(s1[0] * s2[0] + s1[1] * s2[1]), 2.0 * _m.atan2(s1[1], s2[0]))
+
+
+def atanh(z):
+    return _wrap(_atanh(*_c(z)))
+
+
+def phase(z):
+    x, y = _c(z)
+    return _m.atan2(y, x)
+
+
+def polar(z):
+    x, y = _c(z)
+    r = _m.hypot(x, y)
+    if _m.isinf(r) and _m.isfinite(x) and _m.isfinite(y):
+        raise OverflowError("absolute value too large")
+    return r, _m.atan2(y, x)
+
+
+def rect(r, phi):
+    r = float(r)
+    phi = float(phi)
+    if phi == 0.0 and _m.isfinite(r):
+        return _complex(r, phi)
+    return _complex(r * _m.cos(phi), r * _m.sin(phi))
+
+
+def isfinite(z):
+    x, y = _c(z)
+    return _m.isfinite(x) and _m.isfinite(y)
+
+
+def isinf(z):
+    x, y = _c(z)
+    return _m.isinf(x) or _m.isinf(y)
+
+
+def isnan(z):
+    x, y = _c(z)
+    return _m.isnan(x) or _m.isnan(y)
+
+
+def isclose(a, b, *, rel_tol=1e-09, abs_tol=0.0):
+    if rel_tol < 0.0 or abs_tol < 0.0:
+        raise ValueError("tolerances must be non-negative")
+    ax, ay = _c(a)
+    bx, by = _c(b)
+    if ax == bx and ay == by:
+        return True
+    if isinf(a) or isinf(b):
+        return False
+    diff = _m.hypot(ax - bx, ay - by)
+    return diff <= rel_tol * _m.hypot(bx, by) or diff <= rel_tol * _m.hypot(ax, ay) or diff <= abs_tol

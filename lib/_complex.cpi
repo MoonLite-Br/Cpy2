@@ -1,0 +1,352 @@
+"""_complex - the built-in complex type, written in Python.  The name `complex` and the literal `3j` reach it
+through a lazy lookup in the interpreter (see lookup_global in vm.c)."""
+
+import math as _m
+
+_HASH_IMAG = 1000003
+_MASK = (1 << 64) - 1
+
+
+def _float_repr(x):
+    r = repr(x)
+    return r[:-2] if r.endswith(".0") else r
+
+
+def _to_float(x, what):
+    if isinstance(x, float):
+        return x
+    if isinstance(x, (int, bool)):
+        return float(x)
+    if hasattr(type(x), "__float__"):
+        return x.__float__()
+    if hasattr(type(x), "__index__"):
+        return float(x.__index__())
+    raise TypeError("complex() %s must be a real number, not %s" % (what, type(x).__name__))
+
+
+def _parse(s):
+    t = s.strip()
+    if t.startswith("(") and t.endswith(")"):
+        t = t[1:-1].strip()
+    bad = ValueError("complex() arg is a malformed string")
+    if not t or " " in t:
+        raise bad
+    try:
+        if t[-1] in "jJ":
+            body = t[:-1]
+            pos = -1
+            for i in range(len(body) - 1, 0, -1):
+                if body[i] in "+-" and body[i - 1] not in "eE":
+                    pos = i
+                    break
+            if pos < 0:
+                real, imag = "0", body
+            else:
+                real, imag = body[:pos], body[pos:]
+            if imag in ("", "+"):
+                imag = "1"
+            elif imag == "-":
+                imag = "-1"
+            return float(real), float(imag)
+        return float(t), 0.0
+    except ValueError:
+        raise bad from None
+
+
+class complex:
+    """complex(real=0, imag=0): a complex number."""
+
+    def __new__(cls, real=0, imag=None):
+        if imag is None and cls is complex and type(real) is complex:
+            return real
+        self = object.__new__(cls)
+        if isinstance(real, str):
+            if imag is not None:
+                raise TypeError("complex() can't take second arg if first is a string")
+            re, im = _parse(real)
+        else:
+            if imag is not None and isinstance(imag, str):
+                raise TypeError("complex() second arg can't be a string")
+            re, im = 0.0, None
+            if hasattr(type(real), "__complex__") and not isinstance(real, complex):
+                real = real.__complex__()
+                if not isinstance(real, complex):
+                    raise TypeError("__complex__ returned non-complex (type %s)" % type(real).__name__)
+            if isinstance(real, complex):
+                re, im = real._re, real._im
+            else:
+                re = _to_float(real, "real part")
+            if imag is not None:
+                if isinstance(imag, complex):
+                    re -= imag._im
+                    im = imag._re if im is None else im + imag._re
+                elif im is None:
+                    im = _to_float(imag, "imaginary part")
+                else:
+                    im += _to_float(imag, "imaginary part")
+            if im is None:
+                im = 0.0
+        d = self.__dict__
+        d["_re"] = re
+        d["_im"] = im
+        return self
+
+    def __setattr__(self, name, value):
+        raise AttributeError("readonly attribute")
+
+    def __delattr__(self, name):
+        raise AttributeError("readonly attribute")
+
+    @property
+    def real(self):
+        return self._re
+
+    @property
+    def imag(self):
+        return self._im
+
+    def conjugate(self):
+        return complex(self._re, -self._im)
+
+    def __complex__(self):
+        return self
+
+    def __getnewargs__(self):
+        return (self._re, self._im)
+
+    def __repr__(self):
+        re, im = self._re, self._im
+        sign = "-" if _m.copysign(1.0, im) < 0 else "+"
+        if re == 0.0 and _m.copysign(1.0, re) > 0:
+            return _float_repr(im) + "j"
+        ims = _float_repr(im)
+        if ims.startswith("-"):
+            ims = ims[1:]
+        return "(" + _float_repr(re) + sign + ims + "j)"
+
+    __str__ = __repr__
+
+    def __format__(self, spec):
+        if not spec:
+            return repr(self)
+        import re as _re_mod
+        m = _re_mod.match(r"^(?:(.)?([<>^]))?([-+ ]?)(#?)(0?)(\d*)([,_]?)((?:\.\d+)?)([eEfFgGn%]?)$", spec)
+        if m is None:
+            raise ValueError("Invalid format specifier '%s' for object of type 'complex'" % spec)
+        fill, align, sign, alt, zero, width, grp, prec, typ = m.groups()
+        if zero:
+            raise ValueError("Zero padding is not allowed in complex format specifier")
+        if typ == "%" or typ == "n":
+            raise ValueError("Cannot specify '%s' with complex" % typ)
+        body = alt + grp + prec
+        omit_real = False
+        paren = not typ
+        if not typ:
+            if not prec:
+                typ = "r"
+            else:
+                typ = "g"
+            omit_real = self._re == 0.0 and _m.copysign(1.0, self._re) > 0
+        parts = []
+        for value, sgn in ((self._re, sign), (self._im, "+")):
+            if typ == "r":
+                text = _float_repr(value)
+                if sgn == "+" and not text.startswith("-"):
+                    text = "+" + text
+                elif sgn == " " and not text.startswith("-"):
+                    text = " " + text
+            else:
+                text = format(value, sgn + body + typ)
+            parts.append(text)
+        if omit_real:
+            out = parts[1].lstrip("+") + "j" if sign != "+" else parts[1] + "j"
+            if sign == " " and not out.startswith("-"):
+                out = " " + out
+        else:
+            out = parts[0] + parts[1] + "j"
+            if paren:
+                out = "(" + out + ")"
+        w = int(width) if width else 0
+        if len(out) < w:
+            a = align or ">"
+            f = fill or " "
+            pad = w - len(out)
+            if a == "<":
+                out = out + f * pad
+            elif a == ">":
+                out = f * pad + out
+            else:
+                out = f * (pad // 2) + out + f * (pad - pad // 2)
+        return out
+
+    def __hash__(self):
+        h = (hash(self._re) + _HASH_IMAG * hash(self._im)) & _MASK
+        if h >= 1 << 63:
+            h -= 1 << 64
+        return -2 if h == -1 else h
+
+    def __bool__(self):
+        return self._re != 0.0 or self._im != 0.0
+
+    def __eq__(self, other):
+        if isinstance(other, complex):
+            return self._re == other._re and self._im == other._im
+        if isinstance(other, (int, float)):
+            return self._im == 0.0 and self._re == other
+        return NotImplemented
+
+    def __ne__(self, other):
+        r = self.__eq__(other)
+        return r if r is NotImplemented else not r
+
+    def __neg__(self):
+        return complex(-self._re, -self._im)
+
+    def __pos__(self):
+        return self
+
+    def __abs__(self):
+        r = _m.hypot(self._re, self._im)
+        if _m.isinf(r) and _m.isfinite(self._re) and _m.isfinite(self._im):
+            raise OverflowError("absolute value too large")
+        return r
+
+    @staticmethod
+    def _coerce(other):
+        if isinstance(other, complex):
+            return other._re, other._im
+        if isinstance(other, bool):
+            return float(other), 0.0
+        if isinstance(other, (int, float)):
+            try:
+                return float(other), 0.0
+            except OverflowError:
+                raise OverflowError("int too large to convert to float") from None
+        return None
+
+    def __add__(self, other):
+        o = complex._coerce(other)
+        if o is None:
+            return NotImplemented
+        return complex(self._re + o[0], self._im + o[1])
+
+    __radd__ = __add__
+
+    def __sub__(self, other):
+        o = complex._coerce(other)
+        if o is None:
+            return NotImplemented
+        return complex(self._re - o[0], self._im - o[1])
+
+    def __rsub__(self, other):
+        o = complex._coerce(other)
+        if o is None:
+            return NotImplemented
+        return complex(o[0] - self._re, o[1] - self._im)
+
+    def __mul__(self, other):
+        o = complex._coerce(other)
+        if o is None:
+            return NotImplemented
+        return complex(self._re * o[0] - self._im * o[1], self._re * o[1] + self._im * o[0])
+
+    __rmul__ = __mul__
+
+    @staticmethod
+    def _quot(ar, ai, br, bi):
+        abr = abs(br)
+        abi = abs(bi)
+        if abr >= abi:
+            if abr == 0.0:
+                raise ZeroDivisionError("complex division by zero")
+            ratio = bi / br
+            denom = br + bi * ratio
+            return complex((ar + ai * ratio) / denom, (ai - ar * ratio) / denom)
+        ratio = br / bi
+        denom = br * ratio + bi
+        return complex((ar * ratio + ai) / denom, (ai * ratio - ar) / denom)
+
+    def __truediv__(self, other):
+        o = complex._coerce(other)
+        if o is None:
+            return NotImplemented
+        return complex._quot(self._re, self._im, o[0], o[1])
+
+    def __rtruediv__(self, other):
+        o = complex._coerce(other)
+        if o is None:
+            return NotImplemented
+        return complex._quot(o[0], o[1], self._re, self._im)
+
+    @staticmethod
+    def _powu(x, n):
+        rr, ri = 1.0, 0.0
+        pr, pi = x._re, x._im
+        mask = 1
+        while mask > 0 and n >= mask:
+            if n & mask:
+                rr, ri = rr * pr - ri * pi, rr * pi + ri * pr
+            mask <<= 1
+            pr, pi = pr * pr - pi * pi, pr * pi + pi * pr
+        return complex(rr, ri)
+
+    def __pow__(self, other, mod=None):
+        if mod is not None:
+            raise ValueError("complex modulo")
+        o = complex._coerce(other)
+        if o is None:
+            return NotImplemented
+        br, bi = o
+        if br == 0.0 and bi == 0.0:
+            return complex(1.0, 0.0)
+        if self._re == 0.0 and self._im == 0.0:
+            if bi != 0.0 or br < 0.0:
+                raise ZeroDivisionError("0.0 to a negative or complex power")
+            return complex(0.0, 0.0)
+        if bi == 0.0 and br == int(br) and abs(br) <= 100:
+            n = int(br)
+            if n >= 0:
+                return complex._powu(self, n)
+            return complex._quot(1.0, 0.0, *complex._powu(self, -n)._pair())
+        vabs = _m.hypot(self._re, self._im)
+        length = vabs ** br
+        at = _m.atan2(self._im, self._re)
+        phase = at * br
+        if bi != 0.0:
+            length /= _m.exp(at * bi)
+            phase += bi * _m.log(vabs)
+        r = complex(length * _m.cos(phase), length * _m.sin(phase))
+        if _m.isinf(r._re) or _m.isinf(r._im):
+            raise OverflowError("complex exponentiation")
+        return r
+
+    def __rpow__(self, other, mod=None):
+        o = complex._coerce(other)
+        if o is None:
+            return NotImplemented
+        return complex(o[0], o[1]).__pow__(self)
+
+    def _pair(self):
+        return self._re, self._im
+
+    def __floordiv__(self, other):
+        raise TypeError("unsupported operand type(s) for //: 'complex' and '%s'" % type(other).__name__)
+
+    def __mod__(self, other):
+        raise TypeError("unsupported operand type(s) for %%: 'complex' and '%s'" % type(other).__name__)
+
+    def __divmod__(self, other):
+        raise TypeError("unsupported operand type(s) for divmod(): 'complex' and '%s'" % type(other).__name__)
+
+    def __int__(self):
+        raise TypeError("int() argument must be a string, a bytes-like object or a real number, not 'complex'")
+
+    def __float__(self):
+        raise TypeError("float() argument must be a string or a real number, not 'complex'")
+
+
+complex.__module__ = "builtins"
+
+
+def imag_literal(value):
+    return complex(0.0, value)

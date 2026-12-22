@@ -1,0 +1,19 @@
+"""json.scanner - JSON scanning is part of JSONDecoder here; the names exist for compatibility."""
+
+from json import JSONDecodeError
+
+__all__ = ['make_scanner']
+
+
+def make_scanner(context):
+    """Return a scan_once(string, idx) function bound to a JSONDecoder."""
+
+    def scan_once(string, idx):
+        if idx < 0 or idx >= len(string):
+            raise StopIteration(idx)
+        try:
+            return context.raw_decode(string, idx)
+        except JSONDecodeError as err:
+            raise StopIteration(err.pos) from None
+
+    return scan_once

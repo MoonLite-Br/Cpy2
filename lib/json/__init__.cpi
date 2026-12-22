@@ -227,7 +227,7 @@ class JSONDecoder:
         return values, end
 
 
-def _detect_encoding(b):
+def detect_encoding(b):
     bstartswith = b.startswith
     if bstartswith((b'\xef\xbb\xbf',)):
         return 'utf-8-sig'
@@ -259,7 +259,7 @@ def loads(s, *, cls=None, object_hook=None, parse_float=None, parse_int=None, pa
     else:
         if not isinstance(s, (bytes, bytearray)):
             raise TypeError('the JSON object must be str, bytes or bytearray, not %s' % s.__class__.__name__)
-        s = s.decode(_detect_encoding(s))
+        s = s.decode(detect_encoding(s))
     if (cls is None and object_hook is None and parse_int is None and parse_float is None and parse_constant is None
             and object_pairs_hook is None and not kw):
         return _default_decoder.decode(s)
@@ -538,3 +538,8 @@ def dump(obj, fp, *, skipkeys=False, ensure_ascii=True, check_circular=True, all
     fp.write(dumps(obj, skipkeys=skipkeys, ensure_ascii=ensure_ascii, check_circular=check_circular,
                    allow_nan=allow_nan, cls=cls, indent=indent, separators=separators, default=default,
                    sort_keys=sort_keys, **kw))
+
+
+import json.decoder
+import json.encoder
+import json.scanner

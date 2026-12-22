@@ -1,0 +1,21 @@
+import grp
+import os
+import pwd
+
+root = pwd.getpwnam("root")
+print(root.pw_name, root.pw_uid, root.pw_gid, root[0], len(root), type(root).__name__)
+print(pwd.getpwuid(0) == root, repr(root).startswith("pwd.struct_passwd(pw_name='root'"))
+rg = grp.getgrnam("root")
+print(rg.gr_name, rg.gr_gid, isinstance(rg.gr_mem, list), len(rg), type(rg).__name__)
+print(grp.getgrgid(0) == rg, repr(rg).startswith("grp.struct_group(gr_name='root'"))
+
+me = pwd.getpwuid(os.getuid())
+print(me.pw_uid == os.getuid(), pwd.getpwnam(me.pw_name).pw_uid == me.pw_uid)
+print(any(p.pw_name == "root" for p in pwd.getpwall()), any(g.gr_name == "root" for g in grp.getgrall()))
+
+for fn, arg in ((pwd.getpwnam, "no_such_user_x"), (pwd.getpwuid, 987654), (grp.getgrnam, "no_such_group_x"),
+                (grp.getgrgid, 987654), (pwd.getpwnam, 1), (grp.getgrnam, 1)):
+    try:
+        fn(arg)
+    except (KeyError, TypeError) as e:
+        print(type(e).__name__, e)

@@ -1,0 +1,43 @@
+import socket, subprocess, sys
+from http import client
+from urllib import request, error
+
+SERVER = r'''
+import socket, sys
+srv = socket.create_server(("127.0.0.1", 0))
+print(srv.getsockname()[1], flush=True)
+for i in range(5):
+    conn, _ = srv.accept()
+    f = conn.makefile("rb")
+    line = f.readline()
+    n = 0
+    while True:
+        h = f.readline()
+        if h in (b"\r\n", b""): break
+        if h.lower().startswith(b"content-length"): n = int(h.split(b":")[1])
+    f.read(n)
+    path = line.split()[1]
+    if path == b"/hello":
+        conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 5\r\nX-A: 1\r\nX-A: 2\r\n\r\nhello")
+    elif path == b"/chunk":
+        conn.sendall(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n4\r\ndefg\r\n0\r\n\r\n")
+    elif path == b"/redir":
+        conn.sendall(b"HTTP/1.1 302 Found\r\nLocation: /hello\r\nContent-Length: 0\r\n\r\n")
+    else:
+        conn.sendall(b"HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\n\r\nno")
+    conn.close()
+'''
+p = subprocess.Popen([sys.executable, "-c", SERVER], stdout=subprocess.PIPE)
+port = int(p.stdout.readline())
+base = "http://127.0.0.1:%d" % port
+r = request.urlopen(base + "/hello")
+print(r.status, r.reason, r.getheader("content-type"), r.getheader("x-a"), r.read(), r.headers.get_content_charset())
+c = client.HTTPConnection("127.0.0.1", port); c.request("GET", "/chunk"); r = c.getresponse(); print(r.status, r.read()); c.close()
+r = request.urlopen(base + "/redir"); print(r.status, r.url == base + "/hello", r.read())
+try: request.urlopen(base + "/missing")
+except error.HTTPError as e: print(e.code, e.reason, e, e.read())
+p.wait()
+try: request.urlopen("https://127.0.0.1:1/")
+except error.URLError as e: print("URLError")
+try: request.urlopen("http://127.0.0.1:1/")
+except error.URLError as e: print("URLError", type(e.reason).__name__)

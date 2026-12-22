@@ -55,6 +55,9 @@ Value mod_zlib_init(VM *vm);
 Value mod_weakref_init(VM *vm);
 Value mod_signal_init(VM *vm);
 Value mod_select_init(VM *vm);
+Value mod_pwd_init(VM *vm);
+Value mod_socket_init(VM *vm);
+Value mod_grp_init(VM *vm);
 void builtins_funcs_init(VM *vm);
 
 /* format.c */

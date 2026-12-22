@@ -271,7 +271,7 @@ int val_as_double(VM *vm, Value v, double *out);
 void builtins_init(VM *vm);
 
 /* ---- imports (modules.c) ---- */
-char *file_read_all(const char *path);  /* heap, NUL-terminated; NULL when unreadable */
+char *file_read_bytes(const char *path, size_t *len, int *err);  /* heap, NUL-terminated; NULL with *err set */
 Value import_name(VM *vm, const char *name, int64_t level, Value fromlist, Dict *globals);
 Value import_from(VM *vm, Value mod, Str *name);
 int import_star(VM *vm, Value mod, Dict *into);
@@ -296,6 +296,9 @@ typedef struct CompileError {
 Value compile_module(VM *vm, const Module *m, const char *filename, CompileError *err);
 
 /* Parses and runs source text in a fresh __main__ module. Returns the process exit status. */
-int vm_run_source(VM *vm, const char *src, const char *filename);
+/* exit statuses of the cpy2 command */
+enum { EXIT_OK = 0, EXIT_UNCAUGHT = 1, EXIT_USAGE = 2, EXIT_SYNTAX = 3, EXIT_INTERRUPTED = 130 };
+
+int vm_run_source(VM *vm, const char *src, const char *filename);  /* returns the exit status */
 
 #endif

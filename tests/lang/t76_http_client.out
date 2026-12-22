@@ -1,0 +1,6 @@
+200 OK text/plain; charset=utf-8 1, 2 b'hello' utf-8
+200 b'abcdefg'
+200 True b'hello'
+404 Not Found HTTP Error 404: Not Found b'no'
+URLError
+URLError ConnectionRefusedError

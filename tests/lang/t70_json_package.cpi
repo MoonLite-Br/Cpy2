@@ -1,0 +1,5 @@
+import json, json.decoder, json.encoder
+print(json.detect_encoding(b'\xff\xfe'), json.decoder.JSONDecoder is json.JSONDecoder, json.encoder.JSONEncoder is json.JSONEncoder)
+print(json.loads('{"a":[1,2]}'), json.dumps({"a": 1}))
+print(json.scanner.make_scanner(json.JSONDecoder())('[1,2] x', 0))
+print(json.encoder.encode_basestring_ascii("é"))

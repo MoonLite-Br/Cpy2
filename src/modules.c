@@ -1,4 +1,5 @@
 /* modules.c - the import system: native module registry, source module loader, import opcodes' runtime. */
+#include <errno.h>
 #include <string.h>
 #include <sys/stat.h>
 
@@ -34,20 +35,31 @@ Value mod_create(VM *vm, const char *name) {
   return m;
 }
 
-char *file_read_all(const char *path) {
+/* Reads the whole file.  On failure returns NULL and sets *err to the errno (EISDIR for directories). */
+char *file_read_bytes(const char *path, size_t *len, int *err) {
   FILE *f = fopen(path, "rb");
-  if (!f) return NULL;
+  if (!f) {
+    *err = errno;
+    return NULL;
+  }
   size_t cap = 4096, n = 0;
   char *buf = xmalloc(cap);
   for (;;) {
     size_t got = fread(buf + n, 1, cap - n - 1, f);
     n += got;
+    if (ferror(f)) {
+      *err = errno ? errno : EIO;
+      fclose(f);
+      free(buf);
+      return NULL;
+    }
     if (n + 1 < cap) break;
     cap *= 2;
     buf = xrealloc(buf, cap);
   }
   fclose(f);
   buf[n] = '\0';
+  *len = n;
   return buf;
 }
 
@@ -64,12 +76,12 @@ typedef struct NativeModule {
 } NativeModule;
 
 static const NativeModule native_modules[] = {
-    {"math", mod_math_init},
+    {"_math", mod_math_init},
     {"builtins", mod_builtins_init},
     {"sys", mod_sys_init},
     {"posix", mod_posix_init},
     {"_time", mod_time_init},
-    {"random", mod_random_init},
+    {"_random", mod_random_init},
     {"_re", mod_re_init},
     {"_fp", mod_fp_init},
     {"_hashlib", mod_hashlib_init},
@@ -77,6 +89,9 @@ static const NativeModule native_modules[] = {
     {"_weakref", mod_weakref_init},
     {"_signal", mod_signal_init},
     {"_select", mod_select_init},
+    {"_pwd", mod_pwd_init},
+    {"_socket", mod_socket_init},
+    {"_grp", mod_grp_init},
 };
 
 static Value find_native(VM *vm, const char *name) {
@@ -102,8 +117,14 @@ static Value module_not_found(VM *vm, const char *name, const char *extra) {
 
 /* Runs the source module at `path` into a fresh module registered under `full`. */
 static Value exec_source(VM *vm, const char *full, const char *path, bool is_package, const char *dir) {
-  char *src = file_read_all(path);
-  if (!src) return vm_raise(vm, EXC_ImportError, "cannot read '%s'", path);
+  size_t src_len;
+  int read_err = 0;
+  char *src = file_read_bytes(path, &src_len, &read_err);
+  if (!src) return vm_raise(vm, EXC_ImportError, "cannot read '%s': %s", path, strerror(read_err));
+  if (memchr(src, 0, src_len)) {
+    free(src);
+    return vm_raise(vm, EXC_SyntaxError, "source code cannot contain null bytes (%s)", path);
+  }
   Arena *arena = arena_new();
   Module mod;
   ParseError perr;
@@ -193,9 +214,9 @@ static Value find_embedded(VM *vm, const char *full) {
   mod_set(vm, m, "__file__", str_from_cstr(vpath));
   if (cpy2_stdlib_is_package(full)) {
     mod_set(vm, m, "__package__", str_from_cstr(full));
-    Value p = list_new(1);
-    list_append(as_list(p), str_from_cstr("<stdlib>"));
-    mod_set(vm, m, "__path__", p);
+    Value pth = list_new(1);
+    list_append(as_list(pth), str_from_cstr("<stdlib>"));
+    mod_set(vm, m, "__path__", pth);
   } else {
     const char *dot = strrchr(full, '.');
     Value pkg = dot ? str_new(full, (size_t)(dot - full)) : str_from_cstr("");

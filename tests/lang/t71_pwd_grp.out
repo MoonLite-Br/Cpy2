@@ -1,0 +1,12 @@
+root 0 0 root 7 struct_passwd
+True True
+root 0 True 4 struct_group
+True True
+True True
+True True
+KeyError "getpwnam(): name not found: 'no_such_user_x'"
+KeyError 'getpwuid(): uid not found: 987654'
+KeyError "getgrnam(): name not found: 'no_such_group_x'"
+KeyError 'getgrgid(): gid not found: 987654'
+TypeError getpwnam() argument must be str, not int
+TypeError getgrnam() argument 'name' must be str, not int

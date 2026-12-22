@@ -1,0 +1,5 @@
+"""json.decoder - JSON decoder (implemented in the json package)."""
+
+from json import JSONDecodeError, JSONDecoder
+
+__all__ = ['JSONDecoder', 'JSONDecodeError']

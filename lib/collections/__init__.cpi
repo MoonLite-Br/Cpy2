@@ -251,7 +251,7 @@ def namedtuple(typename, field_names, defaults=None):
         return type(self)(**d)
 
     def __repr__(self):
-        return typename + "(" + ", ".join(f + "=" + repr(v) for f, v in zip(fields, self)) + ")"
+        return type(self).__name__ + "(" + ", ".join(f + "=" + repr(v) for f, v in zip(fields, self)) + ")"
 
     def _make(cls, iterable):
         return tuple.__new__(cls, list(iterable))

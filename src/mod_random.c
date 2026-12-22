@@ -388,12 +388,76 @@ static Value r_gauss(VM *vm, const CallArgs *a) {
   return val_float(mu + z * sigma);
 }
 
+/* ---- state access: getstate/setstate and swapping the global generator for Random instances ---- */
+
+static Value r_getstate(VM *vm, const CallArgs *a) {
+  if (args_count(vm, a, "getstate", 0, 0) < 0) return VAL_ERR;
+  ensure_seeded();
+  Value st = tuple_new(MT_N + 1);
+  for (int i = 0; i < MT_N; i++) as_tuple(st)->items[i] = val_int((int64_t)rng.state[i]);
+  as_tuple(st)->items[MT_N] = val_int(rng.index);
+  Value out = tuple_new(3);
+  as_tuple(out)->items[0] = val_int(3);
+  as_tuple(out)->items[1] = st;
+  as_tuple(out)->items[2] = rng.have_gauss ? val_float(rng.gauss_next) : VAL_NONE;
+  return out;
+}
+
+static Value r_setstate(VM *vm, const CallArgs *a) {
+  if (args_count(vm, a, "setstate", 1, 1) < 0) return VAL_ERR;
+  Value t = a->pos[0];
+  if (!val_is_obj(t, K_TUPLE) || as_tuple(t)->n != 3 || !val_is_obj(as_tuple(t)->items[1], K_TUPLE))
+    return vm_raise(vm, EXC_TypeError, "state vector is the wrong size%s", "");
+  int64_t version;
+  if (val_as_index(vm, as_tuple(t)->items[0], &version) < 0) return VAL_ERR;
+  if (version != 3 && version != 2) return vm_raise(vm, EXC_ValueError, "state with version %lld passed to Random.setstate() of version 3", (long long)version);
+  Tuple *internal = as_tuple(as_tuple(t)->items[1]);
+  if (internal->n != MT_N + 1) return vm_raise(vm, EXC_ValueError, "state vector is the wrong size%s", "");
+  Mt next;
+  memset(&next, 0, sizeof next);
+  for (int i = 0; i < MT_N; i++) {
+    int64_t w;
+    if (val_as_index(vm, internal->items[i], &w) < 0) return VAL_ERR;
+    if (w < 0 || w > 0xffffffffLL) return vm_raise(vm, EXC_OverflowError, "Python int too large to convert to C unsigned long%s", "");
+    next.state[i] = (uint32_t)w;
+  }
+  int64_t idx;
+  if (val_as_index(vm, internal->items[MT_N], &idx) < 0) return VAL_ERR;
+  if (idx < 0 || idx > MT_N) return vm_raise(vm, EXC_ValueError, "invalid state%s", "");
+  next.index = (int)idx;
+  Value g = as_tuple(t)->items[2];
+  if (g.tag != V_NONE) {
+    if (val_as_double(vm, g, &next.gauss_next) < 0) return VAL_ERR;
+    next.have_gauss = true;
+  }
+  next.seeded = true;
+  rng = next;
+  return VAL_NONE;
+}
+
+/* _swap(blob): load a saved generator (None = blank, unseeded) and return the previous one as bytes */
+static Value r_swap(VM *vm, const CallArgs *a) {
+  if (args_count(vm, a, "_swap", 1, 1) < 0) return VAL_ERR;
+  Value in = a->pos[0];
+  Mt next;
+  if (in.tag == V_NONE) {
+    memset(&next, 0, sizeof next);
+  } else {
+    if (!val_is_obj(in, K_BYTES) || as_bytes(in)->len != sizeof next) return vm_raise(vm, EXC_ValueError, "invalid generator state%s", "");
+    memcpy(&next, as_bytes(in)->data, sizeof next);
+  }
+  Value old = bytes_new(&rng, sizeof rng, false);
+  rng = next;
+  return old;
+}
+
 Value mod_random_init(VM *vm) {
-  Value m = mod_create(vm, "random");
+  Value m = mod_create(vm, "_random");
   static const MethodDef fns[] = {
       {"seed", r_seed},       {"random", r_random},   {"getrandbits", r_getrandbits}, {"randrange", r_randrange},
       {"randint", r_randint}, {"choice", r_choice},   {"shuffle", r_shuffle},         {"sample", r_sample},
       {"choices", r_choices}, {"uniform", r_uniform}, {"gauss", r_gauss},
+      {"getstate", r_getstate}, {"setstate", r_setstate}, {"_swap", r_swap},
   };
   for (size_t i = 0; i < sizeof fns / sizeof *fns; i++) mod_def(vm, m, fns[i].name, fns[i].fn);
   return m;

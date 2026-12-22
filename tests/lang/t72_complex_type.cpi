@@ -1,0 +1,24 @@
+z = 1 + 2j
+print(z, repr(z), z.real, z.imag, abs(3+4j), z * z, z / (1-1j), z ** 2, 2 ** z, z - 1, 1 - z, -z, z.conjugate())
+print(4j, repr(1e22j), complex(-0.0, -0.0), -(0j), complex(float('nan'), 1), complex('1e3+2.5e-1j'), complex(' ( 1-1j ) '))
+print(z == 1+2j, 1 == 1+0j, hash(3+0j) == hash(3), {1j: 'a'}[1j], bool(0j), isinstance(z, complex), type(z))
+print(format(z, '.2f'), format(z, '10'), format(1j, ''), '{:>12.3e}'.format(z))
+print(sum([1j, 2, 3.5]), (1+1j)**-2, (1+1j)**0.5, complex(1, 2) * 1.5)
+import cmath
+for sp in ['', '.2', '10', '.3g', '+', '8.1f', '<12', '^12.2e', '+.2']:
+    print(repr(format(1.5 + 2j, sp)), repr(format(2j, sp)))
+print((5).conjugate(), (2.5).conjugate(), True.conjugate(), (10 ** 30).conjugate())
+for bad in (lambda: 1j < 2, lambda: 1j // 1, lambda: float(1j), lambda: int(1j), lambda: 1j / 0, lambda: 0j ** -1,
+            lambda: complex('1 +2j'), lambda: complex('1', 2), lambda: complex(1j, '2'), lambda: (1+2j).real.nope):
+    try:
+        bad()
+    except (TypeError, ValueError, ZeroDivisionError, AttributeError) as e:
+        print(type(e).__name__, e)
+z = 3 + 4j
+try:
+    z.real = 1
+except AttributeError as e:
+    print("AttributeError")
+print(complex(z) is z, complex(1, 2j), complex(2j, 1), complex(real=1, imag=2), complex(), complex(True, False))
+print(cmath.sqrt(-1), cmath.exp(1j * cmath.pi), cmath.log(0.5j), cmath.phase(-1j), cmath.polar(1j), cmath.rect(2, 0))
+print(1e308j * 10, (1e200 + 1e200j) ** 2 if False else 0, 2j ** 100, (1 + 1j) ** 101)

@@ -612,7 +612,11 @@ static void compile_expr(Compiler *c, const Node *n) {
       break;
     case E_STARRED: cfail(c, n->line, "can't use starred expression here"); break;
     case E_ELLIPSIS: emit_const(c, c->vm->ellipsis, false); break;
-    case E_IMAG: cfail(c, n->line, "complex numbers are not supported yet"); break;
+    case E_IMAG:  /* 3j is complex(0.0, 3.0), built by the lazily loaded _complex module */
+      emit(c, OP_LOAD_GLOBAL, name_index(c, "__imag__"));
+      emit_const(c, val_float(n->u.num.f), false);
+      emit(c, OP_CALL, 1);
+      break;
     case E_BYTES: {
       Value v = bytes_new(n->u.str.data, n->u.str.len, false);
       emit_const(c, v, true);

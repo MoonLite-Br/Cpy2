@@ -1,5 +1,6 @@
 /* mod_sys.c - the sys module and the stdout/stderr stream objects. */
 #include <string.h>
+#include <unistd.h>
 
 #include "types.h"
 #include "version.h"
@@ -64,6 +65,13 @@ Value mod_sys_init(VM *vm) {
   mod_set(vm, m, "modules", val_incref(val_obj(vm->modules)));
   mod_set(vm, m, "version", str_from_cstr("3.12.0 (Cpy2 " CPY2_VERSION ")"));
   mod_set(vm, m, "platform", str_from_cstr("linux"));
+  {
+    char exe[4096];
+    ssize_t n = readlink("/proc/self/exe", exe, sizeof exe - 1);  /* Linux and Android; "" elsewhere, as when unknown */
+    if (n > 0) exe[n] = '\0';
+    else exe[0] = '\0';
+    mod_set(vm, m, "executable", str_from_cstr(exe));
+  }
   mod_set(vm, m, "maxsize", val_int(INT64_MAX));
   mod_set(vm, m, "byteorder", str_from_cstr("little"));
   mod_def(vm, m, "exc_info", sys_exc_info);

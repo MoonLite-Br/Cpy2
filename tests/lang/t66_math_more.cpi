@@ -1,0 +1,12 @@
+import math
+fs = [(math.acosh, 2.5), (math.asinh, -1.5), (math.atanh, 0.5), (math.cbrt, 27), (math.cbrt, -8.0), (math.erf, 0.5), (math.erfc, 0.5), (math.exp2, 10), (math.expm1, 1e-10), (math.log1p, 1e-10), (math.gamma, 5), (math.gamma, 0.5), (math.gamma, -1.5), (math.lgamma, 10), (math.lgamma, 0.1), (math.ulp, 1.0), (math.ulp, 0.0), (math.ulp, 1e300)]
+for f, x in fs: print(f.__name__, x, repr(f(x)))
+for f, x in [(math.acosh, 0.5), (math.atanh, 1), (math.log1p, -1), (math.gamma, 0), (math.gamma, -2.0), (math.lgamma, 0), (math.exp2, 5000), (math.gamma, 200)]:
+    try: print(f(x))
+    except Exception as e: print(f.__name__, type(e).__name__, e)
+print(math.remainder(10, 3), math.remainder(11, 3), math.nextafter(1.0, 2.0), math.nextafter(1.0, 0.0, steps=3), math.fma(2.0, 3.0, 1.0))
+print(math.fsum([0.1]*10), sum([0.1]*10), math.fsum([1e100, 1.0, -1e100]), math.fsum([]), math.fsum(x / 7 for x in range(100)), math.fsum([float('inf'), 1]), math.fsum([1e308, 1e308, -1e308]) if False else '')
+print(math.dist((1, 2, 3), (4, 5, 6)), math.dist([0], [3]), math.dist([], []), math.prod([1, 2, 3, 4]), math.prod([2.5, 2]), math.prod([], start=7), math.prod(range(1, 30)))
+print(math.sumprod([1, 2, 3], [4, 5, 6]), math.sumprod([0.1, 0.2], [3, 4]), math.sqrt(2), math.pi, math.isclose(1, 1.0000000001))
+try: math.dist([1], [1, 2])
+except ValueError as e: print(e)

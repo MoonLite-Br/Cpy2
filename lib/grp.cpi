@@ -1,0 +1,40 @@
+"""grp - the Unix group database."""
+
+from collections import namedtuple as _namedtuple
+from _grp import _getgrnam, _getgrgid, _getgrall
+
+_struct_group = _namedtuple("struct_group", ["gr_name", "gr_passwd", "gr_gid", "gr_mem"])
+
+
+class struct_group(_struct_group):
+    """struct_group: a named tuple of one database entry."""
+
+    __slots__ = ()
+
+    def __repr__(self):
+        return "grp." + _struct_group.__repr__(self)
+
+
+struct_group.__module__ = "grp"
+
+
+def getgrnam(name):
+    if not isinstance(name, str):
+        raise TypeError("getgrnam() argument 'name' must be str, not %s" % type(name).__name__)
+    entry = _getgrnam(name)
+    if entry is None:
+        raise KeyError("getgrnam(): name not found: %r" % name)
+    return struct_group(*entry)
+
+
+def getgrgid(gid):
+    if not isinstance(gid, int):
+        raise TypeError("'%s' object cannot be interpreted as an integer" % type(gid).__name__)
+    entry = _getgrgid(gid)
+    if entry is None:
+        raise KeyError("getgrgid(): gid not found: %d" % gid)
+    return struct_group(*entry)
+
+
+def getgrall():
+    return [struct_group(*entry) for entry in _getgrall()]

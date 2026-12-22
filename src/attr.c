@@ -302,6 +302,15 @@ Value val_getattr(VM *vm, Value obj, Str *name) {
       return val_incref(val_obj(sb->attrs));
     }
   }
+  if (obj.tag == V_INT || obj.tag == V_BOOL || val_is_obj(obj, K_BIGINT)) {  /* numbers' data attributes */
+    if (name_is(name, "real") || name_is(name, "numerator")) return obj.tag == V_BOOL ? val_int(obj.u.i) : val_incref(obj);
+    if (name_is(name, "imag")) return val_int(0);
+    if (name_is(name, "denominator")) return val_int(1);
+  }
+  if (obj.tag == V_FLOAT) {
+    if (name_is(name, "real")) return obj;
+    if (name_is(name, "imag")) return val_float(0.0);
+  }
   if (val_is_obj(obj, K_BUILTIN) && name_is(name, "__name__")) return str_from_cstr(((Builtin *)obj.u.o)->name);
   if (val_is_obj(obj, K_BOUND)) {
     Bound *b = (Bound *)obj.u.o;

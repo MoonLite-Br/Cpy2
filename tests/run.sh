@@ -21,6 +21,41 @@ for flag in -v -V --version; do
 done
 if "$BIN" -h >/dev/null 2>&1; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL  cli: -h"; fi
 
+# --- diagnostics and exit statuses ---
+# expect_run NAME STATUS PATTERN CMD...: stderr must match the grep pattern and the exit status must equal STATUS.
+expect_run() {
+  name=$1; want_status=$2; pat=$3; shift 3
+  "$@" >/dev/null 2>"$T/diag"; got=$?
+  if [ "$got" = "$want_status" ] && { [ -z "$pat" ] || grep -q -- "$pat" "$T/diag"; }; then pass=$((pass+1))
+  else fail=$((fail+1)); echo "FAIL  diag: $name (status $got, wanted $want_status)"; head -3 "$T/diag"; fi
+}
+mkdir "$T/adir"
+printf 'print(1)\0print(2)\n' >"$T/nul.cpi"
+printf 'x = [1,2,3\nprint(1)\n' >"$T/open.cpi"
+printf 'x = 1 +\n' >"$T/syn.cpi"
+printf 'def f(n): return f(n+1)\nf(0)\n' >"$T/rec.cpi"
+printf '\001\002 = 1\n' >"$T/ctl.cpi"
+printf 'print(%s)\n' "$(awk 'BEGIN{for(i=0;i<3000;i++)printf "a"}')" >"$T/longname.cpi"
+: >"$T/empty.cpi"
+expect_run "missing file" 2 "No such file" "$BIN" "$T/nope.cpi"
+expect_run "directory" 2 "is a directory" "$BIN" "$T/adir"
+expect_run "unknown option" 2 "unknown option '--nope'" "$BIN" --nope
+expect_run "-c needs code" 2 "needs an argument" "$BIN" -c
+expect_run "nul byte" 3 "null bytes" "$BIN" "$T/nul.cpi"
+expect_run "unclosed bracket" 3 "'\[' was never closed" "$BIN" "$T/open.cpi"
+expect_run "syntax status" 3 "invalid syntax: unexpected end of line" "$BIN" "$T/syn.cpi"
+expect_run "-c syntax" 3 "SyntaxError" "$BIN" -c "x = "
+expect_run "-c exit code" 7 "" "$BIN" -c "raise SystemExit(7)"
+expect_run "uncaught" 1 "ValueError: boom" "$BIN" -c "raise ValueError('boom')"
+expect_run "interrupt" 130 "KeyboardInterrupt" "$BIN" -c "raise KeyboardInterrupt"
+expect_run "empty file" 0 "" "$BIN" "$T/empty.cpi"
+expect_run "repeated frames collapse" 1 "Previous line repeated 996 more times" "$BIN" "$T/rec.cpi"
+if [ "$("$BIN" "$T/rec.cpi" 2>&1 | wc -c)" -lt 2000 ]; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL  diag: recursion traceback is long"; fi
+"$BIN" "$T/ctl.cpi" >/dev/null 2>"$T/diag"
+if ! grep -q "$(printf '\001')" "$T/diag" && grep -q '\\x01' "$T/diag"; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL  diag: control bytes are not escaped"; fi
+if [ "$("$BIN" "$T/longname.cpi" 2>&1 | wc -c)" -lt 800 ]; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL  diag: long identifier error is long"; fi
+if [ "$("$BIN" -c 'import sys; print(sys.argv)' a b)" = "['-c', 'a', 'b']" ]; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL  cli: -c argv"; fi
+
 # --- parser tests ---
 # tests/parse/NAME.cpi must dump (cpy2 --dump-ast) to NAME.ast; tests/parse/errors/NAME.cpi must fail with the
 # single line "LINE:COL: KIND: message" in NAME.err.  A few inputs that cannot be stored as clean text files

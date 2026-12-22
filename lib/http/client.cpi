@@ -1,0 +1,567 @@
+"""http.client - an HTTP/1.1 client (plain HTTP; no TLS)."""
+
+import io
+import socket
+from http import HTTPStatus
+from urllib.parse import urlsplit
+
+__all__ = ["HTTPResponse", "HTTPConnection", "HTTPException", "NotConnected", "InvalidURL", "ImproperConnectionState",
+           "CannotSendRequest", "CannotSendHeader", "ResponseNotReady", "BadStatusLine", "LineTooLong",
+           "IncompleteRead", "UnknownProtocol", "RemoteDisconnected", "error", "responses", "HTTPMessage",
+           "HTTP_PORT", "HTTPS_PORT"]
+
+HTTP_PORT = 80
+HTTPS_PORT = 443
+_MAXLINE = 65536
+_MAXHEADERS = 100
+
+responses = {v: v.phrase for v in HTTPStatus}
+
+
+class HTTPException(Exception):
+    pass
+
+
+class NotConnected(HTTPException):
+    pass
+
+
+class InvalidURL(HTTPException):
+    pass
+
+
+class ImproperConnectionState(HTTPException):
+    pass
+
+
+class CannotSendRequest(ImproperConnectionState):
+    pass
+
+
+class CannotSendHeader(ImproperConnectionState):
+    pass
+
+
+class ResponseNotReady(ImproperConnectionState):
+    pass
+
+
+class UnknownProtocol(HTTPException):
+    def __init__(self, version):
+        self.args = (version,)
+        self.version = version
+
+
+class IncompleteRead(HTTPException):
+    def __init__(self, partial, expected=None):
+        self.args = (partial,)
+        self.partial = partial
+        self.expected = expected
+
+    def __repr__(self):
+        e = ", %i more expected" % self.expected if self.expected is not None else ""
+        return "%s(%i bytes read%s)" % (self.__class__.__name__, len(self.partial), e)
+
+    __str__ = __repr__
+
+
+class BadStatusLine(HTTPException):
+    def __init__(self, line):
+        if not line:
+            line = repr(line)
+        self.args = (line,)
+        self.line = line
+
+
+class LineTooLong(HTTPException):
+    def __init__(self, line_type):
+        HTTPException.__init__(self, "got more than %d bytes when reading %s" % (_MAXLINE, line_type))
+
+
+class RemoteDisconnected(ConnectionResetError, BadStatusLine):
+    def __init__(self, *pos, **kw):
+        BadStatusLine.__init__(self, "")
+        ConnectionResetError.__init__(self, *pos, **kw)
+
+
+error = HTTPException
+
+
+class HTTPMessage:
+    """Case-insensitive header collection that keeps order and duplicates."""
+
+    def __init__(self):
+        self._items = []
+
+    def add_header(self, name, value):
+        self._items.append((name, value))
+
+    def __setitem__(self, name, value):
+        self._items.append((name, value))
+
+    def __delitem__(self, name):
+        low = name.lower()
+        self._items = [(k, v) for k, v in self._items if k.lower() != low]
+
+    def __getitem__(self, name):
+        return self.get(name)
+
+    def __contains__(self, name):
+        low = name.lower()
+        return any(k.lower() == low for k, v in self._items)
+
+    def __len__(self):
+        return len(self._items)
+
+    def __iter__(self):
+        for k, v in self._items:
+            yield k
+
+    def get(self, name, failobj=None):
+        low = name.lower()
+        for k, v in self._items:
+            if k.lower() == low:
+                return v
+        return failobj
+
+    def get_all(self, name, failobj=None):
+        low = name.lower()
+        out = [v for k, v in self._items if k.lower() == low]
+        return out or failobj
+
+    def keys(self):
+        return [k for k, v in self._items]
+
+    def values(self):
+        return [v for k, v in self._items]
+
+    def items(self):
+        return list(self._items)
+
+    def get_content_type(self):
+        value = self.get("content-type", "text/plain")
+        return value.split(";")[0].strip().lower()
+
+    def get_content_charset(self, failobj=None):
+        for part in self.get("content-type", "").split(";")[1:]:
+            k, _, v = part.strip().partition("=")
+            if k.lower() == "charset":
+                return v.strip('"').lower()
+        return failobj
+
+    def __str__(self):
+        return "".join("%s: %s\n" % kv for kv in self._items) + "\n"
+
+
+def _read_headers(fp):
+    headers = HTTPMessage()
+    last = None
+    while True:
+        line = fp.readline(_MAXLINE + 1)
+        if len(line) > _MAXLINE:
+            raise LineTooLong("header line")
+        if len(headers) > _MAXHEADERS:
+            raise HTTPException("got more than %d headers" % _MAXHEADERS)
+        if line in (b"\r\n", b"\n", b""):
+            break
+        text = line.decode("iso-8859-1").rstrip("\r\n")
+        if text[:1] in " \t" and last is not None:
+            k, v = headers._items[-1]
+            headers._items[-1] = (k, v + " " + text.strip())
+            continue
+        name, sep, value = text.partition(":")
+        if not sep:
+            continue
+        headers.add_header(name, value.strip())
+        last = name
+    return headers
+
+
+class HTTPResponse(io.IOBase):
+    """The response to one request; file-like for the body."""
+
+    def __init__(self, sock, debuglevel=0, method=None, url=None):
+        self.fp = sock.makefile("rb")
+        self._method = method
+        self.headers = self.msg = None
+        self.version = None
+        self.status = None
+        self.reason = None
+        self.chunked = False
+        self.chunk_left = None
+        self.length = None
+        self.will_close = True
+        self.closed = False
+        self.url = url
+
+    def begin(self):
+        if self.headers is not None:
+            return
+        line = self.fp.readline(_MAXLINE + 1).decode("iso-8859-1")
+        if len(line) > _MAXLINE:
+            raise LineTooLong("status line")
+        if not line:
+            raise RemoteDisconnected("Remote end closed connection without response")
+        parts = line.split(None, 2)
+        if len(parts) < 2:
+            raise BadStatusLine(line)
+        version, status = parts[0], parts[1]
+        reason = parts[2].rstrip("\r\n") if len(parts) > 2 else ""
+        if not version.startswith("HTTP/"):
+            raise BadStatusLine(line)
+        try:
+            self.status = int(status)
+        except ValueError:
+            raise BadStatusLine(line) from None
+        if not 100 <= self.status <= 999:
+            raise BadStatusLine(line)
+        self.reason = reason
+        self.version = 10 if version in ("HTTP/1.0", "HTTP/0.9") else 11 if version.startswith("HTTP/1.") else None
+        if self.version is None:
+            raise UnknownProtocol(version)
+        self.headers = self.msg = _read_headers(self.fp)
+        conn = (self.headers.get("connection") or "").lower()
+        if self.version == 11:
+            self.will_close = "close" in conn
+        else:
+            self.will_close = "keep-alive" not in conn
+        te = (self.headers.get("transfer-encoding") or "").lower()
+        self.chunked = "chunked" in te
+        self.chunk_left = None
+        length = self.headers.get("content-length")
+        self.length = None
+        if length and not self.chunked:
+            try:
+                self.length = int(length)
+            except ValueError:
+                self.length = None
+            else:
+                if self.length < 0:
+                    self.length = None
+        if self.status in (204, 304) or 100 <= self.status < 200 or self._method == "HEAD":
+            self.length = 0
+        if not self.will_close and not self.chunked and self.length is None:
+            self.will_close = True
+
+    def _read_chunk_size(self):
+        line = self.fp.readline(_MAXLINE + 1)
+        if len(line) > _MAXLINE:
+            raise LineTooLong("chunk size")
+        try:
+            return int(line.split(b";")[0].strip(), 16)
+        except ValueError:
+            self._close_conn()
+            raise IncompleteRead(b"") from None
+
+    def _read_chunked(self, amt=None):
+        out = []
+        while True:
+            if self.chunk_left is None:
+                if self.chunk_left == 0:
+                    break
+                self.chunk_left = self._read_chunk_size()
+                if self.chunk_left == 0:
+                    while True:
+                        trailer = self.fp.readline(_MAXLINE + 1)
+                        if trailer in (b"\r\n", b"\n", b""):
+                            break
+                    self._close_conn()
+                    self.chunk_left = 0
+                    break
+            if amt is not None and amt < self.chunk_left:
+                out.append(self.fp.read(amt))
+                self.chunk_left -= amt
+                break
+            data = self.fp.read(self.chunk_left)
+            if len(data) < self.chunk_left:
+                raise IncompleteRead(b"".join(out) + data, self.chunk_left - len(data))
+            out.append(data)
+            if amt is not None:
+                amt -= len(data)
+            self.fp.readline()
+            self.chunk_left = None
+            if amt == 0:
+                break
+        return b"".join(out)
+
+    def read(self, amt=None):
+        if self.fp is None or self.closed:
+            return b""
+        if self._method == "HEAD":
+            self._close_conn()
+            return b""
+        if self.chunked:
+            if self.chunk_left == 0:
+                return b""
+            return self._read_chunked(amt)
+        if self.length is not None:
+            n = self.length if amt is None or amt > self.length else amt
+            data = self.fp.read(n)
+            if len(data) < n:
+                self._close_conn()
+                raise IncompleteRead(data, n - len(data))
+            self.length -= len(data)
+            if not self.length:
+                self._close_conn()
+            return data
+        data = self.fp.read() if amt is None else self.fp.read(amt)
+        if amt is None or not data:
+            self._close_conn()
+        return data
+
+    def read1(self, n=-1):
+        return self.read(None if n is None or n < 0 else n)
+
+    def readinto(self, b):
+        data = self.read(len(b))
+        b[:len(data)] = data
+        return len(data)
+
+    def readline(self, limit=-1):
+        if self.fp is None or self.closed:
+            return b""
+        if self.chunked:
+            out = b""
+            while not out.endswith(b"\n"):
+                piece = self.read(1)
+                if not piece:
+                    break
+                out += piece
+            return out
+        if self.length is not None:
+            line = self.fp.readline(self.length if limit < 0 else min(limit, self.length))
+            self.length -= len(line)
+            if not self.length:
+                self._close_conn()
+            return line
+        line = self.fp.readline(limit)
+        if not line:
+            self._close_conn()
+        return line
+
+    def readable(self):
+        return True
+
+    def _close_conn(self):
+        fp, self.fp = self.fp, None
+        if fp is not None:
+            fp.close()
+
+    def close(self):
+        self.closed = True
+        self._close_conn()
+
+    def flush(self):
+        pass
+
+    def isclosed(self):
+        return self.fp is None
+
+    def getheader(self, name, default=None):
+        if self.headers is None:
+            raise ResponseNotReady()
+        values = self.headers.get_all(name)
+        if values is None:
+            return default
+        return ", ".join(values)
+
+    def getheaders(self):
+        return self.headers.items()
+
+    def info(self):
+        return self.headers
+
+    def geturl(self):
+        return self.url
+
+    def getcode(self):
+        return self.status
+
+    def __iter__(self):
+        while True:
+            line = self.readline()
+            if not line:
+                return
+            yield line
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+    def __repr__(self):
+        return "<http.client.HTTPResponse status=%s reason=%r>" % (self.status, self.reason)
+
+
+class HTTPConnection:
+    """One connection to a server; send a request, then getresponse()."""
+
+    response_class = HTTPResponse
+    default_port = HTTP_PORT
+    auto_open = 1
+
+    def __init__(self, host, port=None, timeout=socket.getdefaulttimeout(), source_address=None, blocksize=8192):
+        self.timeout = timeout
+        self.source_address = source_address
+        self.blocksize = blocksize
+        self.sock = None
+        self._buffer = []
+        self.__response = None
+        self.__state = "idle"
+        self._method = None
+        self._tunnel_host = None
+        self.debuglevel = 0
+        self._set_hostport(host, port)
+
+    def _set_hostport(self, host, port):
+        if port is None:
+            i = host.rfind(":")
+            j = host.rfind("]")
+            if i > j:
+                try:
+                    port = int(host[i + 1:])
+                except ValueError:
+                    if host[i + 1:] == "":
+                        port = self.default_port
+                    else:
+                        raise InvalidURL("nonnumeric port: '%s'" % host[i + 1:]) from None
+                host = host[:i]
+            else:
+                port = self.default_port
+            if host and host[0] == "[" and host[-1] == "]":
+                host = host[1:-1]
+        self.host = host
+        self.port = port
+
+    def set_debuglevel(self, level):
+        self.debuglevel = level
+
+    def connect(self):
+        self.sock = socket.create_connection((self.host, self.port), self.timeout, self.source_address)
+        try:
+            self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        except OSError:
+            pass
+
+    def close(self):
+        self.__state = "idle"
+        sock, self.sock = self.sock, None
+        if sock:
+            sock.close()
+        response, self.__response = self.__response, None
+        if response:
+            response.close()
+
+    def send(self, data):
+        if self.sock is None:
+            if self.auto_open:
+                self.connect()
+            else:
+                raise NotConnected()
+        if isinstance(data, str):
+            data = data.encode("iso-8859-1")
+        if hasattr(data, "read"):
+            while True:
+                chunk = data.read(self.blocksize)
+                if not chunk:
+                    break
+                if isinstance(chunk, str):
+                    chunk = chunk.encode("iso-8859-1")
+                self.sock.sendall(chunk)
+        else:
+            self.sock.sendall(data)
+
+    def _validate(self, text, what):
+        if "\r" in text or "\n" in text:
+            raise ValueError("Invalid %s %r" % (what, text))
+
+    def putrequest(self, method, url, skip_host=False, skip_accept_encoding=False):
+        if self.__response and self.__response.isclosed():
+            self.__response = None
+        if self.__state == "idle":
+            self.__state = "request-started"
+        else:
+            raise CannotSendRequest(self.__state)
+        self._validate(method, "method")
+        if " " in url or "\r" in url or "\n" in url:
+            raise InvalidURL("URL can't contain control characters. %r (found at least %r)" % (url, " "))
+        self._method = method
+        self._buffer = ["%s %s HTTP/1.1" % (method, url or "/")]
+        self._chunked_body = False
+        if not skip_host:
+            host = self.host
+            if ":" in host:
+                host = "[" + host + "]"
+            self.putheader("Host", host if self.port == self.default_port else "%s:%s" % (host, self.port))
+        if not skip_accept_encoding:
+            self.putheader("Accept-Encoding", "identity")
+
+    def putheader(self, header, *values):
+        if self.__state != "request-started":
+            raise CannotSendHeader()
+        if isinstance(header, bytes):
+            header = header.decode("ascii")
+        vals = []
+        for v in values:
+            if isinstance(v, bytes):
+                v = v.decode("iso-8859-1")
+            vals.append(str(v))
+            self._validate(str(v), "header value")
+        self._validate(header, "header name")
+        self._buffer.append("%s: %s" % (header, "\r\n\t".join(vals)))
+
+    def endheaders(self, message_body=None, *, encode_chunked=False):
+        if self.__state == "request-started":
+            self.__state = "request-sent"
+        else:
+            raise CannotSendHeader()
+        msg = ("\r\n".join(self._buffer) + "\r\n\r\n").encode("iso-8859-1")
+        self._buffer = []
+        self.send(msg)
+        if message_body is not None:
+            if isinstance(message_body, str):
+                message_body = message_body.encode("iso-8859-1")
+            self.send(message_body)
+
+    def request(self, method, url, body=None, headers={}, *, encode_chunked=False):
+        header_names = frozenset(k.lower() for k in headers)
+        self.putrequest(method, url, skip_host="host" in header_names,
+                        skip_accept_encoding="accept-encoding" in header_names)
+        if body is not None and "content-length" not in header_names and "transfer-encoding" not in header_names:
+            if isinstance(body, str):
+                body = body.encode("utf-8")
+            if isinstance(body, (bytes, bytearray)):
+                self.putheader("Content-Length", str(len(body)))
+        elif body is None and method.upper() in ("POST", "PUT", "PATCH") and "content-length" not in header_names:
+            self.putheader("Content-Length", "0")
+        for hdr, value in headers.items():
+            self.putheader(hdr, value)
+        if isinstance(body, str):
+            body = body.encode("utf-8")
+        self.endheaders(body)
+
+    def getresponse(self):
+        if self.__response and self.__response.isclosed():
+            self.__response = None
+        if self.__state != "request-sent" or self.__response:
+            raise ResponseNotReady(self.__state)
+        response = self.response_class(self.sock, method=self._method)
+        try:
+            try:
+                response.begin()
+            except ConnectionError:
+                self.close()
+                raise
+            self.__state = "idle"
+            if response.will_close:
+                self.close()
+            else:
+                self.__response = response
+            return response
+        except:
+            response.close()
+            raise
+
+
+# https is not available without TLS: HTTPSConnection is deliberately absent, as in a CPython built without ssl.

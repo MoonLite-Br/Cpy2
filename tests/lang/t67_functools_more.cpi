@@ -1,0 +1,43 @@
+import functools, operator, itertools
+from functools import recursive_repr
+from functools import *
+def f(a, b, c=0, *, k=1): return (a, b, c, k)
+p = partial(f, 1, k=5); print(p(2), p(2, 3), repr(p)[:17], partial(p, 9).args, partial(p, 9)(8))
+class C:
+    def __init__(self): self.n = 0
+    @cached_property
+    def v(self):
+        self.n += 1
+        return 42
+    def add(self, x, y): return x + y
+    inc = partialmethod(add, 10)
+c = C(); print(c.v, c.v, c.n, c.inc(5), 'v' in c.__dict__)
+@singledispatch
+def show(x): return 'obj'
+@show.register(int)
+def _(x): return 'int'
+@show.register
+def _(x: str): return 'str'
+@show.register(list)
+def _(x): return 'list'
+print(show(1), show('a'), show([1]), show(1.5), show(True), show.dispatch(bool) is show.registry[int])
+class G:
+    @singledispatchmethod
+    def m(self, x): return 'any'
+    @m.register(int)
+    def _(self, x): return 'int%d' % x
+print(G().m('s'), G().m(3))
+class R:
+    @recursive_repr()
+    def __repr__(self): return '<R %r>' % (self if False else 1)
+print(R())
+print(operator.iadd([1], [2]), operator.ior({1}, {2}), operator.indexOf([5, 6], 6), operator.call(max, 1, 2), operator.imul(3, 4), operator.ifloordiv(7, 2), operator.ipow(2, 5), operator.iconcat('a', 'b'))
+print(list(itertools.batched('ABCDEFG', 3)))
+try: list(itertools.batched('ABC', 2, strict=True))
+except ValueError as e: print(e)
+print(operator.attrgetter('real', 'imag')(1.5), operator.attrgetter('real')(5.5), operator.attrgetter('x.y') if False else '')
+@lru_cache(maxsize=None)
+def fib(n): return n if n < 2 else fib(n - 1) + fib(n - 2)
+print(fib(30), fib.cache_info())
+print(reduce(operator.add, [1, 2, 3], 10), cmp_to_key(lambda a, b: a - b)(3) < cmp_to_key(lambda a, b: a - b)(4))
+print((5).real, True.real, (2.5).imag, (7).denominator, (2**70).numerator == 2**70)

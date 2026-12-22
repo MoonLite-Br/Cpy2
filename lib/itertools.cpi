@@ -103,13 +103,18 @@ def islice(iterable, *args):
     step = 1 if s.step is None else s.step
     if start < 0 or (stop is not None and stop < 0) or step <= 0:
         raise ValueError("Indices for islice() must be None or an integer: 0 <= x <= sys.maxsize.")
+    it = iter(iterable)
     nxt = start
-    for i, x in enumerate(iterable):
-        if stop is not None and i >= stop:
+    i = 0
+    while stop is None or i < stop:  # never reads past the element before stop
+        try:
+            x = next(it)
+        except StopIteration:
             return
         if i == nxt:
             yield x
             nxt += step
+        i += 1
 
 
 def starmap(function, iterable):
@@ -241,3 +246,16 @@ def groupby(iterable, key=None):
         yield (k, iter(group))
         if done:
             return
+
+
+def batched(iterable, n, *, strict=False):
+    if n < 1:
+        raise ValueError('n must be at least one')
+    it = iter(iterable)
+    while True:
+        batch = tuple(islice(it, n))
+        if not batch:
+            return
+        if strict and len(batch) != n:
+            raise ValueError('batched(): incomplete batch')
+        yield batch

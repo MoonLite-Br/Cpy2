@@ -1,0 +1,12 @@
+(1, 2, 0, 5) (1, 2, 3, 5) functools.partial (1, 9) (1, 9, 8, 5)
+42 42 1 15 True
+int str list obj int True
+any int3
+<R 1>
+[1, 2] {1, 2} 1 2 12 3 32 ab
+[('A', 'B', 'C'), ('D', 'E', 'F'), ('G',)]
+batched(): incomplete batch
+(1.5, 0.0) 5.5 
+832040 CacheInfo(hits=28, misses=31, maxsize=None, currsize=31)
+16 True
+5 1 0.0 1 True

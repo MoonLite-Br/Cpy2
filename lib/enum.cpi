@@ -158,6 +158,8 @@ class EnumType(type):
     def _create_(cls, class_name, names, *, module=None, qualname=None, type=None, start=1, boundary=None):
         if isinstance(names, str):
             names = names.replace(',', ' ').split()
+        elif hasattr(names, 'keys'):
+            names = list(names.items())
         ns = {}
         if names and isinstance(names[0], str):
             gen = cls._generate_next_value_

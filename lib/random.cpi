@@ -1,0 +1,292 @@
+"""Random number generation: independent Random instances over the native MT19937 core."""
+
+from _random import _swap
+import _random
+from math import log as _log, exp as _exp, pi as _pi, e as _e, ceil as _ceil
+from math import sqrt as _sqrt, acos as _acos, cos as _cos, sin as _sin
+from math import tau as TWOPI, floor as _floor, fabs as _fabs, log2 as _log2, lgamma as _lgamma
+import os as _os
+
+__all__ = [
+    "Random", "SystemRandom", "seed", "random", "uniform", "randint", "choice", "sample",
+    "randrange", "shuffle", "normalvariate", "lognormvariate", "expovariate", "vonmisesvariate",
+    "gammavariate", "triangular", "gauss", "betavariate", "paretovariate", "weibullvariate",
+    "getstate", "setstate", "getrandbits", "choices", "randbytes", "binomialvariate",
+]
+
+NV_MAGICCONST = 4 * _exp(-0.5) / _sqrt(2.0)
+LOG4 = _log(4.0)
+SG_MAGICCONST = 1.0 + _log(4.5)
+BPF = 53
+RECIP_BPF = 2 ** -BPF
+
+
+def _native(name):
+    fn = getattr(_random, name)
+
+    def method(self, *args, **kwargs):
+        old = _swap(self._st)
+        try:
+            return fn(*args, **kwargs)
+        finally:
+            self._st = _swap(old)
+
+    method.__name__ = name
+    return method
+
+
+class Random:
+    """Random number generator with its own state; matches CPython sequences for int seeds."""
+
+    VERSION = 3
+
+    def __init__(self, x=None):
+        self._st = None
+        self.seed(x)
+
+    seed_native = _native("seed")
+
+    def seed(self, a=None, version=2):
+        if version not in (1, 2):
+            raise ValueError("version must be 1 or 2")
+        self.seed_native(a)
+
+    random = _native("random")
+    getrandbits = _native("getrandbits")
+    randrange = _native("randrange")
+    randint = _native("randint")
+    choice = _native("choice")
+    shuffle = _native("shuffle")
+    sample = _native("sample")
+    choices = _native("choices")
+    uniform = _native("uniform")
+    gauss = _native("gauss")
+    getstate = _native("getstate")
+    setstate = _native("setstate")
+
+    def __getstate__(self):
+        return self.getstate()
+
+    def __setstate__(self, state):
+        self.setstate(state)
+
+    def __reduce__(self):
+        return self.__class__, (), self.getstate()
+
+    def _randbelow(self, n):
+        if n <= 0:
+            return 0
+        k = n.bit_length()
+        r = self.getrandbits(k)
+        while r >= n:
+            r = self.getrandbits(k)
+        return r
+
+    def randbytes(self, n):
+        return self.getrandbits(n * 8).to_bytes(n, "little")
+
+    def triangular(self, low=0.0, high=1.0, mode=None):
+        u = self.random()
+        try:
+            c = 0.5 if mode is None else (mode - low) / (high - low)
+        except ZeroDivisionError:
+            return low
+        if u > c:
+            u = 1.0 - u
+            c = 1.0 - c
+            low, high = high, low
+        return low + (high - low) * _sqrt(u * c)
+
+    def normalvariate(self, mu=0.0, sigma=1.0):
+        random = self.random
+        while True:
+            u1 = random()
+            u2 = 1.0 - random()
+            z = NV_MAGICCONST * (u1 - 0.5) / u2
+            zz = z * z / 4.0
+            if zz <= -_log(u2):
+                break
+        return mu + z * sigma
+
+    def lognormvariate(self, mu, sigma):
+        return _exp(self.normalvariate(mu, sigma))
+
+    def expovariate(self, lambd=1.0):
+        return -_log(1.0 - self.random()) / lambd
+
+    def vonmisesvariate(self, mu, kappa):
+        random = self.random
+        if kappa <= 1e-6:
+            return TWOPI * random()
+        s = 0.5 / kappa
+        r = s + _sqrt(1.0 + s * s)
+        while True:
+            u1 = random()
+            z = _cos(_pi * u1)
+            d = z / (r + z)
+            u2 = random()
+            if u2 < 1.0 - d * d or u2 <= (1.0 - d) * _exp(d):
+                break
+        q = 1.0 / r
+        f = (q + z) / (1.0 + q * z)
+        u3 = random()
+        if u3 > 0.5:
+            return (mu + _acos(f)) % TWOPI
+        return (mu - _acos(f)) % TWOPI
+
+    def gammavariate(self, alpha, beta):
+        if alpha <= 0.0 or beta <= 0.0:
+            raise ValueError("gammavariate: alpha and beta must be > 0.0")
+        random = self.random
+        if alpha > 1.0:
+            ainv = _sqrt(2.0 * alpha - 1.0)
+            bbb = alpha - LOG4
+            ccc = alpha + ainv
+            while True:
+                u1 = random()
+                if not 1e-7 < u1 < 0.9999999:
+                    continue
+                u2 = 1.0 - random()
+                v = _log(u1 / (1.0 - u1)) / ainv
+                x = alpha * _exp(v)
+                z = u1 * u1 * u2
+                r = bbb + ccc * v - x
+                if r + SG_MAGICCONST - 4.5 * z >= 0.0 or r >= _log(z):
+                    return x * beta
+        elif alpha == 1.0:
+            return -_log(1.0 - random()) * beta
+        while True:
+            u = random()
+            b = (_e + alpha) / _e
+            p = b * u
+            if p <= 1.0:
+                x = p ** (1.0 / alpha)
+            else:
+                x = -_log((b - p) / alpha)
+            u1 = random()
+            if p > 1.0:
+                if u1 <= x ** (alpha - 1.0):
+                    break
+            elif u1 <= _exp(-x):
+                break
+        return x * beta
+
+    def betavariate(self, alpha, beta):
+        y = self.gammavariate(alpha, 1.0)
+        if y:
+            return y / (y + self.gammavariate(beta, 1.0))
+        return 0.0
+
+    def paretovariate(self, alpha):
+        u = 1.0 - self.random()
+        return u ** (-1.0 / alpha)
+
+    def weibullvariate(self, alpha, beta):
+        u = 1.0 - self.random()
+        return alpha * (-_log(u)) ** (1.0 / beta)
+
+    def binomialvariate(self, n=1, p=0.5):
+        if n < 0:
+            raise ValueError("n must be non-negative")
+        if p <= 0.0 or p >= 1.0:
+            if p == 0:
+                return 0
+            if p == 1:
+                return n
+            raise ValueError("p must be in the range 0.0 <= p <= 1.0")
+        random = self.random
+        if n * p < 10.0:
+            x = 0
+            y = 0
+            c = _log2(1.0 - p)
+            if not c:
+                return x
+            while True:
+                y += _floor(_log2(random()) / c) + 1
+                if y > n:
+                    return x
+                x += 1
+        if p > 0.5:
+            return n - self.binomialvariate(n, 1.0 - p)
+        spq = _sqrt(n * p * (1.0 - p))
+        b = 1.15 + 2.53 * spq
+        a = -0.0873 + 0.0248 * b + 0.01 * p
+        c = n * p + 0.5
+        vr = 0.92 - 4.2 / b
+        alpha = (2.83 + 5.1 / b) * spq
+        lpq = _log(p / (1.0 - p))
+        m = _floor((n + 1) * p)
+        h = _lgamma(m + 1) + _lgamma(n - m + 1)
+        while True:
+            u = random()
+            v = random()
+            u -= 0.5
+            us = 0.5 - _fabs(u)
+            k = _floor((2.0 * a / us + b) * u + c)
+            if k < 0 or k > n:
+                continue
+            if us >= 0.07 and v <= vr:
+                return k
+            v *= alpha / (a / (us * us) + b)
+            if _log(v) <= h - _lgamma(k + 1) - _lgamma(n - k + 1) + (k - m) * lpq:
+                return k
+
+
+class SystemRandom(Random):
+    """Generator seeded afresh from the operating system's entropy on every call."""
+
+    @property
+    def _st(self):
+        return None
+
+    @_st.setter
+    def _st(self, value):
+        pass
+
+    def seed(self, *args, **kwargs):
+        return None
+
+    def getstate(self, *args, **kwargs):
+        raise NotImplementedError("System entropy source does not have state.")
+
+    setstate = getstate
+
+
+class _Global(Random):
+    """The module-level generator: operates on the native state directly."""
+
+    def __init__(self):
+        self._st = None
+
+    def random(self):
+        return _random.random()
+
+    def getrandbits(self, k):
+        return _random.getrandbits(k)
+
+
+_inst = _Global()
+seed = _random.seed
+random = _random.random
+uniform = _random.uniform
+randint = _random.randint
+choice = _random.choice
+randrange = _random.randrange
+sample = _random.sample
+shuffle = _random.shuffle
+choices = _random.choices
+gauss = _random.gauss
+getrandbits = _random.getrandbits
+getstate = _random.getstate
+setstate = _random.setstate
+triangular = _inst.triangular
+normalvariate = _inst.normalvariate
+lognormvariate = _inst.lognormvariate
+expovariate = _inst.expovariate
+vonmisesvariate = _inst.vonmisesvariate
+gammavariate = _inst.gammavariate
+betavariate = _inst.betavariate
+paretovariate = _inst.paretovariate
+weibullvariate = _inst.weibullvariate
+binomialvariate = _inst.binomialvariate
+randbytes = _inst.randbytes

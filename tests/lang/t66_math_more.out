@@ -1,0 +1,31 @@
+acosh 2.5 1.566799236972411
+asinh -1.5 -1.1947632172871094
+atanh 0.5 0.5493061443340548
+cbrt 27 3.0000000000000004
+cbrt -8.0 -2.0
+erf 0.5 0.5204998778130465
+erfc 0.5 0.4795001221869535
+exp2 10 1024.0
+expm1 1e-10 1.00000000005e-10
+log1p 1e-10 9.999999999500001e-11
+gamma 5 24.0
+gamma 0.5 1.7724538509055159
+gamma -1.5 2.3632718012073544
+lgamma 10 12.801827480081467
+lgamma 0.1 2.2527126517342055
+ulp 1.0 2.220446049250313e-16
+ulp 0.0 5e-324
+ulp 1e+300 1.487016908477783e+284
+acosh ValueError math domain error
+atanh ValueError math domain error
+log1p ValueError math domain error
+gamma ValueError math domain error
+gamma ValueError math domain error
+lgamma ValueError math domain error
+exp2 OverflowError math range error
+gamma OverflowError math range error
+1.0 -1.0 1.0000000000000002 0.9999999999999997 7.0
+1.0 1.0 1.0 0.0 707.1428571428571 inf 
+5.196152422706632 3.0 0.0 24 5.0 7 8841761993739701954543616000000
+32 1.1 1.4142135623730951 3.141592653589793 True
+both points must have the same number of dimensions

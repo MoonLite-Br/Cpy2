@@ -1,0 +1,8 @@
+import re
+print(repr(re.I), repr(re.I|re.M), repr(re.NOFLAG), str(re.S), int(re.X), re.I|re.M == 10)
+print(type(re.I).__name__, re.RegexFlag.IGNORECASE is re.I, re.compile("a", re.I|re.M).flags)
+print(re.compile("a", re.I), re.compile("a", re.I|re.X))
+print(re.findall("a", "AaA", flags=re.I))
+sc = re.Scanner([(r"\d+", lambda s, t: int(t)), (r"[a-z]+", lambda s, t: ("w", t)), (r"\s+", None)])
+print(sc.scan("12 abc 7 xyz !!"))
+print(re.sub("a", "b", "aAa", flags=re.I))

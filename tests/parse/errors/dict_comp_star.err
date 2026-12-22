@@ -1,1 +1,1 @@
-1:6: SyntaxError: invalid syntax
+1:6: SyntaxError: invalid syntax: expected '}', found 'for'

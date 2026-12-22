@@ -1,5 +1,7 @@
 /* mod_math.c - the math module. */
 #include <math.h>
+#include <stdlib.h>
+#include <string.h>
 #include <string.h>
 
 #include "bigint.h"
@@ -356,12 +358,364 @@ static Value comb_perm(VM *vm, const CallArgs *a, bool perm) {
 static Value m_comb(VM *vm, const CallArgs *a) { return comb_perm(vm, a, false); }
 static Value m_perm(VM *vm, const CallArgs *a) { return comb_perm(vm, a, true); }
 
+MATH1(asinh, asinh(x[0]))
+MATH1(cbrt, cbrt(x[0]))
+MATH1(erf, erf(x[0]))
+MATH1(erfc, erfc(x[0]))
+
+static Value m_acosh(VM *vm, const CallArgs *a) {
+  double x[1];
+  if (num_arg(vm, a, "acosh", 1, x) < 0) return VAL_ERR;
+  if (x[0] < 1) return domain_error(vm);
+  return val_float(acosh(x[0]));
+}
+
+static Value m_atanh(VM *vm, const CallArgs *a) {
+  double x[1];
+  if (num_arg(vm, a, "atanh", 1, x) < 0) return VAL_ERR;
+  if (x[0] <= -1 || x[0] >= 1) return domain_error(vm);
+  return val_float(atanh(x[0]));
+}
+
+static Value range_error(VM *vm) { return vm_raise(vm, EXC_OverflowError, "math range error%s", ""); }
+
+static Value m_exp2(VM *vm, const CallArgs *a) {
+  double x[1];
+  if (num_arg(vm, a, "exp2", 1, x) < 0) return VAL_ERR;
+  double r = exp2(x[0]);
+  return isinf(r) && !isinf(x[0]) ? range_error(vm) : val_float(r);
+}
+
+static Value m_expm1(VM *vm, const CallArgs *a) {
+  double x[1];
+  if (num_arg(vm, a, "expm1", 1, x) < 0) return VAL_ERR;
+  double r = expm1(x[0]);
+  return isinf(r) && !isinf(x[0]) ? range_error(vm) : val_float(r);
+}
+
+static Value m_log1p(VM *vm, const CallArgs *a) {
+  double x[1];
+  if (num_arg(vm, a, "log1p", 1, x) < 0) return VAL_ERR;
+  if (x[0] <= -1) return domain_error(vm);
+  return val_float(log1p(x[0]));
+}
+
+/* gamma and lgamma follow CPython's Lanczos implementation so the results agree across platforms. */
+#define LANCZOS_N 13
+static const double lanczos_g = 6.024680040776729583740234375;
+static const double lanczos_g_minus_half = 5.524680040776729583740234375;
+static const double lanczos_num[LANCZOS_N] = {
+    23531376880.410759688572007674451636754734846804940, 42919803642.649098768957899047001988850926355848959,
+    35711959237.355668049440185451547166705960488635843, 17921034426.037209699919755754458931112671403265390,
+    6039542586.3520280050642916443072979210699388420708, 1439720407.3117216736632230727949123939715485786772,
+    248874557.86205415651146038641322942321632125127801, 31426415.585400194380614231628318205362874684987640,
+    2876370.6289353724412254090516208496135991145378768, 186056.26539522349504029498971604569928220784236328,
+    8071.6720023658162106380029022722506138218516325024, 210.82427775157934587250973392071336271166969580291,
+    2.5066282746310002701649081771338373386264310793408};
+static const double lanczos_den[LANCZOS_N] = {0.0,        39916800.0, 120543840.0, 150917976.0, 105258076.0,
+                                             45995730.0, 13339535.0, 2637558.0,   357423.0,    32670.0,
+                                             1925.0,     66.0,       1.0};
+static const double gamma_integral[23] = {
+    1.0, 1.0, 2.0, 6.0, 24.0, 120.0, 720.0, 5040.0, 40320.0, 362880.0, 3628800.0, 39916800.0, 479001600.0,
+    6227020800.0, 87178291200.0, 1307674368000.0, 20922789888000.0, 355687428096000.0, 6402373705728000.0,
+    121645100408832000.0, 2432902008176640000.0, 51090942171709440000.0, 1124000727777607680000.0};
+
+static double lanczos_sum(double x) {
+  double num = 0.0, den = 0.0;
+  if (x < 5.0) {
+    for (int i = LANCZOS_N; --i >= 0;) {
+      num = num * x + lanczos_num[i];
+      den = den * x + lanczos_den[i];
+    }
+  } else {
+    x = 1.0 / x;
+    for (int i = 0; i < LANCZOS_N; i++) {
+      num = num * x + lanczos_num[i];
+      den = den * x + lanczos_den[i];
+    }
+  }
+  return num / den;
+}
+
+static double m_sinpi(double x) {
+  double y = fmod(fabs(x), 2.0);
+  int n = (int)round(2.0 * y);
+  double r;
+  switch (n) {
+    case 0: r = sin(CPY_PI * y); break;
+    case 1: r = cos(CPY_PI * (y - 0.5)); break;
+    case 2: r = sin(CPY_PI * (1.0 - y)); break;
+    case 3: r = -cos(CPY_PI * (y - 1.5)); break;
+    default: r = sin(CPY_PI * (y - 2.0)); break;
+  }
+  return copysign(1.0, x) * r;
+}
+
+static Value m_gamma(VM *vm, const CallArgs *a) {
+  double x[1];
+  if (num_arg(vm, a, "gamma", 1, x) < 0) return VAL_ERR;
+  double v = x[0];
+  if (isnan(v)) return val_float(v);
+  if (isinf(v)) return v > 0 ? val_float(v) : domain_error(vm);
+  if (v == 0.0) return domain_error(vm);
+  if (v == floor(v)) {
+    if (v < 0.0) return domain_error(vm);
+    if (v < 23.0) return val_float(gamma_integral[(int)v - 1]);
+  }
+  double absx = fabs(v);
+  double r;
+  if (absx < 1e-20) {
+    r = 1.0 / v;
+    return isinf(r) ? range_error(vm) : val_float(r);
+  }
+  if (absx > 200.0) {
+    if (v < 0.0) return val_float(0.0 / -m_sinpi(absx));
+    return range_error(vm);
+  }
+  double y = absx + lanczos_g_minus_half;
+  double q, z;
+  if (absx > lanczos_g_minus_half) {
+    q = y - absx;
+    z = q - lanczos_g_minus_half;
+  } else {
+    q = y - lanczos_g_minus_half;
+    z = q - absx;
+  }
+  z = z * lanczos_g / y;
+  if (v < 0.0) {
+    r = -CPY_PI / m_sinpi(absx) / absx * exp(y) / lanczos_sum(absx);
+    r -= z * r;
+    if (absx < 140.0) {
+      r /= pow(y, absx - 0.5);
+    } else {
+      double sqrtpow = pow(y, absx / 2.0 - 0.25);
+      r /= sqrtpow;
+      r /= sqrtpow;
+    }
+  } else {
+    r = lanczos_sum(absx) / exp(y);
+    r += z * r;
+    if (absx < 140.0) {
+      r *= pow(y, absx - 0.5);
+    } else {
+      double sqrtpow = pow(y, absx / 2.0 - 0.25);
+      r *= sqrtpow;
+      r *= sqrtpow;
+    }
+  }
+  return isinf(r) ? range_error(vm) : val_float(r);
+}
+
+static Value m_lgamma(VM *vm, const CallArgs *a) {
+  double x[1];
+  if (num_arg(vm, a, "lgamma", 1, x) < 0) return VAL_ERR;
+  double v = x[0];
+  if (isnan(v)) return val_float(v);
+  if (isinf(v)) return val_float(INFINITY);
+  if (v == floor(v) && v <= 2.0) {
+    if (v <= 0.0) return domain_error(vm);
+    return val_float(0.0);
+  }
+  double absx = fabs(v);
+  if (absx < 1e-20) return val_float(-log(absx));
+  double r = log(lanczos_sum(absx)) - lanczos_g;
+  r += (absx - 0.5) * (log(absx + lanczos_g - 0.5) - 1);
+  if (v < 0.0) r = log(CPY_PI / fabs(m_sinpi(absx))) - log(absx) - r;
+  return isinf(r) ? range_error(vm) : val_float(r);
+}
+
+static Value m_remainder(VM *vm, const CallArgs *a) {
+  double x[2];
+  if (num_arg(vm, a, "remainder", 2, x) < 0) return VAL_ERR;
+  if (isinf(x[0]) && !isnan(x[1])) return domain_error(vm);
+  if (x[1] == 0 && !isnan(x[0])) return domain_error(vm);
+  return val_float(remainder(x[0], x[1]));
+}
+
+static Value m_fma(VM *vm, const CallArgs *a) {
+  double x[3];
+  if (num_arg(vm, a, "fma", 3, x) < 0) return VAL_ERR;
+  double r = fma(x[0], x[1], x[2]);
+  if (isnan(r) && !isnan(x[0]) && !isnan(x[1]) && !isnan(x[2])) return domain_error(vm);
+  if (isinf(r) && !isinf(x[0]) && !isinf(x[1]) && !isinf(x[2])) return range_error(vm);
+  return val_float(r);
+}
+
+static Value m_ulp(VM *vm, const CallArgs *a) {
+  double x[1];
+  if (num_arg(vm, a, "ulp", 1, x) < 0) return VAL_ERR;
+  if (isnan(x[0])) return val_float(x[0]);
+  double ax = fabs(x[0]);
+  if (isinf(ax)) return val_float(ax);
+  double next = nextafter(ax, INFINITY);
+  if (isinf(next)) return val_float(ax - nextafter(ax, 0.0));
+  return val_float(next - ax);
+}
+
+static Value m_nextafter(VM *vm, const CallArgs *a) {
+  if (args_count(vm, a, "nextafter", 2, 2) < 0) return VAL_ERR;
+  double x[2];
+  if (val_as_double(vm, a->pos[0], &x[0]) < 0 || val_as_double(vm, a->pos[1], &x[1]) < 0) return VAL_ERR;
+  int64_t steps = 1;
+  for (size_t k = 0; k < a->nkw; k++) {
+    if (strcmp(a->kwn[k]->data, "steps") != 0) return vm_raise(vm, EXC_TypeError, "nextafter() got an unexpected keyword argument '%s'", a->kwn[k]->data);
+    if (a->kwv[k].tag == V_NONE) continue;
+    if (val_as_index(vm, a->kwv[k], &steps) < 0) return VAL_ERR;
+  }
+  if (steps < 0) return vm_raise(vm, EXC_ValueError, "steps must be a non-negative integer%s", "");
+  double r = x[0];
+  for (int64_t i = 0; i < steps && r != x[1] && !isnan(r); i++) r = nextafter(r, x[1]);
+  return val_float(r);
+}
+
+/* fsum: exact summation of floats (Shewchuk's partials, as in CPython). */
+static Value m_fsum(VM *vm, const CallArgs *a) {
+  if (args_count(vm, a, "fsum", 1, 1) < 0) return VAL_ERR;
+  Value it = val_iter(vm, a->pos[0]);
+  if (val_is_err(it)) return VAL_ERR;
+  size_t n = 0, cap = 32;
+  double *p = xmalloc(cap * sizeof *p);
+  double special = 0.0;
+  bool have_special = false;
+  Value err = VAL_NONE;
+  for (Value v = val_next(vm, it); !val_is_err(v); v = val_next(vm, it)) {
+    double x;
+    int rc = val_as_double(vm, v, &x);
+    val_decref(v);
+    if (rc < 0) {
+      err = VAL_ERR;
+      break;
+    }
+    if (!isfinite(x)) {
+      special = have_special ? special + x : x;
+      have_special = true;
+      continue;
+    }
+    size_t i = 0;
+    for (size_t j = 0; j < n; j++) {
+      double y = p[j];
+      if (fabs(x) < fabs(y)) {
+        double t = x;
+        x = y;
+        y = t;
+      }
+      double hi = x + y;
+      double lo = y - (hi - x);
+      if (lo != 0.0) p[i++] = lo;
+      x = hi;
+    }
+    n = i;
+    if (n == cap) {
+      cap *= 2;
+      p = xrealloc(p, cap * sizeof *p);
+    }
+    p[n++] = x;
+  }
+  val_decref(it);
+  if (val_is_err(err) || !val_is_err(vm->exc)) {
+    free(p);
+    return VAL_ERR;
+  }
+  if (have_special) {
+    free(p);
+    if (isnan(special) && true) return val_float(special);
+    return val_float(special);
+  }
+  double hi = 0.0;
+  if (n > 0) {
+    size_t i = n;
+    hi = p[--i];
+    double lo = 0.0;
+    while (i > 0) {
+      double x = hi;
+      double y = p[--i];
+      hi = x + y;
+      double yr = hi - x;
+      lo = y - yr;
+      if (lo != 0.0) break;
+    }
+    if (i > 0 && ((lo < 0.0 && p[i - 1] < 0.0) || (lo > 0.0 && p[i - 1] > 0.0))) {
+      double y = lo * 2.0;
+      double x = hi + y;
+      double yr = x - hi;
+      if (y == yr) hi = x;
+    }
+  }
+  free(p);
+  return val_float(hi);
+}
+
+static Value m_dist(VM *vm, const CallArgs *a) {
+  if (args_count(vm, a, "dist", 2, 2) < 0) return VAL_ERR;
+  double *v[2] = {NULL, NULL};
+  size_t len[2] = {0, 0};
+  Value r = VAL_ERR;
+  for (int k = 0; k < 2; k++) {
+    Value it = val_iter(vm, a->pos[k]);
+    if (val_is_err(it)) goto out;
+    size_t cap = 8;
+    v[k] = xmalloc(cap * sizeof(double));
+    for (Value e = val_next(vm, it); !val_is_err(e); e = val_next(vm, it)) {
+      double x;
+      int rc = val_as_double(vm, e, &x);
+      val_decref(e);
+      if (rc < 0) {
+        val_decref(it);
+        goto out;
+      }
+      if (len[k] == cap) {
+        cap *= 2;
+        v[k] = xrealloc(v[k], cap * sizeof(double));
+      }
+      v[k][len[k]++] = x;
+    }
+    val_decref(it);
+    if (!val_is_err(vm->exc)) goto out;
+  }
+  if (len[0] != len[1]) {
+    vm_raise(vm, EXC_ValueError, "both points must have the same number of dimensions%s", "");
+    goto out;
+  }
+  {
+    double mx = 0;
+    bool inf = false, nan = false;
+    for (size_t i = 0; i < len[0]; i++) {
+      double d = fabs(v[0][i] - v[1][i]);
+      if (isinf(d)) inf = true;
+      else if (isnan(d)) nan = true;
+      else if (d > mx) mx = d;
+    }
+    if (inf) r = val_float(INFINITY);
+    else if (nan) r = val_float(NAN);
+    else if (mx == 0.0) r = val_float(0.0);
+    else {
+      /* scaled sum of squares, compensated with fma-free Neumaier summation */
+      double sum = 0, c = 0;
+      for (size_t i = 0; i < len[0]; i++) {
+        double d = (v[0][i] - v[1][i]) / mx;
+        double t = sum + d * d;
+        c += fabs(sum) >= fabs(d * d) ? (sum - t) + d * d : (d * d - t) + sum;
+        sum = t;
+      }
+      r = val_float(mx * sqrt(sum + c));
+    }
+  }
+out:
+  free(v[0]);
+  free(v[1]);
+  return r;
+}
+
 Value mod_math_init(VM *vm) {
-  Value m = mod_create(vm, "math");
+  Value m = mod_create(vm, "_math");
   static const struct {
     const char *name;
     NativeFn fn;
   } fns[] = {
+      {"acosh", m_acosh},   {"asinh", m_asinh},     {"atanh", m_atanh},   {"cbrt", m_cbrt},     {"erf", m_erf},
+      {"erfc", m_erfc},     {"exp2", m_exp2},       {"expm1", m_expm1},   {"log1p", m_log1p},   {"gamma", m_gamma},
+      {"lgamma", m_lgamma}, {"remainder", m_remainder}, {"fma", m_fma},   {"ulp", m_ulp},       {"nextafter", m_nextafter},
+      {"fsum", m_fsum},     {"dist", m_dist},
       {"sin", m_sin},       {"cos", m_cos},         {"tan", m_tan},       {"asin", m_asin},     {"acos", m_acos},
       {"atan", m_atan},     {"atan2", m_atan2},     {"sinh", m_sinh},     {"cosh", m_cosh},     {"tanh", m_tanh},
       {"sqrt", m_sqrt},     {"exp", m_exp},         {"log", m_log},       {"log2", m_log2},     {"log10", m_log10},

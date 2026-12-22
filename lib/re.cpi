@@ -1,23 +1,63 @@
 """re - regular expressions. The matching engine is native (_re); this module is the public API."""
 import _re
 
-NOFLAG = 0
-T = TEMPLATE = 1
-I = IGNORECASE = 2
-L = LOCALE = 4
-M = MULTILINE = 8
-S = DOTALL = 16
-U = UNICODE = 32
-X = VERBOSE = 64
-DEBUG = 128
-A = ASCII = 256
+import enum as _enum
+
+
+class RegexFlag(_enum.IntFlag):
+    NOFLAG = 0
+    TEMPLATE = 1
+    IGNORECASE = 2
+    LOCALE = 4
+    MULTILINE = 8
+    DOTALL = 16
+    UNICODE = 32
+    VERBOSE = 64
+    DEBUG = 128
+    ASCII = 256
+
+    T = TEMPLATE
+    I = IGNORECASE
+    L = LOCALE
+    M = MULTILINE
+    S = DOTALL
+    U = UNICODE
+    X = VERBOSE
+    A = ASCII
+
+    def __repr__(self):
+        value = int(self)
+        if value == 0:
+            return "re.NOFLAG"
+        names = []
+        for member in (RegexFlag.TEMPLATE, RegexFlag.IGNORECASE, RegexFlag.LOCALE, RegexFlag.MULTILINE,
+                       RegexFlag.DOTALL, RegexFlag.UNICODE, RegexFlag.VERBOSE, RegexFlag.DEBUG, RegexFlag.ASCII):
+            if value & int(member):
+                names.append("re." + member.name)
+                value &= ~int(member)
+        if value:
+            names.append(hex(value))
+        return "|".join(names)
+
+    __str__ = __repr__
+
+
+NOFLAG = RegexFlag.NOFLAG
+T = TEMPLATE = RegexFlag.TEMPLATE
+I = IGNORECASE = RegexFlag.IGNORECASE
+L = LOCALE = RegexFlag.LOCALE
+M = MULTILINE = RegexFlag.MULTILINE
+S = DOTALL = RegexFlag.DOTALL
+U = UNICODE = RegexFlag.UNICODE
+X = VERBOSE = RegexFlag.VERBOSE
+DEBUG = RegexFlag.DEBUG
+A = ASCII = RegexFlag.ASCII
 
 _MATCH = 0
 _FULLMATCH = 1
 _SEARCH = 2
 
-_FLAG_NAMES = [(I, "re.IGNORECASE"), (L, "re.LOCALE"), (M, "re.MULTILINE"), (S, "re.DOTALL"),
-               (U, "re.UNICODE"), (X, "re.VERBOSE"), (DEBUG, "re.DEBUG"), (A, "re.ASCII")]
+_FLAG_NAMES = [(int(f), "re." + f.name) for f in (I, L, M, S, U, X, DEBUG, A)]
 
 
 class error(Exception):
@@ -475,3 +515,34 @@ def _subx(pattern, repl, string, count):
     if last < len(string):
         out.append(string[last:])
     return empty.join(out), n
+
+
+class Scanner:
+    """Lexical scanner: tries each (phrase, action) of the lexicon in order at the current position."""
+
+    def __init__(self, lexicon, flags=0):
+        self.lexicon = lexicon
+        self._patterns = [compile(phrase, flags) for phrase, _ in lexicon]
+
+    def scan(self, string):
+        result = []
+        i = 0
+        while True:
+            m = None
+            for k, pat in enumerate(self._patterns):
+                m = pat.match(string, i)
+                if m:
+                    action = self.lexicon[k][1]
+                    break
+            if not m:
+                break
+            j = m.end()
+            if i == j:
+                break
+            if callable(action):
+                self.match = m
+                action = action(self, m.group())
+            if action is not None:
+                result.append(action)
+            i = j
+        return result, string[i:]

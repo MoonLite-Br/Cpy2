@@ -1,0 +1,40 @@
+"""pwd - the Unix user database."""
+
+from collections import namedtuple as _namedtuple
+from _pwd import _getpwnam, _getpwuid, _getpwall
+
+_struct_passwd = _namedtuple("struct_passwd", ["pw_name", "pw_passwd", "pw_uid", "pw_gid", "pw_gecos", "pw_dir", "pw_shell"])
+
+
+class struct_passwd(_struct_passwd):
+    """struct_passwd: a named tuple of one database entry."""
+
+    __slots__ = ()
+
+    def __repr__(self):
+        return "pwd." + _struct_passwd.__repr__(self)
+
+
+struct_passwd.__module__ = "pwd"
+
+
+def getpwnam(name):
+    if not isinstance(name, str):
+        raise TypeError("getpwnam() argument must be str, not %s" % type(name).__name__)
+    entry = _getpwnam(name)
+    if entry is None:
+        raise KeyError("getpwnam(): name not found: %r" % name)
+    return struct_passwd(*entry)
+
+
+def getpwuid(uid):
+    if not isinstance(uid, int):
+        raise TypeError("'%s' object cannot be interpreted as an integer" % type(uid).__name__)
+    entry = _getpwuid(uid)
+    if entry is None:
+        raise KeyError("getpwuid(): uid not found: %d" % uid)
+    return struct_passwd(*entry)
+
+
+def getpwall():
+    return [struct_passwd(*entry) for entry in _getpwall()]

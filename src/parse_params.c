@@ -34,8 +34,8 @@ static Param parse_param(Parser *p, ParamState *st, bool lambda, bool allow_defa
   const Token *t = expect(p, TK_NAME, "invalid syntax");
   prm.name = dup_name(p, t);
   check_duplicate(p, st, t, prm.name);
-  if (!lambda && accept(p, TK_COLON)) prm.annotation = parse_expr(p);
-  if (allow_default && accept(p, TK_ASSIGN)) prm.default_ = parse_expr(p);
+  if (!lambda && parser_accept(p, TK_COLON)) prm.annotation = parse_expr(p);
+  if (allow_default && parser_accept(p, TK_ASSIGN)) prm.default_ = parse_expr(p);
   return prm;
 }
 
@@ -96,13 +96,13 @@ void parse_params(Parser *p, Params *out, bool lambda) {
       advance(p);
       Param prm = parse_param(p, &st, lambda, false);
       st.kwarg = copy_param(p, &prm);
-      accept(p, TK_COMMA);
+      parser_accept(p, TK_COMMA);
       if (tok(p)->kind != end) fail_at_token(p, tok(p), "arguments cannot follow var-keyword argument");
       break;
     } else {
       parse_named(p, &st, lambda);
     }
-    if (!accept(p, TK_COMMA)) break;
+    if (!parser_accept(p, TK_COMMA)) break;
   }
   if (bare_star && !st.vararg && st.kwonly.n == 0) fail_at_token(p, bare_star, "named arguments must follow bare *");
   out->pos = st.pos.data;

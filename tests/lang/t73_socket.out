@@ -1,0 +1,12 @@
+2 1 True
+b'hello\n' b'world\n'
+b'pong' 2.0
+b''
+refused 111
+b'x'
+b'dgram'
+timeout timed out
+b'\x01\x02\x03\x04' 1.2.3.4 256 127.0.0.1
+[(<AddressFamily.AF_INET: 2>, <SocketKind.SOCK_STREAM: 1>, 6, '', ('127.0.0.1', 80))]
+gaierror gaierror
+closed 9

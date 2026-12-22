@@ -144,6 +144,12 @@ static Value int_new_impl(VM *vm, const CallArgs *a, Value x) {
   return vm_raise(vm, EXC_TypeError, "int() argument must be a string or a real number, not '%s'", val_type_name(vm, x));
 }
 
+static Value num_conjugate(VM *vm, const CallArgs *a) {
+  if (args_count(vm, a, "conjugate", 1, 1) < 0) return VAL_ERR;
+  Value v = a->pos[0];
+  return v.tag == V_BOOL ? val_int(v.u.i) : val_incref(v);
+}
+
 static Value i_bit_length(VM *vm, const CallArgs *a) {
   (void)vm;
   if (val_is_obj(a->pos[0], K_BIGINT)) return val_int(big_bit_length(a->pos[0]));
@@ -416,8 +422,8 @@ static Value none_new_fn(VM *vm, const CallArgs *a) {
 }
 
 void types_num_init(VM *vm) {
-  static const MethodDef int_defs[] = {{"bit_length", i_bit_length}, {"to_bytes", i_to_bytes}, {"from_bytes", i_from_bytes}, {"as_integer_ratio", i_as_integer_ratio}, {"__new__", int_new_fn}};
-  static const MethodDef float_defs[] = {{"is_integer", f_is_integer}, {"as_integer_ratio", f_as_integer_ratio}, {"__new__", float_new_fn}};
+  static const MethodDef int_defs[] = {{"bit_length", i_bit_length}, {"conjugate", num_conjugate}, {"to_bytes", i_to_bytes}, {"from_bytes", i_from_bytes}, {"as_integer_ratio", i_as_integer_ratio}, {"__new__", int_new_fn}};
+  static const MethodDef float_defs[] = {{"is_integer", f_is_integer}, {"conjugate", num_conjugate}, {"as_integer_ratio", f_as_integer_ratio}, {"__new__", float_new_fn}};
   static const MethodDef bool_defs[] = {{"__new__", bool_new_fn}};
   static const MethodDef none_defs[] = {{"__new__", none_new_fn}};
   register_methods(vm, vm->int_class, int_defs, sizeof int_defs / sizeof *int_defs);

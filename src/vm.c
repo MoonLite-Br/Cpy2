@@ -334,13 +334,40 @@ static bool source_line(const char *path, int line, char *buf, size_t cap) {
 
 static void print_tb_header(FILE *out, bool color) { fprintf(out, "%sTraceback (most recent call last):%s\n", color ? "\x1b[1m" : "", color ? "\x1b[0m" : ""); }
 
-static void print_tb_line(FILE *out, bool color, const char *file, int line, const char *func) {
-  fprintf(out, "  %sFile \"%s\", line %d, in %s%s\n", color ? "\x1b[36m" : "", file, line, func, color ? "\x1b[0m" : "");
+#define TB_SOURCE_MAX 200   /* longer source lines are cut (with "...") */
+#define TB_MESSAGE_MAX 4000 /* longer exception messages are cut */
+#define TB_REPEAT_SHOWN 3   /* identical consecutive frames shown before collapsing */
+
+typedef struct TbLine {
+  const char *file;
+  int line;
+  const char *func;
+} TbLine;
+
+static void print_tb_line(FILE *out, bool color, const TbLine *e) {
+  fprintf(out, "  %sFile \"%s\", line %d, in %s%s\n", color ? "\x1b[36m" : "", e->file, e->line, e->func, color ? "\x1b[0m" : "");
   char buf[512];
-  if (source_line(file, line, buf, sizeof buf)) {
+  if (source_line(e->file, e->line, buf, sizeof buf)) {
     const char *p = buf;
     while (*p == ' ' || *p == '\t') p++;
-    fprintf(out, "    %s\n", p);
+    size_t n = strlen(p);
+    if (n > TB_SOURCE_MAX) fprintf(out, "    %.*s...\n", TB_SOURCE_MAX, p);
+    else fprintf(out, "    %s\n", p);
+  }
+}
+
+/* Prints frames outermost first; runs of identical frames collapse like CPython's "[Previous line repeated N more times]". */
+static void print_tb_entries(FILE *out, bool color, const TbLine *es, size_t n) {
+  size_t run = 0;
+  for (size_t i = 0; i < n; i++) {
+    bool same = i && es[i].line == es[i - 1].line && !strcmp(es[i].file, es[i - 1].file) && !strcmp(es[i].func, es[i - 1].func);
+    run = same ? run + 1 : 1;
+    if (run <= TB_REPEAT_SHOWN) {
+      print_tb_line(out, color, &es[i]);
+    } else if (i + 1 == n || es[i + 1].line != es[i].line || strcmp(es[i + 1].file, es[i].file) || strcmp(es[i + 1].func, es[i].func)) {
+      size_t extra = run - TB_REPEAT_SHOWN;
+      fprintf(out, "  [Previous line repeated %zu more time%s]\n", extra, extra == 1 ? "" : "s");
+    }
   }
 }
 
@@ -360,16 +387,25 @@ static void print_exc(VM *vm, FILE *out, bool color, Value exc, bool live_tb, in
     }
   }
   if (live_tb) {
-    if (vm->ntb) print_tb_header(out, color);
-    for (size_t i = vm->ntb; i-- > 0;) print_tb_line(out, color, vm->tb[i].filename->data, vm->tb[i].line, vm->tb[i].funcname->data);
+    if (vm->ntb) {
+      TbLine *es = xmalloc(vm->ntb * sizeof *es);
+      for (size_t i = 0; i < vm->ntb; i++) es[i] = (TbLine){vm->tb[vm->ntb - 1 - i].filename->data, vm->tb[vm->ntb - 1 - i].line, vm->tb[vm->ntb - 1 - i].funcname->data};
+      print_tb_header(out, color);
+      print_tb_entries(out, color, es, vm->ntb);
+      free(es);
+    }
   } else {
     Value tb = exc_attr(exc, vm->names[N_traceback]);
     if (val_is_obj(tb, K_TUPLE) && as_tuple(tb)->n) {
-      print_tb_header(out, color);
-      for (size_t i = as_tuple(tb)->n; i-- > 0;) {
-        Tuple *e = as_tuple(as_tuple(tb)->items[i]);
-        print_tb_line(out, color, as_str(e->items[0])->data, (int)e->items[2].u.i, as_str(e->items[1])->data);
+      size_t n = as_tuple(tb)->n;
+      TbLine *es = xmalloc(n * sizeof *es);
+      for (size_t i = 0; i < n; i++) {
+        Tuple *e = as_tuple(as_tuple(tb)->items[n - 1 - i]);
+        es[i] = (TbLine){as_str(e->items[0])->data, (int)e->items[2].u.i, as_str(e->items[1])->data};
       }
+      print_tb_header(out, color);
+      print_tb_entries(out, color, es, n);
+      free(es);
     }
   }
   char *msg = NULL;
@@ -378,7 +414,9 @@ static void print_exc(VM *vm, FILE *out, bool color, Value exc, bool live_tb, in
   vm->exc = VAL_ERR;
   vm_exc_message(vm, keep, &msg);
   vm->exc = saved;
-  fprintf(out, "%s%s%s\n", color ? "\x1b[1;31m" : "", msg, color ? "\x1b[0m" : "");
+  size_t mlen = strlen(msg);
+  if (mlen > TB_MESSAGE_MAX) fprintf(out, "%s%.*s... [%zu more characters]%s\n", color ? "\x1b[1;31m" : "", TB_MESSAGE_MAX, msg, mlen - TB_MESSAGE_MAX, color ? "\x1b[0m" : "");
+  else fprintf(out, "%s%s%s\n", color ? "\x1b[1;31m" : "", msg, color ? "\x1b[0m" : "");
   free(msg);
   val_decref(keep);
 }
@@ -394,12 +432,40 @@ void vm_print_traceback(VM *vm, FILE *out) {
 
 /* ---- the interpreter loop ---- */
 
-static Value name_error(VM *vm, const char *fmt, const char *name, ExcId id) { return vm_raise(vm, id, fmt, name); }
+#define NAME_SHOWN_MAX 80 /* longer identifiers are cut in error messages */
+
+static Value name_error(VM *vm, const char *fmt, const char *name, ExcId id) {
+  if (strlen(name) <= NAME_SHOWN_MAX) return vm_raise(vm, id, fmt, name);
+  char shown[NAME_SHOWN_MAX + 4];
+  snprintf(shown, sizeof shown, "%.*s...", NAME_SHOWN_MAX, name);
+  return vm_raise(vm, id, fmt, shown);
+}
+
+/* `complex` and the helper behind the literal 3j live in lib/_complex.cpi; they become builtins on first use. */
+static Value lazy_builtin(VM *vm, Str *name) {
+  if (strcmp(name->data, "complex") && strcmp(name->data, "__imag__")) return VAL_ERR;
+  Value m = import_name(vm, "_complex", 0, VAL_NONE, NULL);
+  if (val_is_err(m)) return VAL_ERR;
+  Dict *d = ((ModuleObj *)m.u.o)->dict;
+  Value cls = dict_get_cstr(d, "complex");
+  Value lit = dict_get_cstr(d, "imag_literal");
+  if (!val_is_err(cls) && !val_is_err(lit)) {
+    Value k1 = str_from_cstr("complex"), k2 = str_from_cstr("__imag__");
+    dict_set_str(vm->builtins, as_str(k1), cls);
+    dict_set_str(vm->builtins, as_str(k2), lit);
+    val_decref(k1);
+    val_decref(k2);
+  }
+  val_decref(m);
+  return dict_get_str(vm->builtins, name);
+}
 
 static Value lookup_global(VM *vm, Frame *f, Str *name) {
   Value v = dict_get_str(f->globals, name);
   if (!val_is_err(v)) return v;
-  return dict_get_str(vm->builtins, name);
+  v = dict_get_str(vm->builtins, name);
+  if (!val_is_err(v)) return v;
+  return lazy_builtin(vm, name);
 }
 
 static Value make_function(Frame *f, Value code, Value defaults, Value kwdefaults, Value closure) {
@@ -1326,6 +1392,52 @@ Value vm_run_code(VM *vm, Code *code, Dict *globals, Dict *locals) {
   return vm_run_frame(vm, f);
 }
 
+#define SYNTAX_SHOWN_MAX 120 /* columns of the offending line shown around the caret */
+
+/* Renders one source line for display: control and invalid bytes become \xNN, so the terminal never sees them.
+ * Returns the heap string; *caret receives the display column of byte offset `col` (or -1). */
+static char *render_source_line(const char *p, size_t len, int col, int *caret) {
+  char *out = xmalloc(len * 4 + 1);
+  size_t o = 0;
+  *caret = -1;
+  for (size_t i = 0; i < len;) {
+    if (col >= 0 && i == (size_t)col) *caret = (int)o;
+    unsigned char c = (unsigned char)p[i];
+    size_t step = 1;
+    if (c == '\t') {
+      out[o++] = ' ';
+    } else if (c < 0x20 || c == 0x7f) {
+      o += (size_t)sprintf(out + o, "\\x%02x", c);
+    } else if (c < 0x80) {
+      out[o++] = (char)c;
+    } else {
+      size_t need = c >= 0xf0 ? 4 : c >= 0xe0 ? 3 : c >= 0xc0 ? 2 : 0;
+      bool ok = need && i + need <= len && c <= 0xf4;
+      for (size_t k = 1; ok && k < need; k++) ok = ((unsigned char)p[i + k] & 0xc0) == 0x80;
+      if (ok) {
+        memcpy(out + o, p + i, need);
+        o += need;
+        step = need;
+      } else {
+        o += (size_t)sprintf(out + o, "\\x%02x", c);
+      }
+    }
+    if (col >= 0 && (size_t)col > i && (size_t)col < i + step) *caret = (int)o;
+    i += step;
+  }
+  if (col >= 0 && *caret < 0 && (size_t)col >= len) *caret = (int)o;
+  out[o] = 0;
+  return out;
+}
+
+/* Counts the display columns (code points) of a rendered string up to byte offset `upto`. */
+static int display_cols(const char *s, size_t upto) {
+  int n = 0;
+  for (size_t i = 0; i < upto && s[i]; i++)
+    if (((unsigned char)s[i] & 0xc0) != 0x80) n++;
+  return n;
+}
+
 static void print_syntax_error(const char *kind, const char *filename, const char *src, int line, int col, const char *msg) {
   fprintf(stderr, "  File \"%s\", line %d\n", filename, line);
   const char *p = src;
@@ -1343,8 +1455,37 @@ static void print_syntax_error(const char *kind, const char *filename, const cha
     len--;
     if (col > 0) col--;
   }
-  if (len) fprintf(stderr, "    %.*s\n", (int)len, p);
-  if (len && col >= 0) fprintf(stderr, "    %*s^\n", col, "");
+  if (len) {
+    int caret_byte;
+    char *shown = render_source_line(p, len, col, &caret_byte);
+    int caret = caret_byte < 0 ? -1 : display_cols(shown, (size_t)caret_byte);
+    const char *text = shown;
+    const char *lead = "";
+    int total = display_cols(shown, strlen(shown));
+    int skip = 0;
+    if (total > SYNTAX_SHOWN_MAX) {  /* window of SYNTAX_SHOWN_MAX columns around the caret */
+      int start = caret > SYNTAX_SHOWN_MAX / 2 ? caret - SYNTAX_SHOWN_MAX / 2 : 0;
+      if (start + SYNTAX_SHOWN_MAX > total) start = total - SYNTAX_SHOWN_MAX;
+      skip = start;
+      int seen = 0;
+      while (*text && seen < start) {
+        text++;
+        if (((unsigned char)*text & 0xc0) != 0x80) seen++;
+      }
+      if (start) lead = "...";
+    }
+    int shown_cols = 0;
+    const char *end = text;
+    while (*end && shown_cols < SYNTAX_SHOWN_MAX) {
+      end++;
+      while (((unsigned char)*end & 0xc0) == 0x80) end++;
+      shown_cols++;
+    }
+    bool more = *end != 0;
+    fprintf(stderr, "    %s%.*s%s\n", lead, (int)(end - text), text, more ? "..." : "");
+    if (caret >= 0) fprintf(stderr, "    %*s^\n", caret - skip + (int)strlen(lead), "");
+    free(shown);
+  }
   fprintf(stderr, "%s: %s\n", kind, msg);
 }
 
@@ -1390,14 +1531,14 @@ int vm_run_source(VM *vm, const char *src, const char *filename) {
   if (!parse_module(arena, src, &mod, &perr)) {
     print_syntax_error(perr.kind, filename, src, perr.line, perr.col, perr.message);
     arena_free(arena);
-    return 1;
+    return EXIT_SYNTAX;
   }
   CompileError cerr;
   Value code = compile_module(vm, &mod, filename, &cerr);
   arena_free(arena);
   if (val_is_err(code)) {
     print_syntax_error("SyntaxError", filename, src, cerr.line, -1, cerr.message);
-    return 1;
+    return EXIT_SYNTAX;
   }
   Value globals = dict_new();
   Value main_name = str_from_cstr("__main__");
@@ -1409,7 +1550,7 @@ int vm_run_source(VM *vm, const char *src, const char *filename) {
   val_decref(file_key);
   val_decref(file);
   Value r = vm_run_code(vm, as_code(code), as_dict(globals), as_dict(globals));
-  int status = 0;
+  int status = EXIT_OK;
   if (val_is_err(r)) {
     Value exc = vm->exc;
     if (val_is_obj(exc, K_INSTANCE) && class_is_subclass(((Instance *)exc.u.o)->cls, vm->exc_class[EXC_SystemExit])) {
@@ -1428,7 +1569,7 @@ int vm_run_source(VM *vm, const char *src, const char *filename) {
       }
     } else {
       vm_print_traceback(vm, stderr);
-      status = 1;
+      status = val_is_obj(exc, K_INSTANCE) && class_is_subclass(((Instance *)exc.u.o)->cls, vm->exc_class[EXC_KeyboardInterrupt]) ? EXIT_INTERRUPTED : EXIT_UNCAUGHT;
     }
     vm_clear_error(vm);
   } else {

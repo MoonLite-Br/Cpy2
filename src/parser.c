@@ -53,6 +53,23 @@ Node *node_new(Parser *p, NodeKind kind, int line, int col) {
   return n;
 }
 
+/* A bracket that is never closed makes every later error a consequence of it: report the bracket instead
+ * (like CPython), unless the failure happened before the bracket was opened. */
+static void prefer_unclosed_bracket(Parser *p, int line, int col) {
+  for (const Token *t = &p->toks[p->pos]; t->kind != TK_EOF; t++) {
+    if (t->kind != TK_ERROR) continue;
+    size_t n = strlen(t->u.err.msg);
+    static const char tail[] = "was never closed";
+    if (n >= sizeof tail - 1 && !strcmp(t->u.err.msg + n - (sizeof tail - 1), tail) && (t->line < line || (t->line == line && t->col < col))) {
+      p->err->kind = t->u.err.kind;
+      p->err->line = t->line;
+      p->err->col = t->col;
+      snprintf(p->err->message, sizeof p->err->message, "%s", t->u.err.msg);
+    }
+    return;
+  }
+}
+
 _Noreturn void parser_fail(Parser *p, const char *kind, int line, int col, const char *fmt, ...) {
   va_list ap;
   va_start(ap, fmt);
@@ -61,10 +78,54 @@ _Noreturn void parser_fail(Parser *p, const char *kind, int line, int col, const
   p->err->kind = kind;
   p->err->line = line;
   p->err->col = col;
+  if (!strcmp(kind, "SyntaxError") && !strncmp(p->err->message, "invalid syntax", 14)) prefer_unclosed_bracket(p, line, col);
   longjmp(p->jb, 1);
 }
 
+/* Describes a token for "unexpected X" messages. */
+static void describe_token(const Token *t, char *out, size_t cap) {
+  switch (t->kind) {
+    case TK_NEWLINE: snprintf(out, cap, "end of line"); return;
+    case TK_EOF: snprintf(out, cap, "end of input"); return;
+    case TK_INDENT: snprintf(out, cap, "indent"); return;
+    case TK_DEDENT: snprintf(out, cap, "dedent"); return;
+    default: break;
+  }
+  size_t n = t->len < 24 ? t->len : 24;
+  snprintf(out, cap, "'%.*s%s'", (int)n, t->start, t->len > n ? "..." : "");
+}
+
+static const char *expected_name(TokKind k) {
+  switch (k) {
+    case TK_RPAR: return "')'";
+    case TK_RSQB: return "']'";
+    case TK_RBRACE: return "'}'";
+    case TK_LPAR: return "'('";
+    case TK_COLON: return "':'";
+    case TK_COMMA: return "','";
+    case TK_NAME: return "a name";
+    case KW_FOR: return "'for'";
+    case KW_IN: return "'in'";
+    default: return NULL;
+  }
+}
+
+/* "invalid syntax" says what was found and, when known, what was required instead. */
+static _Noreturn void fail_at_token_expecting(Parser *p, const Token *t, const char *msg, TokKind wanted) {
+  if (strcmp(msg, "invalid syntax")) fail_at_token(p, t, msg);
+  char found[48];
+  describe_token(t, found, sizeof found);
+  const char *want = expected_name(wanted);
+  if (want) parser_fail(p, "SyntaxError", t->line, t->col, "invalid syntax: expected %s, found %s", want, found);
+  parser_fail(p, "SyntaxError", t->line, t->col, "invalid syntax: unexpected %s", found);
+}
+
 _Noreturn void fail_at_token(Parser *p, const Token *t, const char *msg) {
+  if (!strcmp(msg, "invalid syntax")) {
+    char found[48];
+    describe_token(t, found, sizeof found);
+    parser_fail(p, "SyntaxError", t->line, t->col, "invalid syntax: unexpected %s", found);
+  }
   parser_fail(p, "SyntaxError", t->line, t->col, "%s", msg);
 }
 
@@ -90,7 +151,7 @@ const Token *advance(Parser *p) {
   return t;
 }
 
-bool accept(Parser *p, TokKind kind) {
+bool parser_accept(Parser *p, TokKind kind) {
   if (tok(p)->kind != kind) return false;
   p->pos++;
   return true;
@@ -98,7 +159,7 @@ bool accept(Parser *p, TokKind kind) {
 
 const Token *expect(Parser *p, TokKind kind, const char *msg) {
   const Token *t = tok(p);
-  if (t->kind != kind) fail_at_token(p, t, msg);
+  if (t->kind != kind) fail_at_token_expecting(p, t, msg, kind);
   return advance(p);
 }
 
@@ -150,7 +211,7 @@ static NodeList parse_block(Parser *p) {
     if (t->kind != TK_INDENT) parser_fail(p, "IndentationError", t->line, t->col, "expected an indented block");
     advance(p);
     while (tok(p)->kind != TK_DEDENT && tok(p)->kind != TK_EOF) parse_statement(p, &stmts);
-    accept(p, TK_DEDENT);
+    parser_accept(p, TK_DEDENT);
   } else {
     parse_simple_stmts(p, &stmts);
   }
@@ -166,7 +227,7 @@ static NodeList parse_colon_block(Parser *p) {
 /* [else ':' block] shared by if, while, for and try */
 static NodeList parse_optional_else(Parser *p) {
   NodeList none = {NULL, 0};
-  if (!accept(p, KW_ELSE)) return none;
+  if (!parser_accept(p, KW_ELSE)) return none;
   return parse_colon_block(p);
 }
 
@@ -191,7 +252,7 @@ static Node *parse_raise(Parser *p) {
   Node *n = node_new(p, S_RAISE, t->line, t->col);
   if (tok_starts_expr(tok(p)->kind)) {
     n->u.raise.exc = parse_expr(p);
-    if (accept(p, KW_FROM)) n->u.raise.cause = parse_expr(p);
+    if (parser_accept(p, KW_FROM)) n->u.raise.cause = parse_expr(p);
   }
   return n;
 }
@@ -205,7 +266,7 @@ static Node *parse_scope_decl(Parser *p) {
   do {
     const char *name = name_text(p, expect_name(p));
     vec_push(p->arena, &names, &name, sizeof name);
-  } while (accept(p, TK_COMMA));
+  } while (parser_accept(p, TK_COMMA));
   n->u.names.v = names.data;
   n->u.names.n = names.n;
   return n;
@@ -221,7 +282,7 @@ static Node *parse_del(Parser *p) {
     Node *target = parse_bitor(p);
     check_target(p, target, TARGET_DEL);
     vec_push(p->arena, &targets, &target, sizeof target);
-  } while (accept(p, TK_COMMA) && tok_starts_expr(tok(p)->kind));
+  } while (parser_accept(p, TK_COMMA) && tok_starts_expr(tok(p)->kind));
   n->u.elts = vec_nodes(&targets);
   return n;
 }
@@ -231,7 +292,7 @@ static Node *parse_assert(Parser *p) {
   const Token *t = advance(p);
   Node *n = node_new(p, S_ASSERT, t->line, t->col);
   n->u.assert_.test = parse_expr(p);
-  if (accept(p, TK_COMMA)) n->u.assert_.msg = parse_expr(p);
+  if (parser_accept(p, TK_COMMA)) n->u.assert_.msg = parse_expr(p);
   return n;
 }
 
@@ -241,7 +302,7 @@ static const char *parse_dotted_name(Parser *p) {
   memset(&buf, 0, sizeof buf);
   const Token *t = expect_name(p);
   buf_add(p->arena, &buf, t->start, t->len);
-  while (accept(p, TK_DOT)) {
+  while (parser_accept(p, TK_DOT)) {
     t = expect_name(p);
     buf_add(p->arena, &buf, ".", 1);
     buf_add(p->arena, &buf, t->start, t->len);
@@ -250,7 +311,7 @@ static const char *parse_dotted_name(Parser *p) {
 }
 
 static const char *parse_optional_as(Parser *p) {
-  if (!accept(p, KW_AS)) return NULL;
+  if (!parser_accept(p, KW_AS)) return NULL;
   return name_text(p, expect_name(p));
 }
 
@@ -265,7 +326,7 @@ static Node *parse_import(Parser *p) {
     a.name = parse_dotted_name(p);
     a.asname = parse_optional_as(p);
     vec_push(p->arena, &names, &a, sizeof a);
-  } while (accept(p, TK_COMMA));
+  } while (parser_accept(p, TK_COMMA));
   n->u.import.names = names.data;
   n->u.import.n = names.n;
   return n;
@@ -278,7 +339,7 @@ static void parse_import_names(Parser *p, Vec *names, bool parenthesized) {
     a.name = name_text(p, expect_name(p));
     a.asname = parse_optional_as(p);
     vec_push(p->arena, names, &a, sizeof a);
-    if (!accept(p, TK_COMMA)) return;
+    if (!parser_accept(p, TK_COMMA)) return;
     if (parenthesized && tok(p)->kind == TK_RPAR) return;
   }
 }
@@ -301,7 +362,7 @@ static Node *parse_from(Parser *p) {
     a.name = "*";
     a.asname = NULL;
     vec_push(p->arena, &names, &a, sizeof a);
-  } else if (accept(p, TK_LPAR)) {
+  } else if (parser_accept(p, TK_LPAR)) {
     parse_import_names(p, &names, true);
     expect(p, TK_RPAR, "invalid syntax");
   } else {
@@ -335,7 +396,7 @@ static Node *parse_annassign(Parser *p, Node *target) {
   Node *n = node_new(p, S_ANNASSIGN, target->line, target->col);
   n->u.annassign.target = target;
   n->u.annassign.annotation = parse_expr(p);
-  if (accept(p, TK_ASSIGN)) n->u.annassign.value = parse_assigned_value(p);
+  if (parser_accept(p, TK_ASSIGN)) n->u.annassign.value = parse_assigned_value(p);
   return n;
 }
 
@@ -345,7 +406,7 @@ static Node *parse_assign_chain(Parser *p, Node *first) {
   Vec targets;
   memset(&targets, 0, sizeof targets);
   Node *cur = first;
-  while (accept(p, TK_ASSIGN)) {
+  while (parser_accept(p, TK_ASSIGN)) {
     if (cur->kind == E_STARRED) {
       parser_fail(p, "SyntaxError", cur->line, cur->col, "starred assignment target must be in a list or tuple");
     }
@@ -401,7 +462,7 @@ static void parse_simple_stmts(Parser *p, Vec *out) {
   for (;;) {
     Node *n = parse_simple_stmt(p);
     vec_push(p->arena, out, &n, sizeof n);
-    if (!accept(p, TK_SEMI)) break;
+    if (!parser_accept(p, TK_SEMI)) break;
     if (tok(p)->kind == TK_NEWLINE) break;
   }
   expect(p, TK_NEWLINE, "invalid syntax");
@@ -474,7 +535,7 @@ static Node *parse_try(Parser *p) {
   n->u.try_.handlers = handlers.data;
   n->u.try_.nhandlers = handlers.n;
   if (handlers.n > 0) n->u.try_.orelse = parse_optional_else(p);
-  if (accept(p, KW_FINALLY)) {
+  if (parser_accept(p, KW_FINALLY)) {
     n->u.try_.finalbody = parse_colon_block(p);
   } else if (handlers.n == 0) {
     fail_at_token(p, tok(p), "expected 'except' or 'finally' block");
@@ -503,7 +564,7 @@ static void parse_with_item(Parser *p, Vec *items) {
   WithItem item;
   memset(&item, 0, sizeof item);
   item.context = parse_expr(p);
-  if (accept(p, KW_AS)) {
+  if (parser_accept(p, KW_AS)) {
     item.vars = parse_star_target(p);
     check_target(p, item.vars, TARGET_STORE);
   }
@@ -521,7 +582,7 @@ static Node *parse_with(Parser *p, const Token *start, bool is_async) {
   if (paren) advance(p);
   for (;;) {
     parse_with_item(p, &items);
-    if (!accept(p, TK_COMMA)) break;
+    if (!parser_accept(p, TK_COMMA)) break;
     if (paren && tok(p)->kind == TK_RPAR) break;
   }
   if (paren) expect(p, TK_RPAR, "invalid syntax");
@@ -541,7 +602,7 @@ static Node *parse_funcdef(Parser *p, const Token *start, bool is_async, NodeLis
   expect(p, TK_LPAR, "expected '('");
   parse_params(p, &n->u.funcdef.params, false);
   expect(p, TK_RPAR, "invalid syntax");
-  if (accept(p, TK_ARROW)) n->u.funcdef.returns = parse_expr(p);
+  if (parser_accept(p, TK_ARROW)) n->u.funcdef.returns = parse_expr(p);
   n->u.funcdef.body = parse_colon_block(p);
   return n;
 }
@@ -552,7 +613,7 @@ static Node *parse_classdef(Parser *p, NodeList decorators) {
   Node *n = node_new(p, S_CLASSDEF, t->line, t->col);
   n->u.classdef.decorators = decorators;
   n->u.classdef.name = name_text(p, expect_name(p));
-  if (accept(p, TK_LPAR)) {
+  if (parser_accept(p, TK_LPAR)) {
     parse_call_args(p, &n->u.classdef.bases, &n->u.classdef.keywords, &n->u.classdef.nkeywords);
   }
   n->u.classdef.body = parse_colon_block(p);
@@ -574,7 +635,7 @@ static Node *parse_async(Parser *p, NodeList decorators) {
 static Node *parse_decorated(Parser *p) {
   Vec decos;
   memset(&decos, 0, sizeof decos);
-  while (accept(p, TK_AT)) {
+  while (parser_accept(p, TK_AT)) {
     Node *d = parse_named_expr(p);
     vec_push(p->arena, &decos, &d, sizeof d);
     expect(p, TK_NEWLINE, "invalid syntax");

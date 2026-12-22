@@ -41,7 +41,7 @@ Node *parse_expr(Parser *p) {
   if (tok(p)->kind == KW_LAMBDA) return parse_lambda(p);
   parser_enter(p);
   Node *body = parse_disjunction(p);
-  if (accept(p, KW_IF)) {
+  if (parser_accept(p, KW_IF)) {
     Node *n = new_at_node(p, E_IFEXP, body);
     n->u.ifexp.body = body;
     n->u.ifexp.test = parse_disjunction(p);
@@ -92,7 +92,7 @@ Node *parse_star_exprs(Parser *p, bool allow_bare_star) {
   Vec elts;
   memset(&elts, 0, sizeof elts);
   push_node(p, &elts, first);
-  while (accept(p, TK_COMMA) && tok_starts_expr(tok(p)->kind)) {
+  while (parser_accept(p, TK_COMMA) && tok_starts_expr(tok(p)->kind)) {
     if (tok(p)->kind == TK_STAR) {
       const Token *star = advance(p);
       push_node(p, &elts, make_starred(p, star, parse_bitor(p)));
@@ -108,7 +108,7 @@ Node *parse_star_exprs(Parser *p, bool allow_bare_star) {
 /* yield_expr: 'yield' 'from' expression | 'yield' [star_expressions] */
 Node *parse_yield(Parser *p) {
   const Token *t = advance(p);
-  if (accept(p, KW_FROM)) {
+  if (parser_accept(p, KW_FROM)) {
     Node *n = new_at_token(p, E_YIELD_FROM, t);
     n->u.child = parse_expr(p);
     return n;
@@ -126,7 +126,7 @@ static Node *parse_boolop_chain(Parser *p, Node *(*operand)(Parser *), TokKind o
   Vec values;
   memset(&values, 0, sizeof values);
   push_node(p, &values, first);
-  while (accept(p, op)) push_node(p, &values, operand(p));
+  while (parser_accept(p, op)) push_node(p, &values, operand(p));
   Node *n = new_at_node(p, E_BOOLOP, first);
   n->u.boolop.is_and = is_and;
   n->u.boolop.values = vec_nodes(&values);
@@ -167,7 +167,7 @@ static bool accept_compare_op(Parser *p, CmpOp *op) {
     case KW_IN: *op = C_IN; break;
     case KW_IS:
       advance(p);
-      *op = accept(p, KW_NOT) ? C_ISNOT : C_IS;
+      *op = parser_accept(p, KW_NOT) ? C_ISNOT : C_IS;
       return true;
     case KW_NOT:
       if (tok_at(p, 1)->kind != KW_IN) return false;
@@ -368,7 +368,7 @@ void parse_call_args(Parser *p, NodeList *args, Keyword **kws, size_t *nkw) {
   memset(&st, 0, sizeof st);
   while (tok(p)->kind != TK_RPAR) {
     parse_one_arg(p, &st);
-    if (!accept(p, TK_COMMA)) break;
+    if (!parser_accept(p, TK_COMMA)) break;
   }
   expect(p, TK_RPAR, "invalid syntax");
   *args = vec_nodes(&st.args);
@@ -397,7 +397,7 @@ static Node *parse_slice_item(Parser *p) {
   Node *n = lower ? new_at_node(p, E_SLICE, lower) : new_at_token(p, E_SLICE, colon);
   n->u.slice.lower = lower;
   if (slice_part_follows(p)) n->u.slice.upper = parse_expr(p);
-  if (accept(p, TK_COLON) && slice_part_follows(p)) n->u.slice.step = parse_expr(p);
+  if (parser_accept(p, TK_COLON) && slice_part_follows(p)) n->u.slice.step = parse_expr(p);
   return n;
 }
 
@@ -408,7 +408,7 @@ static Node *parse_subscript_index(Parser *p) {
   Vec elts;
   memset(&elts, 0, sizeof elts);
   push_node(p, &elts, first);
-  while (accept(p, TK_COMMA) && tok(p)->kind != TK_RSQB) push_node(p, &elts, parse_slice_item(p));
+  while (parser_accept(p, TK_COMMA) && tok(p)->kind != TK_RSQB) push_node(p, &elts, parse_slice_item(p));
   Node *n = new_at_node(p, E_TUPLE, first);
   n->u.elts = vec_nodes(&elts);
   return n;
@@ -451,14 +451,14 @@ static Node *parse_primary(Parser *p) {
 static Comprehension parse_comp_for(Parser *p) {
   Comprehension c;
   memset(&c, 0, sizeof c);
-  c.is_async = accept(p, KW_ASYNC);
+  c.is_async = parser_accept(p, KW_ASYNC);
   expect(p, KW_FOR, "invalid syntax");
   c.target = parse_target_list(p);
   expect(p, KW_IN, "invalid syntax");
   c.iter = parse_disjunction(p);
   Vec ifs;
   memset(&ifs, 0, sizeof ifs);
-  while (accept(p, KW_IF)) push_node(p, &ifs, parse_disjunction(p));
+  while (parser_accept(p, KW_IF)) push_node(p, &ifs, parse_disjunction(p));
   c.ifs = vec_nodes(&ifs);
   return c;
 }
@@ -488,7 +488,7 @@ static void reject_bare_star(Parser *p, const Node *e) {
 /* '(' ')' | '(' yield_expr ')' | '(' star_named ')' | '(' star_named ',' ... ')' | '(' named_expr comp_for ')' */
 static Node *parse_paren(Parser *p) {
   const Token *open = advance(p);
-  if (accept(p, TK_RPAR)) {
+  if (parser_accept(p, TK_RPAR)) {
     Node *n = new_at_token(p, E_TUPLE, open);
     return n;
   }
@@ -514,7 +514,7 @@ static Node *parse_paren(Parser *p) {
   Vec elts;
   memset(&elts, 0, sizeof elts);
   push_node(p, &elts, first);
-  while (accept(p, TK_COMMA) && tok(p)->kind != TK_RPAR) push_node(p, &elts, parse_star_named(p));
+  while (parser_accept(p, TK_COMMA) && tok(p)->kind != TK_RPAR) push_node(p, &elts, parse_star_named(p));
   expect(p, TK_RPAR, "invalid syntax");
   Node *n = new_at_token(p, E_TUPLE, open);
   n->u.elts = vec_nodes(&elts);
@@ -525,7 +525,7 @@ static Node *parse_paren(Parser *p) {
 static Node *parse_list(Parser *p) {
   const Token *open = advance(p);
   Node *n = new_at_token(p, E_LIST, open);
-  if (accept(p, TK_RSQB)) return n;
+  if (parser_accept(p, TK_RSQB)) return n;
   Node *first = parse_star_named(p);
   if (at_comp_for(p)) {
     reject_bare_star(p, first);
@@ -538,7 +538,7 @@ static Node *parse_list(Parser *p) {
   Vec elts;
   memset(&elts, 0, sizeof elts);
   push_node(p, &elts, first);
-  while (accept(p, TK_COMMA) && tok(p)->kind != TK_RSQB) push_node(p, &elts, parse_star_named(p));
+  while (parser_accept(p, TK_COMMA) && tok(p)->kind != TK_RSQB) push_node(p, &elts, parse_star_named(p));
   expect(p, TK_RSQB, "invalid syntax");
   n->u.elts = vec_nodes(&elts);
   return n;
@@ -547,7 +547,7 @@ static Node *parse_list(Parser *p) {
 /* dict_item (after the first): expression ':' expression | '**' bitwise_or */
 static void parse_dict_item(Parser *p, Vec *keys, Vec *values) {
   Node *key = NULL;
-  if (accept(p, TK_DSTAR)) {
+  if (parser_accept(p, TK_DSTAR)) {
     push_node(p, values, parse_bitor(p));
   } else {
     key = parse_expr(p);
@@ -560,7 +560,7 @@ static void parse_dict_item(Parser *p, Vec *keys, Vec *values) {
 /* Parses the remaining dict items and the closing brace; `keys`/`values` may hold a first pair. */
 static Node *finish_dict(Parser *p, const Token *open, Vec *keys, Vec *values) {
   if (keys->n == 0 && tok(p)->kind != TK_RBRACE) parse_dict_item(p, keys, values);
-  while (accept(p, TK_COMMA) && tok(p)->kind != TK_RBRACE) parse_dict_item(p, keys, values);
+  while (parser_accept(p, TK_COMMA) && tok(p)->kind != TK_RBRACE) parse_dict_item(p, keys, values);
   expect(p, TK_RBRACE, "invalid syntax");
   Node *n = new_at_token(p, E_DICT, open);
   n->u.dict.keys = keys->data;
@@ -579,7 +579,7 @@ static Node *finish_set(Parser *p, const Token *open, Node *first) {
     Vec elts;
     memset(&elts, 0, sizeof elts);
     push_node(p, &elts, first);
-    while (accept(p, TK_COMMA) && tok(p)->kind != TK_RBRACE) push_node(p, &elts, parse_star_named(p));
+    while (parser_accept(p, TK_COMMA) && tok(p)->kind != TK_RBRACE) push_node(p, &elts, parse_star_named(p));
     n = new_at_token(p, E_SET, open);
     n->u.elts = vec_nodes(&elts);
   }
@@ -725,7 +725,7 @@ Node *parse_target_list(Parser *p) {
     Vec elts;
     memset(&elts, 0, sizeof elts);
     push_node(p, &elts, first);
-    while (accept(p, TK_COMMA) && tok_starts_expr(tok(p)->kind)) push_node(p, &elts, parse_star_target(p));
+    while (parser_accept(p, TK_COMMA) && tok_starts_expr(tok(p)->kind)) push_node(p, &elts, parse_star_target(p));
     result = new_at_node(p, E_TUPLE, first);
     result->u.elts = vec_nodes(&elts);
   } else if (first->kind == E_STARRED) {

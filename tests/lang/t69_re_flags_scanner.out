@@ -1,0 +1,6 @@
+re.IGNORECASE re.IGNORECASE|re.MULTILINE re.NOFLAG re.DOTALL 64 True
+RegexFlag True 42
+re.compile('a', re.IGNORECASE) re.compile('a', re.IGNORECASE|re.VERBOSE)
+['A', 'a', 'A']
+([12, ('w', 'abc'), 7, ('w', 'xyz')], '!!')
+bbb

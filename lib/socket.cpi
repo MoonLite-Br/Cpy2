@@ -1,0 +1,612 @@
+"""socket - BSD sockets over the native _socket primitives."""
+
+import _socket
+import enum as _enum
+import errno as _errno
+import io as _io
+import os as _os
+import select as _select
+import sys as _sys
+import time as _time
+from _socket import *
+from _socket import (gethostname, inet_pton, inet_ntop, getsockname as _getsockname, getpeername as _getpeername,
+                     setsockopt as _setsockopt, getsockopt as _getsockopt, setblocking as _setblocking,
+                     bind as _bind, listen as _listen, shutdown as _shutdown, close as _close, dup as _dup,
+                     raise_errno as _raise_errno)
+
+error = OSError
+timeout = TimeoutError
+
+
+class herror(OSError):
+    """Host lookup error."""
+
+
+class gaierror(OSError):
+    """Address lookup error."""
+
+
+class AddressFamily(_enum.IntEnum):
+    AF_UNSPEC = _socket.AF_UNSPEC
+    AF_INET = _socket.AF_INET
+    AF_INET6 = _socket.AF_INET6
+    AF_UNIX = _socket.AF_UNIX
+
+
+class SocketKind(_enum.IntEnum):
+    SOCK_STREAM = _socket.SOCK_STREAM
+    SOCK_DGRAM = _socket.SOCK_DGRAM
+    SOCK_RAW = _socket.SOCK_RAW
+    SOCK_SEQPACKET = _socket.SOCK_SEQPACKET
+
+
+AF_UNSPEC = AddressFamily.AF_UNSPEC
+AF_INET = AddressFamily.AF_INET
+AF_INET6 = AddressFamily.AF_INET6
+AF_UNIX = AddressFamily.AF_UNIX
+SOCK_STREAM = SocketKind.SOCK_STREAM
+SOCK_DGRAM = SocketKind.SOCK_DGRAM
+SOCK_RAW = SocketKind.SOCK_RAW
+SOCK_SEQPACKET = SocketKind.SOCK_SEQPACKET
+has_ipv6 = True
+SocketType = None
+
+_default_timeout = None
+
+
+def getdefaulttimeout():
+    return _default_timeout
+
+
+def setdefaulttimeout(value):
+    global _default_timeout
+    _default_timeout = _check_timeout(value)
+
+
+def _check_timeout(value):
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise TypeError("Timeout value must be an int or float, not %s" % type(value).__name__ if False else "an integer or float is required")
+    if value < 0:
+        raise ValueError("Timeout value out of range")
+    return float(value)
+
+
+def _resolve_host(family, host):
+    """Names become numeric addresses here; the native layer only takes numeric hosts."""
+    if host in ("", "<broadcast>"):
+        return host
+    for fam in ((family,) if family in (_socket.AF_INET, _socket.AF_INET6) else ()):
+        try:
+            inet_pton(fam, host)
+            return host
+        except OSError:
+            pass
+    if isinstance(host, bytes):
+        host = host.decode("idna")
+    infos = getaddrinfo(host, None, family, SOCK_STREAM)
+    return infos[0][4][0]
+
+
+def _numeric_address(family, address):
+    if family in (_socket.AF_INET, _socket.AF_INET6):
+        if not isinstance(address, tuple):
+            raise TypeError("%s address must be tuple, not %s" % ("AF_INET" if family == _socket.AF_INET else "AF_INET6", type(address).__name__))
+        return (_resolve_host(family, address[0]),) + tuple(address[1:])
+    return address
+
+
+class _SocketFile:
+    """File object returned by socket.makefile(): buffered reads and writes on a connected socket."""
+
+    def __init__(self, sock, mode, encoding, errors, newline):
+        self._sock = sock
+        self._binary = "b" in mode
+        self._readable = "r" in mode or "+" in mode
+        self._writable = "w" in mode or "a" in mode or "+" in mode
+        self._encoding = encoding or "utf-8"
+        self._errors = errors or "strict"
+        self._rbuf = b""
+        self._eof = False
+        self.closed = False
+        self.mode = mode
+        sock._makefile_refs += 1
+
+    def readable(self):
+        return self._readable
+
+    def writable(self):
+        return self._writable
+
+    def seekable(self):
+        return False
+
+    def fileno(self):
+        return self._sock.fileno()
+
+    def _fill(self):
+        if self._eof:
+            return False
+        chunk = self._sock.recv(8192)
+        if not chunk:
+            self._eof = True
+            return False
+        self._rbuf += chunk
+        return True
+
+    def _out(self, data):
+        return data if self._binary else data.decode(self._encoding, self._errors)
+
+    def read(self, size=-1):
+        self._check(self._readable)
+        if size is None or size < 0:
+            while self._fill():
+                pass
+            data, self._rbuf = self._rbuf, b""
+        else:
+            while len(self._rbuf) < size and self._fill():
+                pass
+            data, self._rbuf = self._rbuf[:size], self._rbuf[size:]
+        return self._out(data)
+
+    def read1(self, size=-1):
+        self._check(self._readable)
+        if not self._rbuf:
+            self._fill()
+        n = len(self._rbuf) if size is None or size < 0 else size
+        data, self._rbuf = self._rbuf[:n], self._rbuf[n:]
+        return self._out(data)
+
+    def readline(self, size=-1):
+        self._check(self._readable)
+        while True:
+            i = self._rbuf.find(b"\n")
+            if i >= 0:
+                end = i + 1
+                break
+            if size is not None and 0 <= size <= len(self._rbuf):
+                end = size
+                break
+            if not self._fill():
+                end = len(self._rbuf)
+                break
+        if size is not None and size >= 0:
+            end = min(end, size)
+        data, self._rbuf = self._rbuf[:end], self._rbuf[end:]
+        return self._out(data)
+
+    def readlines(self, hint=-1):
+        return list(self)
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        line = self.readline()
+        if not line:
+            raise StopIteration
+        return line
+
+    def write(self, data):
+        self._check(self._writable)
+        if not self._binary:
+            data = data.encode(self._encoding, self._errors)
+        self._sock.sendall(data)
+        return len(data)
+
+    def writelines(self, lines):
+        for line in lines:
+            self.write(line)
+
+    def flush(self):
+        pass
+
+    def _check(self, ok):
+        if self.closed:
+            raise ValueError("I/O operation on closed file")
+        if not ok:
+            raise _io.UnsupportedOperation("not readable" if not self._readable else "not writable")
+
+    def close(self):
+        if not self.closed:
+            self.closed = True
+            self._sock._makefile_refs -= 1
+            self._sock._decref_and_close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+
+class socket:
+    """A network endpoint; blocking, non-blocking or with a timeout."""
+
+    def __init__(self, family=-1, type=-1, proto=-1, fileno=None):
+        self._makefile_refs = 0
+        self._closed = False
+        self._timeout = _default_timeout
+        if fileno is None:
+            if family == -1:
+                family = AF_INET
+            if type == -1:
+                type = SOCK_STREAM
+            if proto == -1:
+                proto = 0
+            fd = _socket.socket(int(family), int(type), int(proto))
+        else:
+            fd = fileno
+            if family == -1:
+                family = AddressFamily(_getsockname_family(fd))
+            if type == -1:
+                type = _getsockopt(fd, _socket.SOL_SOCKET, _socket.SO_TYPE, 0)
+            if proto == -1:
+                proto = 0
+        self._fd = fd
+        self.family = AddressFamily(int(family))
+        self.type = SocketKind(int(type))
+        self.proto = proto
+        if self._timeout is not None:
+            _setblocking(fd, False)
+
+    # --- housekeeping ---
+    def fileno(self):
+        return self._fd
+
+    def _check_open(self):
+        if self._closed:
+            raise OSError(_errno.EBADF, "Bad file descriptor")
+
+    def close(self):
+        self._closed = True
+        self._decref_and_close()
+
+    def _decref_and_close(self):
+        if self._closed and self._makefile_refs <= 0 and self._fd >= 0:
+            fd, self._fd = self._fd, -1
+            _close(fd)
+
+    def detach(self):
+        fd, self._fd = self._fd, -1
+        self._closed = True
+        return fd
+
+    def dup(self):
+        self._check_open()
+        return socket(self.family, self.type, self.proto, fileno=_dup(self._fd))
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+    def __del__(self):
+        pass
+
+    def __repr__(self):
+        s = "<socket.socket fd=%d, family=%s, type=%s, proto=%d" % (self._fd, self.family, self.type, self.proto)
+        if not self._closed:
+            try:
+                name = self.getsockname()
+                if name:
+                    s += ", laddr=%s" % (name,)
+            except OSError:
+                pass
+        return s + ">"
+
+    # --- timeouts ---
+    def settimeout(self, value):
+        self._timeout = _check_timeout(value)
+        if self._fd >= 0:
+            _setblocking(self._fd, self._timeout is None)
+
+    def gettimeout(self):
+        return self._timeout
+
+    def setblocking(self, flag):
+        self.settimeout(None if flag else 0.0)
+
+    def getblocking(self):
+        return self._timeout != 0.0
+
+    def _wait(self, writing, deadline):
+        left = None if deadline is None else deadline - _time.monotonic()
+        if left is not None and left <= 0:
+            raise TimeoutError("timed out")
+        r, w, _x = _select.select([] if writing else [self._fd], [self._fd] if writing else [], [], left)
+        if not (r or w):
+            raise TimeoutError("timed out")
+
+    def _call(self, writing, fn, *args):
+        self._check_open()
+        if self._timeout is None:
+            return fn(self._fd, *args)
+        deadline = _time.monotonic() + self._timeout if self._timeout else None
+        while True:
+            try:
+                return fn(self._fd, *args)
+            except BlockingIOError:
+                if self._timeout == 0.0:
+                    raise
+                self._wait(writing, deadline)
+
+    # --- connection setup ---
+    def bind(self, address):
+        self._check_open()
+        _bind(self._fd, int(self.family), _numeric_address(int(self.family), address))
+
+    def listen(self, backlog=None):
+        self._check_open()
+        _listen(self._fd, min(_socket.SOMAXCONN, 128) if backlog is None else max(backlog, 0))
+
+    def accept(self):
+        fd, addr = self._call(False, _socket._accept)
+        sock = socket(self.family, self.type, self.proto, fileno=fd)
+        if _default_timeout is None and self._timeout is not None and self._timeout != 0.0:
+            sock.settimeout(None)
+        return sock, addr
+
+    def _connect(self, address):
+        self._check_open()
+        fam = int(self.family)
+        address = _numeric_address(fam, address)
+        err = _socket._connect(self._fd, fam, address)
+        if err in (_errno.EINPROGRESS, _errno.EAGAIN, _errno.EINTR) and self._timeout != 0.0 and self._timeout is not None:
+            deadline = _time.monotonic() + self._timeout
+            self._wait(True, deadline)
+            err = _getsockopt(self._fd, _socket.SOL_SOCKET, _socket.SO_ERROR, 0)
+        return err
+
+    def connect(self, address):
+        err = self._connect(address)
+        if err:
+            _raise_errno(err)
+
+    def connect_ex(self, address):
+        try:
+            return self._connect(address)
+        except TimeoutError:
+            return _errno.EAGAIN
+
+    # --- data transfer ---
+    def send(self, data, flags=0):
+        return self._call(True, _socket._send, data, flags)
+
+    def sendall(self, data, flags=0):
+        self._check_open()
+        view = bytes(data)
+        deadline = None if not self._timeout else _time.monotonic() + self._timeout
+        sent = 0
+        while sent < len(view):
+            if self._timeout is None:
+                n = _socket._send(self._fd, view[sent:], flags)
+            else:
+                try:
+                    n = _socket._send(self._fd, view[sent:], flags)
+                except BlockingIOError:
+                    if self._timeout == 0.0:
+                        raise
+                    self._wait(True, deadline)
+                    continue
+            sent += n
+
+    def sendto(self, data, flags_or_address, address=None):
+        if address is None:
+            flags, address = 0, flags_or_address
+        else:
+            flags = flags_or_address
+        fam = int(self.family)
+        return self._call(True, _socket._sendto, data, flags, fam, _numeric_address(fam, address))
+
+    def recv(self, bufsize, flags=0):
+        return self._call(False, _socket._recv, bufsize, flags)
+
+    def recv_into(self, buffer, nbytes=0, flags=0):
+        data = self.recv(nbytes or len(buffer), flags)
+        buffer[:len(data)] = data
+        return len(data)
+
+    def recvfrom(self, bufsize, flags=0):
+        return self._call(False, _socket._recvfrom, bufsize, flags)
+
+    def shutdown(self, how):
+        self._check_open()
+        _shutdown(self._fd, how)
+
+    # --- information and options ---
+    def getsockname(self):
+        self._check_open()
+        return _getsockname(self._fd)
+
+    def getpeername(self):
+        self._check_open()
+        return _getpeername(self._fd)
+
+    def setsockopt(self, level, optname, value, optlen=None):
+        self._check_open()
+        _setsockopt(self._fd, level, optname, value)
+
+    def getsockopt(self, level, optname, buflen=0):
+        self._check_open()
+        return _getsockopt(self._fd, level, optname, buflen)
+
+    def get_inheritable(self):
+        return False
+
+    def set_inheritable(self, inheritable):
+        pass
+
+    def makefile(self, mode="r", buffering=None, *, encoding=None, errors=None, newline=None):
+        for ch in mode:
+            if ch not in "rwb":
+                raise ValueError("invalid mode %r (only r, w, b allowed)" % mode)
+        return _SocketFile(self, mode, encoding, errors, newline)
+
+
+SocketType = socket
+
+
+def _getsockname_family(fd):
+    name = _getsockname(fd)
+    if isinstance(name, tuple):
+        return _socket.AF_INET if len(name) == 2 else _socket.AF_INET6
+    return _socket.AF_UNIX
+
+
+def fromfd(fd, family, type, proto=0):
+    return socket(family, type, proto, fileno=_dup(fd))
+
+
+def socketpair(family=AF_UNIX, type=SOCK_STREAM, proto=0):
+    a, b = _socket.socketpair(int(family), int(type), proto)
+    return socket(family, type, proto, fileno=a), socket(family, type, proto, fileno=b)
+
+
+def close(fd):
+    _close(fd)
+
+
+# --- name resolution ---
+def getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):
+    if isinstance(host, bytes):
+        host = host.decode("idna")
+    if isinstance(host, str):
+        try:
+            host.encode("ascii")
+        except UnicodeEncodeError:
+            host = host.encode("idna").decode("ascii")
+    if isinstance(port, bytes):
+        port = port.decode()
+    code, result = _socket._getaddrinfo(host, port, int(family), int(type), proto, int(flags))
+    if code:
+        raise gaierror(code, result)
+    out = []
+    for fam, kind, prot, canon, sockaddr in result:
+        try:
+            fam = AddressFamily(fam)
+        except ValueError:
+            pass
+        try:
+            kind = SocketKind(kind)
+        except ValueError:
+            pass
+        out.append((fam, kind, prot, canon, sockaddr))
+    return out
+
+
+def gethostbyname(hostname):
+    return getaddrinfo(hostname, None, _socket.AF_INET, SOCK_STREAM)[0][4][0]
+
+
+def gethostbyname_ex(hostname):
+    infos = getaddrinfo(hostname, None, _socket.AF_INET, SOCK_STREAM, 0, _socket.AI_CANONNAME)
+    addrs = []
+    for info in infos:
+        if info[4][0] not in addrs:
+            addrs.append(info[4][0])
+    return (infos[0][3] or hostname, [], addrs)
+
+
+def getfqdn(name=""):
+    name = name.strip()
+    if not name or name == "0.0.0.0":
+        name = gethostname()
+    try:
+        infos = getaddrinfo(name, None, 0, SOCK_STREAM, 0, _socket.AI_CANONNAME)
+    except OSError:
+        return name
+    return infos[0][3] or name
+
+
+def getservbyname(servicename, protocolname=None):
+    port = _socket._getservbyname(servicename, protocolname)
+    if port is None:
+        raise OSError("service/proto not found")
+    return port
+
+
+def getservbyport(port, protocolname=None):
+    if not 0 <= port <= 65535:
+        raise OverflowError("getservbyport: port must be 0-65535.")
+    name = _socket._getservbyport(port, protocolname)
+    if name is None:
+        raise OSError("port/proto not found")
+    return name
+
+
+def inet_aton(ip_string):
+    try:
+        return inet_pton(_socket.AF_INET, ip_string)
+    except OSError:
+        raise OSError("illegal IP address string passed to inet_aton") from None
+
+
+def inet_ntoa(packed_ip):
+    if len(packed_ip) != 4:
+        raise OSError("packed IP wrong length for inet_ntoa")
+    return inet_ntop(_socket.AF_INET, packed_ip)
+
+
+def htons(x):
+    if x < 0 or x > 0xFFFF:
+        raise OverflowError("htons: Python int too large to convert to C 16-bit unsigned integer")
+    return x if _sys.byteorder == "big" else ((x & 0xFF) << 8) | (x >> 8)
+
+
+ntohs = htons
+
+
+def htonl(x):
+    if x < 0 or x > 0xFFFFFFFF:
+        raise OverflowError("htonl: Python int too large to convert to C 32-bit unsigned integer")
+    if _sys.byteorder == "big":
+        return x
+    return ((x & 0xFF) << 24) | ((x & 0xFF00) << 8) | ((x >> 8) & 0xFF00) | (x >> 24)
+
+
+ntohl = htonl
+
+
+def create_connection(address, timeout=_default_timeout, source_address=None, *, all_errors=False):
+    host, port = address
+    err = None
+    errors = []
+    for af, kind, proto, _canon, sa in getaddrinfo(host, port, 0, SOCK_STREAM):
+        sock = None
+        try:
+            sock = socket(af, kind, proto)
+            if timeout is not _default_timeout:
+                sock.settimeout(timeout)
+            if source_address:
+                sock.bind(source_address)
+            sock.connect(sa)
+            err = None
+            return sock
+        except OSError as exc:
+            err = exc
+            errors.append(exc)
+            if sock is not None:
+                sock.close()
+    if all_errors and errors:
+        raise ExceptionGroup("create_connection failed", errors)
+    if err is not None:
+        raise err
+    raise OSError("getaddrinfo returns an empty list")
+
+
+def create_server(address, *, family=AF_INET, backlog=None, reuse_port=False, dualstack_ipv6=False):
+    sock = socket(family, SOCK_STREAM)
+    try:
+        if _os.name == "posix":
+            sock.setsockopt(_socket.SOL_SOCKET, _socket.SO_REUSEADDR, 1)
+        if family == AF_INET6 and dualstack_ipv6:
+            sock.setsockopt(_socket.IPPROTO_IPV6, _socket.IPV6_V6ONLY, 0)
+        sock.bind(address)
+        sock.listen(backlog)
+        return sock
+    except OSError:
+        sock.close()
+        raise

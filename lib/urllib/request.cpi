@@ -1,0 +1,217 @@
+"""urllib.request - open URLs (http and file; https needs TLS, which this build does not have)."""
+
+import http.client
+import io
+import os
+import socket
+from urllib.error import URLError, HTTPError, ContentTooShortError
+from urllib.parse import urlsplit, urlunsplit, urljoin, quote, unquote, urldefrag
+from urllib.response import addinfourl
+
+__all__ = ["Request", "OpenerDirector", "build_opener", "install_opener", "urlopen", "urlretrieve", "pathname2url",
+           "url2pathname", "URLError", "HTTPError", "ContentTooShortError"]
+
+_opener = None
+_MAX_REDIRECTS = 10
+
+
+class Request:
+    def __init__(self, url, data=None, headers={}, origin_req_host=None, unverifiable=False, method=None):
+        self.full_url = url
+        self.headers = {}
+        self.unredirected_hdrs = {}
+        self._data = None
+        self.data = data
+        self._tunnel_host = None
+        for key, value in headers.items():
+            self.add_header(key, value)
+        self.unverifiable = unverifiable
+        self.origin_req_host = origin_req_host
+        if method:
+            self.method = method
+
+    @property
+    def full_url(self):
+        if self.fragment:
+            return "%s#%s" % (self._full_url, self.fragment)
+        return self._full_url
+
+    @full_url.setter
+    def full_url(self, url):
+        self._full_url = urldefrag(url.strip())[0]
+        self.fragment = urldefrag(url.strip())[1]
+        self._parse()
+
+    def _parse(self):
+        parts = urlsplit(self._full_url)
+        self.type = parts.scheme or None
+        if self.type is None:
+            raise ValueError("unknown url type: %r" % self.full_url)
+        self.host = parts.netloc
+        self.selector = urlunsplit(("", "", parts.path or "/", parts.query, ""))
+
+    @property
+    def data(self):
+        return self._data
+
+    @data.setter
+    def data(self, data):
+        if data != self._data:
+            self._data = data
+            if self.has_header("Content-length"):
+                self.remove_header("Content-length")
+
+    def get_method(self):
+        return getattr(self, "method", None) or ("POST" if self.data is not None else "GET")
+
+    def get_full_url(self):
+        return self.full_url
+
+    def add_header(self, key, val):
+        self.headers[key.capitalize()] = val
+
+    def add_unredirected_header(self, key, val):
+        self.unredirected_hdrs[key.capitalize()] = val
+
+    def has_header(self, header_name):
+        return header_name in self.headers or header_name in self.unredirected_hdrs
+
+    def get_header(self, header_name, default=None):
+        return self.headers.get(header_name, self.unredirected_hdrs.get(header_name, default))
+
+    def remove_header(self, header_name):
+        self.headers.pop(header_name, None)
+        self.unredirected_hdrs.pop(header_name, None)
+
+    def header_items(self):
+        hdrs = {**self.unredirected_hdrs, **self.headers}
+        return list(hdrs.items())
+
+    def get_origin_req_host(self):
+        return self.origin_req_host
+
+    @property
+    def selector_(self):
+        return self.selector
+
+
+def _do_http(req, timeout):
+    if not req.host:
+        raise URLError("no host given")
+    conn = http.client.HTTPConnection(req.host, timeout=timeout)
+    headers = {"User-agent": "Python-urllib/3.13", "Connection": "close"}
+    if req.data is not None and not req.has_header("Content-type"):
+        headers["Content-type"] = "application/x-www-form-urlencoded"
+    headers.update(req.header_items())
+    body = req.data
+    if isinstance(body, str):
+        body = body.encode("iso-8859-1")
+    if body is not None and not req.has_header("Content-length"):
+        headers["Content-length"] = str(len(body))
+    try:
+        conn.request(req.get_method(), req.selector, body, headers)
+        r = conn.getresponse()
+    except OSError as err:
+        conn.close()
+        raise URLError(err) from None
+    except http.client.HTTPException:
+        conn.close()
+        raise
+    r.url = req.full_url
+    r.msg = r.reason
+    return r
+
+
+def _open_file(req):
+    path = url2pathname(urlsplit(req.full_url).path)
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+    except OSError as exc:
+        raise URLError(exc) from None
+    headers = http.client.HTTPMessage()
+    headers.add_header("Content-length", str(len(data)))
+    return addinfourl(io.BytesIO(data), headers, req.full_url)
+
+
+class OpenerDirector:
+    def __init__(self, timeout_default=None):
+        self.addheaders = [("User-agent", "Python-urllib/3.13")]
+        self.timeout_default = timeout_default
+
+    def open(self, fullurl, data=None, timeout=None):
+        req = Request(fullurl, data) if isinstance(fullurl, str) else fullurl
+        if data is not None:
+            req.data = data
+        if timeout is None:
+            timeout = self.timeout_default
+        if timeout is None:
+            timeout = socket.getdefaulttimeout()
+        for k, v in self.addheaders:
+            if not req.has_header(k):
+                req.add_unredirected_header(k, v)
+        for _hop in range(_MAX_REDIRECTS + 1):
+            if req.type == "http":
+                resp = _do_http(req, timeout)
+            elif req.type == "file":
+                return _open_file(req)
+            else:
+                raise URLError("unknown url type: %s" % req.type)
+            code = resp.status
+            if 200 <= code < 300:
+                return resp
+            if code in (301, 302, 303, 307, 308) and resp.getheader("location") and (req.get_method() in ("GET", "HEAD") or code in (301, 302, 303)):
+                newurl = urljoin(req.full_url, resp.getheader("location"))
+                resp.read()
+                resp.close()
+                if urlsplit(newurl).scheme not in ("http", "https", "ftp", ""):
+                    raise HTTPError(newurl, code, "%s - Redirection to url '%s' is not allowed" % (resp.reason, newurl), resp.headers, None)
+                headers = {k: v for k, v in req.headers.items() if k.lower() not in ("content-length", "content-type")}
+                req = Request(newurl, headers=headers, origin_req_host=req.origin_req_host, unverifiable=True,
+                              method="GET" if code in (301, 302, 303) and req.get_method() == "POST" else None)
+                continue
+            raise HTTPError(req.full_url, code, resp.reason, resp.headers, resp)
+        raise HTTPError(req.full_url, 310, "The HTTP server returned a redirect error that would lead to an infinite loop.", None, None)
+
+
+def build_opener(*handlers):
+    return OpenerDirector()
+
+
+def install_opener(opener):
+    global _opener
+    _opener = opener
+
+
+def urlopen(url, data=None, timeout=socket._GLOBAL_DEFAULT_TIMEOUT if hasattr(socket, "_GLOBAL_DEFAULT_TIMEOUT") else None, *, context=None):
+    global _opener
+    if _opener is None:
+        _opener = build_opener()
+    return _opener.open(url, data, timeout)
+
+
+def pathname2url(pathname):
+    return quote(pathname)
+
+
+def url2pathname(pathname):
+    return unquote(pathname)
+
+
+def urlretrieve(url, filename=None, reporthook=None, data=None):
+    with urlopen(url, data) as fp:
+        headers = fp.info()
+        body = fp.read()
+    if filename is None:
+        import tempfile
+        fd, filename = tempfile.mkstemp()
+        os.close(fd)
+    with open(filename, "wb") as out:
+        out.write(body)
+    if reporthook:
+        reporthook(0, len(body) or -1, len(body) or -1)
+        reporthook(1, len(body), len(body))
+    size = headers.get("content-length")
+    if size is not None and int(size) > len(body):
+        raise ContentTooShortError("retrieval incomplete: got only %i out of %i bytes" % (len(body), int(size)), (filename, headers))
+    return filename, headers

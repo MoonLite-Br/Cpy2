@@ -1,0 +1,29 @@
+"""math - mathematical functions. The float functions are native (_math); prod and sumprod accept any numbers."""
+
+from _math import *
+from _math import (acosh, asinh, atanh, cbrt, erf, erfc, exp2, expm1, log1p, gamma, lgamma, remainder, fma, ulp,
+                   nextafter, fsum, dist)
+
+
+def prod(iterable, /, *, start=1):
+    result = start
+    for x in iterable:
+        result = result * x
+    return result
+
+
+def sumprod(p, q, /):
+    p = list(p)
+    q = list(q)
+    if len(p) != len(q):
+        raise ValueError('Inputs are not the same length')
+    if all(type(x) is int or type(x) is bool for x in p) and all(type(x) is int or type(x) is bool for x in q):
+        total = 0
+        for x, y in zip(p, q):
+            total += x * y
+        return total
+    # floats (and mixed): exact accumulation of the products
+    terms = []
+    for x, y in zip(p, q):
+        terms.append(x * y)
+    return fsum(terms) if all(isinstance(t, (int, float)) for t in terms) else sum(terms)
