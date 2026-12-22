@@ -23,6 +23,15 @@ asan:
 	python3 tools/gen_stdlib.py
 	$(CC) $(CFLAGS) -std=c11 -D_POSIX_C_SOURCE=200809L $(WARN) -o bin/cpy2-asan $(SRC) $(LDFLAGS)
 
+# Stress build: a collection at every safe point, under ASan; finds objects the collector frees while still in use
+gcstress: CFLAGS := -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -DGC_STRESS
+gcstress:
+	@mkdir -p bin
+	$(CC) $(CFLAGS) -std=c11 -D_POSIX_C_SOURCE=200809L $(WARN) -o bin/cpy2-gcstress $(SRC) $(LDFLAGS)
+
+check-gcstress: gcstress
+	@CPY2=$(CURDIR)/bin/cpy2-gcstress ASAN_OPTIONS=detect_leaks=1 sh tests/run.sh
+
 check: all
 	@sh tests/run.sh
 
@@ -45,4 +54,4 @@ lint:
 clean:
 	rm -rf bin build
 
-.PHONY: all asan check check-asan check-portable lint clean
+.PHONY: all asan gcstress check-gcstress check check-asan check-portable lint clean

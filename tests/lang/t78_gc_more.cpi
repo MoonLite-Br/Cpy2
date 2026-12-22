@@ -1,0 +1,85 @@
+import gc
+import weakref
+
+
+class Node:
+    def __init__(self):
+        self.me = self
+        self.items = [self]
+
+
+gc.collect()
+gc.disable()
+
+# weakref callbacks fire when a cycle is collected
+fired = []
+n = Node()
+r = weakref.ref(n, lambda ref: fired.append("dead"))
+del n
+print(r() is not None, fired)
+gc.collect()
+print(r() is None, fired)
+
+# a cycle through a closure
+def make():
+    cell = []
+    def inner():
+        return cell
+    cell.append(inner)
+    return weakref.ref(inner)
+
+w = make()
+print(w() is not None)
+gc.collect()
+print(w() is None)
+
+# classes and their methods form cycles with their own dicts
+def make_class():
+    class K:
+        def m(self):
+            return K
+    k = K()
+    return weakref.ref(K), weakref.ref(k)
+
+wk, wi = make_class()
+gc.collect()
+print(wk() is None, wi() is None)
+
+# objects reachable from a live reference survive, including through containers
+keep = Node()
+holder = {"n": keep, "l": [keep.items]}
+del keep
+gc.collect()
+print(holder["n"].me is holder["n"], len(holder["l"][0]))
+
+# generators and iterators keep their referents alive
+def gen(x):
+    yield x
+    yield x.items
+g = gen(Node())
+next(g)
+gc.collect()
+print(len(next(g)))
+
+# introspection
+a = []
+b = [a]
+a.append(b)
+print(gc.is_tracked(a), gc.is_tracked(1), gc.is_tracked("s"))
+print(any(x is b for x in gc.get_referents(a)), any(x is a for x in gc.get_referrers(b)))
+print(gc.get_threshold(), gc.isenabled())
+gc.set_threshold(500, 5, 5)
+print(gc.get_threshold())
+gc.set_threshold(700, 10, 10)
+before = gc.collect()
+del a, b
+print(gc.collect() >= 2)
+print(gc.collect())
+print(gc.garbage, gc.get_stats()[2]["collections"] >= 8)
+
+# automatic collection keeps memory bounded while a program builds cyclic garbage
+gc.enable()
+for _ in range(100):
+    for _ in range(2000):
+        Node()
+print("auto ok", len(gc.get_objects()) < 100000)

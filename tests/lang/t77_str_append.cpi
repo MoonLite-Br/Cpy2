@@ -1,0 +1,30 @@
+def build(n):
+    s = ""
+    for i in range(n):
+        s += "ab"
+    return len(s)
+
+
+print(build(300000))
+g = ""
+for i in range(100000):
+    g += "é"
+print(len(g), g[-1], g[5000])
+h = ""
+for i in range(50000):
+    h = h + "x"
+print(len(h))
+a = "abc"; b = a; a += "d"; print(a, b)
+x = "q"; y = [x]; x += "z"; print(x, y)
+s = "k"; d = {s: 1}; s += "k"; print(d, s, hash(s) == hash("kk"))
+z = "m"
+z += z; print(z); z += z + z; print(z)
+class C: pass
+c = C(); c.s = ""
+for i in range(5): c.s += "ab"
+print(c.s)
+def f():
+    t = "a"
+    for i in range(3): t += t
+    return t
+print(f(), "a" * 8 == f())

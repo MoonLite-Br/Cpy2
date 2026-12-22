@@ -90,6 +90,7 @@ static const NativeModule native_modules[] = {
     {"_signal", mod_signal_init},
     {"_select", mod_select_init},
     {"_pwd", mod_pwd_init},
+    {"gc", mod_gc_init},
     {"_socket", mod_socket_init},
     {"_grp", mod_grp_init},
 };

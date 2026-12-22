@@ -2,7 +2,7 @@
 
 A small scripting language with Python-inspired syntax, written in C11. Source files end in `.cpi`.
 
-> **Status: pre-alpha (2.0.0-dev.11).** Embedded stdlib (~69 modules); self-contained binary.
+> **Status: pre-alpha (2.0.0-dev.12).** Embedded stdlib (69 modules); GC; self-contained binary.
 > Mature 1.x: [Cpy](https://github.com/MoonLite-Br/Cpy).
 
 
@@ -14,6 +14,7 @@ make check      # runs the test-suite
 make check-asan # same, under AddressSanitizer + UBSan
 make lint       # repository hygiene gate
 make check-portable # gcc/clang x signed/unsigned char
+make check-gcstress  # ASan build collecting cycles at every safe point
 ```
 
 Needs only a C11 compiler and `make` (works with `clang` on Termux).

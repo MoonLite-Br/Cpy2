@@ -42,7 +42,7 @@ gc.disable()
 print(gc.isenabled())
 gc.enable()
 print(gc.isenabled())
-print(gc.get_stats()[0]['collections'] >= 4)
+print(gc.get_stats()[2]['collections'] >= 4)
 # automatic collection keeps long loops bounded
 for i in range(200):
     make_cycles(1000)

@@ -67,6 +67,7 @@ typedef struct GcObj {
   Obj base;
   struct GcObj *gc_prev;
   struct GcObj *gc_next;
+  int64_t gc_refs;  /* scratch space of the collector (gc.c) */
 } GcObj;
 
 /* ---- constructors and reference counting ---- */
@@ -87,6 +88,11 @@ static inline bool val_is_obj(Value v, ObjKind k) { return v.tag == V_OBJ && v.u
 void obj_free(Obj *o);
 void weakref_target_dying(Obj *o);  /* obj_free hook for objects that have weak references */
 void weakref_shutdown(void);
+GcObj *gc_head_ptr(void);
+size_t gc_collect(void);
+void gc_note_alloc(void);
+void gc_note_free(void);
+extern bool gc_pending;  /* a collection is due; the interpreter runs it at its next safe point */
 void gc_track(GcObj *o);
 void gc_untrack(GcObj *o);
 void *xmalloc(size_t n);
@@ -120,8 +126,11 @@ typedef struct Str {
   int64_t hash;    /* valid when hashed != 0 */
   uint8_t hashed;
   uint8_t ascii;   /* all bytes < 0x80: code-point index == byte index */
+  uint8_t grown;   /* built by str_append_owned: the block has the capacity str_capacity(len) */
   char data[];
 } Str;
+
+bool str_append_owned(Value *a, const Str *b);  /* a's refcount must be 1; appends in place, may move *a */
 
 /* Set when a Python class derives from tuple/list/dict/set (or for frozenset): the real class and the instance attributes. */
 typedef struct Sub {

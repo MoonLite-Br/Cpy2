@@ -539,6 +539,34 @@ static bool bool_of(VM *vm, Value v, int *out) {
   return true;
 }
 
+/* `s += t` / `s = s + t` where s lives in the variable the next instruction stores to: lift the variable's reference
+ * so the string is owned only by the stack, then append in place.  Returns true with the result in sp[-2]. */
+static bool str_concat_in_place(Frame *f, Code *co, Value *slots, Value *sp, uint32_t next) {
+  Value a = sp[-2], b = sp[-1];
+  if (!val_is_obj(a, K_STR) || !val_is_obj(b, K_STR) || a.u.o == b.u.o) return false;
+  uint32_t narg = INSTR_ARG(next);
+  if (a.u.o->rc == 2) {
+    switch (INSTR_OP(next)) {
+      case OP_STORE_FAST:
+        if (!(slots[narg].tag == V_OBJ && slots[narg].u.o == a.u.o)) return false;
+        val_set(&slots[narg], VAL_NONE);
+        break;
+      case OP_STORE_NAME:
+      case OP_STORE_GLOBAL: {
+        Dict *d = INSTR_OP(next) == OP_STORE_NAME ? f->locals : f->globals;
+        Value cur = dict_get_str(d, as_str(co->names->items[narg]));
+        if (!(val_is_obj(cur, K_STR) && cur.u.o == a.u.o)) return false;
+        if (dict_set_str(d, as_str(co->names->items[narg]), VAL_NONE) < 0) return false;
+        break;
+      }
+      default: return false;
+    }
+  }
+  if (a.u.o->rc != 1) return false;
+  str_append_owned(&sp[-2], as_str(b));
+  return true;
+}
+
 Value vm_run(VM *vm, Frame *entry) {
   Frame *f;
   Code *co;
@@ -703,6 +731,11 @@ Value vm_run(VM *vm, Frame *entry) {
         Value a = sp[-2], b = sp[-1];
         Value r;
         int64_t t;
+        if (arg == B_ADD && a.tag == V_OBJ && str_concat_in_place(f, co, slots, sp, instrs[pc])) {
+          val_decref(sp[-1]);
+          sp--;
+          break;
+        }
         if (a.tag == V_INT && b.tag == V_INT && arg == B_ADD && !__builtin_add_overflow(a.u.i, b.u.i, &t)) r = val_int(t);
         else if (a.tag == V_INT && b.tag == V_INT && arg == B_SUB && !__builtin_sub_overflow(a.u.i, b.u.i, &t)) r = val_int(t);
         else r = val_binop(vm, (BinOp)arg, a, b, false);
@@ -712,6 +745,11 @@ Value vm_run(VM *vm, Frame *entry) {
         break;
       }
       case OP_INPLACE_OP: {
+        if (arg == B_ADD && sp[-2].tag == V_OBJ && str_concat_in_place(f, co, slots, sp, instrs[pc])) {
+          val_decref(sp[-1]);
+          sp--;
+          break;
+        }
         Value r = val_binop(vm, (BinOp)arg, sp[-2], sp[-1], true);
         if (val_is_err(r)) FAIL();
         DROP(2);
@@ -1037,6 +1075,7 @@ Value vm_run(VM *vm, Frame *entry) {
       }
       case OP_FOR_ITER: {
         if (signal_pending_flag && signal_dispatch(vm) < 0) FAIL();
+        if (gc_pending) gc_collect();
         Value v = val_next(vm, TOP());
         if (val_is_err(v)) {
           if (!val_is_err(vm->exc)) FAIL();
@@ -1049,6 +1088,7 @@ Value vm_run(VM *vm, Frame *entry) {
       }
       case OP_JUMP:
         if (signal_pending_flag && signal_dispatch(vm) < 0) FAIL();
+        if (gc_pending) gc_collect();
         pc = arg;
         break;
       case OP_POP_JUMP_IF_FALSE: case OP_POP_JUMP_IF_TRUE: {
@@ -1093,6 +1133,7 @@ Value vm_run(VM *vm, Frame *entry) {
       }
       case OP_CALL: case OP_CALL_METHOD: case OP_CALL_KW: case OP_CALL_EX: {
         if (signal_pending_flag && signal_dispatch(vm) < 0) FAIL();
+        if (gc_pending) gc_collect();
         Value *base;
         Value fnv;
         Value *args;

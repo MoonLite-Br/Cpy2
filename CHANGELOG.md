@@ -2,6 +2,18 @@
 
 ## 2.0.0-dev
 
+- Cycle collector (Phase 3): `src/gc.c` does a full trial-deletion collection over every tracked container (lists,
+  dicts, sets, tuples, instances, classes, functions, cells, bound methods, modules, iterators), started at safe points
+  of the interpreter loop when net container allocations pass an adaptive threshold (`max(2000, live/2)`). Only
+  references held by tracked containers are subtracted, so references from frames or C code keep objects alive and the
+  collector can leak but not free something in use. The `gc` module: `collect`, `enable`, `disable`, `isenabled`,
+  `get_count`, `get/set_threshold`, `get_stats`, `get_objects`, `is_tracked`, `get_referents`, `get_referrers`,
+  `garbage`, `callbacks`. An object that is being freed is untracked before its weakref callbacks run. New
+  `make check-gcstress` (ASan build that collects at every safe point) runs the whole suite. Known gap: cycles that
+  pass through a suspended generator's frame are not collected. t99 is no longer an expected failure; tests t78.
+- Performance: `s += t` and `s = s + t` append in place when the variable (local, global or module-level name) holds
+  the only reference to `s`, with doubling capacity, so building a string in a loop is linear (the 300,000-iteration
+  report went from ~400 s to 0.03 s; `bench/b_str.cpi` 0.16 s). Test t77.
 - Android/bionic: `pwd.getpwall()` probes uids because bionic has no `getpwent()` (build fix).
 - Networking: native `_socket` (BSD socket calls on file descriptors) with `lib/socket.cpi` (`socket` class with
   timeouts and non-blocking mode, `makefile`, `accept`, `create_connection`, `create_server`, `socketpair`,

@@ -34,8 +34,10 @@ void *xrealloc(void *p, size_t n) {
 
 /* ---- cycle collector registry ---- */
 
-/* Circular list of every live container. The collector (phase 3) walks it. */
-static GcObj gc_head = {{0, K_TUPLE, 0, 0}, &gc_head, &gc_head};
+/* Circular list of every live container; gc.c walks it. */
+static GcObj gc_head = {{0, K_TUPLE, 0, 0}, &gc_head, &gc_head, 0};
+
+GcObj *gc_head_ptr(void) { return &gc_head; }
 
 void gc_track(GcObj *o) {
   o->gc_next = gc_head.gc_next;
@@ -43,6 +45,7 @@ void gc_track(GcObj *o) {
   gc_head.gc_next->gc_prev = o;
   gc_head.gc_next = o;
   o->base.gc_tracked = 1;
+  gc_note_alloc();
 }
 
 void gc_untrack(GcObj *o) {
@@ -50,6 +53,7 @@ void gc_untrack(GcObj *o) {
   o->gc_prev->gc_next = o->gc_next;
   o->gc_next->gc_prev = o->gc_prev;
   o->base.gc_tracked = 0;
+  gc_note_free();
 }
 
 static bool kind_is_container(ObjKind k) {
@@ -118,8 +122,9 @@ static void release_sub(Sub *s) {
 }
 
 void obj_free(Obj *o) {
-  if (o->weak) weakref_target_dying(o);
+  /* Untrack first: weakref callbacks run Python code, which may start a collection that must not see this dying object. */
   if (o->gc_tracked) gc_untrack((GcObj *)o);
+  if (o->weak) weakref_target_dying(o);
   {
     Sub *s = obj_sub((Value){V_OBJ, {.o = o}});
     if (s) release_sub(s);
@@ -232,6 +237,31 @@ Value str_new(const char *data, size_t len) {
   s->nchars = utf8_count(data, len, &ascii);
   s->ascii = ascii ? 1 : 0;
   return val_obj(s);
+}
+
+/* Capacity (bytes of text) of a grown string: doubling keeps repeated appends linear even where realloc must copy. */
+static size_t str_capacity(size_t len) {
+  size_t cap = 64;
+  while (cap < len) cap *= 2;
+  return cap;
+}
+
+/* `s += t` without copying s when nothing else refers to it (CPython does the same for rc == 1). */
+bool str_append_owned(Value *a, const Str *b) {
+  Str *s = as_str(*a);
+  size_t newlen = s->len + b->len;
+  if (!s->grown || str_capacity(newlen) != str_capacity(s->len)) {
+    s = xrealloc(s, sizeof(Str) + str_capacity(newlen) + 1);
+    s->grown = 1;
+  }
+  memcpy(s->data + s->len, b->data, b->len);
+  s->len = newlen;
+  s->data[newlen] = '\0';
+  s->nchars += b->nchars;
+  s->ascii = (uint8_t)(s->ascii && b->ascii);
+  s->hashed = 0;
+  *a = val_obj(s);
+  return true;
 }
 
 Value str_from_cstr(const char *s) { return str_new(s, strlen(s)); }

@@ -3,7 +3,7 @@ on: [push, pull_request, workflow_dispatch]
 jobs:
   linux:
     name: Linux x86_64
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
       - run: make lint
@@ -12,6 +12,8 @@ jobs:
         with: { name: cpy2-linux-x86_64, path: bin/cpy2 }
       - run: make check
         continue-on-error: true
+      - run: |
+          for b in bench/b_*.cpi; do echo "== $b =="; ./bin/cpy2 "$b"; done
       - run: make check-asan
         continue-on-error: true
   linux-arm64:
@@ -24,11 +26,13 @@ jobs:
         with: { name: cpy2-linux-arm64, path: bin/cpy2 }
       - run: make check
         continue-on-error: true
+      - run: |
+          for b in bench/b_*.cpi; do echo "== $b =="; ./bin/cpy2 "$b"; done
       - run: make check-asan
         continue-on-error: true
   android-arm64:
     name: Android arm64 (NDK build)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
       - run: |
