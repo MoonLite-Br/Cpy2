@@ -102,10 +102,22 @@ static Value gr_getgrgid(VM *vm, const CallArgs *a) {
 static Value gr_getgrall(VM *vm, const CallArgs *a) {
   if (args_count(vm, a, "_getgrall", 0, 0) < 0) return VAL_ERR;
   Value out = list_new(0);
+#ifdef __ANDROID__
+  /* bionic has no getgrent(): probe gids (same approach as getpwall). */
+  for (gid_t gid = 0; gid <= 65535; gid++) {
+    const struct group *g = getgrgid(gid);
+    if (g) list_append(as_list(out), gr_tuple(g));
+  }
+  if (getgid() > 65535) {
+    const struct group *g = getgrgid(getgid());
+    if (g) list_append(as_list(out), gr_tuple(g));
+  }
+#else
   setgrent();
   const struct group *g;
   while ((g = getgrent()) != NULL) list_append(as_list(out), gr_tuple(g));
   endgrent();
+#endif
   return out;
 }
 
