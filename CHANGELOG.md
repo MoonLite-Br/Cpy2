@@ -2,6 +2,16 @@
 
 ## 2.0.0-dev
 
+- Docs: SPEC.md section 10 lists the known limitations and the roadmap; the exit status of a syntax error is 3.
+- `match` statement: `match`/`case` are soft keywords (a line is a match statement only when it ends with `:` and is
+  followed by an indented `case`). Patterns: literals (signed numbers, complex, strings, bytes, `None`/`True`/`False`
+  compared with `is`), captures and `_`, dotted value names, sequences with `*rest`, mappings with `**rest`, class
+  patterns (positional through `__match_args__`, keywords), `|` alternatives, `as`, groups and guards. The compiler
+  keeps the subject on the stack and emits plain bytecode; the runtime helpers are in `lib/_match.cpi`
+  (`__match_seq__`, `__match_keys__`, `__match_cls__`, loaded lazily). Compile-time errors: unreachable cases after an
+  irrefutable pattern, duplicate capture names, alternatives binding different names, several starred names. Known
+  difference: a sequence subject is copied to a list before its items are matched, and a mapping key expression is
+  evaluated once per case. Tests t79, `tests/parse/match.cpi`, `tests/parse/errors/match_*`.
 - Cycle collector (Phase 3): `src/gc.c` does a full trial-deletion collection over every tracked container (lists,
   dicts, sets, tuples, instances, classes, functions, cells, bound methods, modules, iterators), started at safe points
   of the interpreter loop when net container allocations pass an adaptive threshold (`max(2000, live/2)`). Only

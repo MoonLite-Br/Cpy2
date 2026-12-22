@@ -219,7 +219,7 @@ static NodeList parse_block(Parser *p) {
 }
 
 /* ':' block */
-static NodeList parse_colon_block(Parser *p) {
+NodeList parse_colon_block(Parser *p) {
   expect(p, TK_COLON, "expected ':'");
   return parse_block(p);
 }
@@ -667,6 +667,7 @@ static void parse_statement(Parser *p, Vec *out) {
     case KW_CLASS: n = parse_classdef(p, none); break;
     case KW_ASYNC: n = parse_async(p, none); break;
     case TK_AT: n = parse_decorated(p); break;
+    case TK_NAME: n = parse_match(p); break;
     default: break;
   }
   if (n) vec_push(p->arena, out, &n, sizeof n);

@@ -246,7 +246,51 @@ static void dump_compound_expr(FILE *out, const Node *n) {
   }
 }
 
+static void dump_pattern(FILE *out, const Node *n) {
+  switch (n->kind) {
+    case P_VALUE: dump_wrapped(out, "value", n->u.child); break;
+    case P_CAPTURE: fprintf(out, "(capture %s)", n->u.name ? n->u.name : "_"); break;
+    case P_STAR: fprintf(out, "(star %s)", n->u.name ? n->u.name : "_"); break;
+    case P_SEQ: fputs("(seq", out); dump_list(out, n->u.elts); fputc(')', out); break;
+    case P_OR: fputs("(or", out); dump_list(out, n->u.elts); fputc(')', out); break;
+    case P_AS:
+      fputs("(as ", out);
+      dump_expr(out, n->u.pat_as.pattern);
+      fprintf(out, " %s)", n->u.pat_as.name);
+      break;
+    case P_MAPPING:
+      fputs("(mapping", out);
+      for (size_t i = 0; i < n->u.pat_map.n; i++) {
+        fputs(" (", out);
+        dump_expr(out, n->u.pat_map.keys[i]);
+        fputc(' ', out);
+        dump_expr(out, n->u.pat_map.pats[i]);
+        fputc(')', out);
+      }
+      if (n->u.pat_map.rest) fprintf(out, " (rest %s)", n->u.pat_map.rest);
+      fputc(')', out);
+      break;
+    default:
+      fputs("(class ", out);
+      dump_expr(out, n->u.pat_cls.cls);
+      dump_list(out, n->u.pat_cls.args);
+      for (size_t i = 0; i < n->u.pat_cls.nkw; i++) {
+        fprintf(out, " (%s ", n->u.pat_cls.kwnames[i]);
+        dump_expr(out, n->u.pat_cls.kwpats[i]);
+        fputc(')', out);
+      }
+      fputc(')', out);
+      break;
+  }
+}
+
 static void dump_expr(FILE *out, const Node *n) {
+  switch (n->kind) {
+    case P_VALUE: case P_CAPTURE: case P_STAR: case P_SEQ: case P_OR: case P_AS: case P_MAPPING: case P_CLASS:
+      dump_pattern(out, n);
+      return;
+    default: break;
+  }
   switch (n->kind) {
     case E_NONE: fputs("None", out); break;
     case E_TRUE: fputs("True", out); break;

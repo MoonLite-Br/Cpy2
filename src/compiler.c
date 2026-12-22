@@ -1277,6 +1277,287 @@ static void compile_assert(Compiler *c, const Node *n) {
   patch(c, ok);
 }
 
+/* ---- match statement ----
+ * The subject stays on the stack while the cases are tried.  A pattern is compiled against a value on top of the stack
+ * and consumes it.  When it fails it jumps to a stub that pops whatever the pattern still had on the stack above
+ * `base`; the stubs of a case sit after its body. */
+
+typedef struct Fail {
+  int base;  /* stack depth the failure paths end up at */
+  size_t *sites;
+  int *extra;  /* items above base to pop for each site */
+  size_t n, cap;
+  int maxextra;
+} Fail;
+
+typedef struct PatNames {
+  const char **v;
+  size_t n, cap;
+} PatNames;
+
+static void fail_init(Compiler *c, Fail *f) {
+  memset(f, 0, sizeof *f);
+  f->base = c->unit->depth;
+}
+
+static void fail_jump(Compiler *c, Fail *f, Opcode op) {
+  size_t at = emit_jump(c, op);
+  int extra = c->unit->depth - f->base;
+  if (f->n == f->cap) {
+    f->cap = f->cap ? f->cap * 2 : 8;
+    f->sites = xrealloc(f->sites, f->cap * sizeof *f->sites);
+    f->extra = xrealloc(f->extra, f->cap * sizeof *f->extra);
+  }
+  f->sites[f->n] = at;
+  f->extra[f->n++] = extra;
+  if (extra > f->maxextra) f->maxextra = extra;
+}
+
+/* Emits the pop stubs; the code after them runs with the stack at f->base. */
+static void fail_land(Compiler *c, Fail *f) {
+  c->unit->depth = f->base + f->maxextra;
+  for (int d = f->maxextra; d >= 0; d--) {
+    for (size_t i = 0; i < f->n; i++) {
+      if (f->extra[i] == d) patch(c, f->sites[i]);
+    }
+    if (d > 0) emit(c, OP_POP_TOP, 0);
+  }
+  free(f->sites);
+  free(f->extra);
+}
+
+static void emit_int_const(Compiler *c, size_t i) { emit_const(c, val_int((int64_t)i), false); }
+
+/* [x] -> [x] after jumping to failure when TOS is None; TOS is kept */
+static void fail_if_none(Compiler *c, Fail *f) {
+  emit(c, OP_COPY, 1);
+  emit_none(c);
+  emit(c, OP_COMPARE_OP, (uint32_t)C_IS);
+  fail_jump(c, f, OP_POP_JUMP_IF_TRUE);
+}
+
+static void pat_bind(Compiler *c, PatNames *nm, const char *name, int line) {
+  for (size_t i = 0; i < nm->n; i++) {
+    if (strcmp(nm->v[i], name) == 0) {
+      char msg[200];
+      snprintf(msg, sizeof msg, "multiple assignments to name '%s' in pattern", name);
+      cfail(c, line, msg);
+      return;
+    }
+  }
+  if (nm->n == nm->cap) {
+    nm->cap = nm->cap ? nm->cap * 2 : 8;
+    nm->v = xrealloc(nm->v, nm->cap * sizeof *nm->v);
+  }
+  nm->v[nm->n++] = name;
+  name_op(c, name, NA_STORE);
+}
+
+static bool pat_irrefutable(const Node *n) {
+  switch (n->kind) {
+    case P_CAPTURE: return true;
+    case P_AS: return pat_irrefutable(n->u.pat_as.pattern);
+    case P_OR:
+      for (size_t i = 0; i < n->u.elts.n; i++) {
+        if (pat_irrefutable(n->u.elts.v[i])) return true;
+      }
+      return false;
+    default: return false;
+  }
+}
+
+static void compile_pattern(Compiler *c, const Node *p, Fail *f, PatNames *nm);
+
+/* [list] -> [list]: matches list[idx] against `sub` (a wildcard needs no code) */
+static void compile_item_pattern(Compiler *c, const Node *sub, size_t idx, Fail *f, PatNames *nm) {
+  if (sub->kind == P_CAPTURE && !sub->u.name) return;
+  if (sub->kind == P_STAR && !sub->u.name) return;
+  emit(c, OP_COPY, 1);
+  emit_int_const(c, idx);
+  emit(c, OP_BINARY_SUBSCR, 0);
+  if (sub->kind == P_STAR) pat_bind(c, nm, sub->u.name, sub->line);
+  else compile_pattern(c, sub, f, nm);
+}
+
+static void compile_seq_pattern(Compiler *c, const Node *p, Fail *f, PatNames *nm) {
+  size_t cnt = p->u.elts.n, star = cnt;
+  for (size_t i = 0; i < cnt; i++) {
+    if (p->u.elts.v[i]->kind != P_STAR) continue;
+    if (star != cnt) {
+      cfail(c, p->line, "multiple starred names in sequence pattern");
+      return;
+    }
+    star = i;
+  }
+  bool has_star = star != cnt;
+  emit(c, OP_LOAD_GLOBAL, name_index(c, "__match_seq__"));
+  emit(c, OP_SWAP, 2);
+  emit_int_const(c, has_star ? star : cnt);
+  emit_int_const(c, has_star ? cnt - star - 1 : 0);
+  emit_const(c, val_bool(has_star), false);
+  emit(c, OP_CALL, 4);
+  fail_if_none(c, f);
+  for (size_t i = 0; i < cnt; i++) compile_item_pattern(c, p->u.elts.v[i], i, f, nm);
+  emit(c, OP_POP_TOP, 0);
+}
+
+static void compile_mapping_pattern(Compiler *c, const Node *p, Fail *f, PatNames *nm) {
+  size_t cnt = p->u.pat_map.n;
+  emit(c, OP_COPY, 1);
+  emit(c, OP_LOAD_GLOBAL, name_index(c, "__match_keys__"));
+  emit(c, OP_SWAP, 2);
+  for (size_t i = 0; i < cnt; i++) compile_expr(c, p->u.pat_map.keys[i]);
+  emit(c, OP_BUILD_TUPLE, (uint32_t)cnt);
+  emit_const(c, val_bool(p->u.pat_map.rest != NULL), false);
+  emit(c, OP_CALL, 3);
+  fail_if_none(c, f);
+  for (size_t i = 0; i < cnt; i++) compile_item_pattern(c, p->u.pat_map.pats[i], i, f, nm);
+  if (p->u.pat_map.rest) {
+    emit(c, OP_COPY, 1);
+    emit_int_const(c, cnt);
+    emit(c, OP_BINARY_SUBSCR, 0);
+    pat_bind(c, nm, p->u.pat_map.rest, p->line);
+  }
+  emit(c, OP_POP_TOP, 0);  /* the values */
+  emit(c, OP_POP_TOP, 0);  /* the subject */
+}
+
+static void compile_class_pattern(Compiler *c, const Node *p, Fail *f, PatNames *nm) {
+  size_t npos = p->u.pat_cls.args.n, nkw = p->u.pat_cls.nkw;
+  emit(c, OP_COPY, 1);
+  emit(c, OP_LOAD_GLOBAL, name_index(c, "__match_cls__"));
+  emit(c, OP_SWAP, 2);
+  compile_expr(c, p->u.pat_cls.cls);
+  emit_int_const(c, npos);
+  Value names = tuple_new(nkw);
+  for (size_t i = 0; i < nkw; i++) as_tuple(names)->items[i] = str_from_cstr(p->u.pat_cls.kwnames[i]);
+  uint32_t idx = add_const(c, names, false);
+  val_decref(names);
+  emit(c, OP_LOAD_CONST, idx);
+  set_line(c, p);
+  emit(c, OP_CALL, 4);
+  fail_if_none(c, f);
+  for (size_t i = 0; i < npos; i++) compile_item_pattern(c, p->u.pat_cls.args.v[i], i, f, nm);
+  for (size_t i = 0; i < nkw; i++) compile_item_pattern(c, p->u.pat_cls.kwpats[i], npos + i, f, nm);
+  emit(c, OP_POP_TOP, 0);  /* the attributes */
+  emit(c, OP_POP_TOP, 0);  /* the subject */
+}
+
+static void compile_or_pattern(Compiler *c, const Node *p, Fail *f, PatNames *nm) {
+  size_t cnt = p->u.elts.n;
+  size_t start = nm->n;
+  const char **first = NULL;
+  size_t nfirst = 0;
+  size_t *to_ok = xmalloc(cnt * sizeof *to_ok);
+  size_t nok = 0;
+  for (size_t i = 0; i < cnt && !c->failed; i++) {
+    const Node *alt = p->u.elts.v[i];
+    if (i + 1 == cnt) {
+      compile_pattern(c, alt, f, nm);
+    } else {
+      Fail inner;
+      fail_init(c, &inner);
+      emit(c, OP_COPY, 1);
+      compile_pattern(c, alt, &inner, nm);
+      emit(c, OP_POP_TOP, 0);
+      to_ok[nok++] = emit_jump(c, OP_JUMP);
+      fail_land(c, &inner);
+    }
+    if (i == 0) {
+      nfirst = nm->n - start;
+      first = xmalloc((nfirst + 1) * sizeof *first);
+      memcpy(first, nm->v + start, nfirst * sizeof *first);
+    } else {
+      bool same = nm->n - start == nfirst;
+      for (size_t k = 0; same && k < nfirst; k++) {
+        bool found = false;
+        for (size_t j = start; j < nm->n; j++) found = found || strcmp(nm->v[j], first[k]) == 0;
+        same = found;
+      }
+      if (!same) cfail(c, alt->line, "alternative patterns bind different names");
+    }
+    nm->n = start;  /* each alternative is checked on its own; the names are restored below */
+  }
+  for (size_t k = 0; k < nfirst; k++) {
+    if (nm->n == nm->cap) {
+      nm->cap = nm->cap ? nm->cap * 2 : 8;
+      nm->v = xrealloc(nm->v, nm->cap * sizeof *nm->v);
+    }
+    nm->v[nm->n++] = first[k];
+  }
+  for (size_t i = 0; i < nok; i++) patch(c, to_ok[i]);
+  free(first);
+  free(to_ok);
+}
+
+static void compile_pattern(Compiler *c, const Node *p, Fail *f, PatNames *nm) {
+  if (c->failed) return;
+  set_line(c, p);
+  switch (p->kind) {
+    case P_CAPTURE:
+      if (p->u.name) pat_bind(c, nm, p->u.name, p->line);
+      else emit(c, OP_POP_TOP, 0);
+      break;
+    case P_VALUE: {
+      const Node *e = p->u.child;
+      compile_expr(c, e);
+      bool singleton = e->kind == E_NONE || e->kind == E_TRUE || e->kind == E_FALSE;
+      emit(c, OP_COMPARE_OP, (uint32_t)(singleton ? C_IS : C_EQ));
+      fail_jump(c, f, OP_POP_JUMP_IF_FALSE);
+      break;
+    }
+    case P_AS:
+      emit(c, OP_COPY, 1);
+      compile_pattern(c, p->u.pat_as.pattern, f, nm);
+      pat_bind(c, nm, p->u.pat_as.name, p->line);
+      break;
+    case P_OR: compile_or_pattern(c, p, f, nm); break;
+    case P_SEQ: compile_seq_pattern(c, p, f, nm); break;
+    case P_MAPPING: compile_mapping_pattern(c, p, f, nm); break;
+    case P_CLASS: compile_class_pattern(c, p, f, nm); break;
+    default: cfail(c, p->line, "internal error: unexpected pattern node"); break;
+  }
+}
+
+static void compile_match(Compiler *c, const Node *n) {
+  compile_expr(c, n->u.match.subject);
+  size_t *to_end = xmalloc((n->u.match.n + 1) * sizeof *to_end);
+  size_t nend = 0;
+  for (size_t i = 0; i < n->u.match.n && !c->failed; i++) {
+    const MatchCase *mc = &n->u.match.cases[i];
+    if (i + 1 < n->u.match.n && !mc->guard && pat_irrefutable(mc->pattern)) {
+      const Node *pn = mc->pattern;
+      while (pn->kind == P_AS) pn = pn->u.pat_as.pattern;
+      if (pn->kind == P_CAPTURE && pn->u.name) {
+        char msg[200];
+        snprintf(msg, sizeof msg, "name capture '%s' makes remaining patterns unreachable", pn->u.name);
+        cfail(c, mc->pattern->line, msg);
+      } else {
+        cfail(c, mc->pattern->line, "wildcard makes remaining patterns unreachable");
+      }
+      break;
+    }
+    Fail f;
+    PatNames nm;
+    memset(&nm, 0, sizeof nm);
+    fail_init(c, &f);
+    emit(c, OP_COPY, 1);
+    compile_pattern(c, mc->pattern, &f, &nm);
+    free(nm.v);
+    if (mc->guard) {
+      compile_expr(c, mc->guard);
+      fail_jump(c, &f, OP_POP_JUMP_IF_FALSE);
+    }
+    emit(c, OP_POP_TOP, 0);
+    compile_stmts(c, mc->body);
+    to_end[nend++] = emit_jump(c, OP_JUMP);
+    fail_land(c, &f);
+  }
+  emit(c, OP_POP_TOP, 0);
+  for (size_t i = 0; i < nend; i++) patch(c, to_end[i]);
+  free(to_end);
+}
+
 static void compile_classdef(Compiler *c, const Node *n);
 static void compile_funcdef(Compiler *c, const Node *n);
 
@@ -1340,7 +1621,7 @@ static void compile_stmt(Compiler *c, const Node *n) {
     case S_WITH:
       compile_with_items(c, n, 0);
       break;
-    case S_MATCH: cfail(c, n->line, "'match' is not supported yet"); break;
+    case S_MATCH: compile_match(c, n); break;
     default: cfail(c, n->line, "internal error: unexpected statement node"); break;
   }
   c->unit->depth = base;

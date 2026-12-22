@@ -58,7 +58,7 @@ Equality, hashing and ordering follow one consistent rule: objects that compare 
 ## 6. Errors
 
 - Exceptions form the usual hierarchy rooted at `BaseException`. Uncaught exceptions print a traceback with source lines
-  and exit with status 1; `SyntaxError` exits 1; usage errors of the `cpy2` command exit 2.
+  and exit with status 1; a `SyntaxError` in the main program exits 3; usage errors of the `cpy2` command exit 2.
 - Running out of memory raises `MemoryError`; exceeding the recursion limit raises `RecursionError`. Neither may crash the process.
 - A crash (SIGSEGV, abort) is always a bug in the runtime.
 
@@ -79,6 +79,21 @@ Equality, hashing and ordering follow one consistent rule: objects that compare 
 
 Every commit MUST: build without warnings (`-Wall -Wextra -Wpedantic -Wshadow -Wconversion -Werror`); pass `make check` and
 `make check-asan`; pass `make lint` (repository hygiene); keep `tests/xfail.txt` honest (it may only shrink).
+
+## 10. Known limitations and roadmap
+
+Language and runtime, as of 2.0.0-dev. Items marked (2.0) are planned for the 2.0.0 release; the rest are open.
+
+- No `eval`/`exec`; `list[int]` evaluates to the bare class; no `memoryview`; no `__del__`; no lone surrogates or
+  `surrogateescape`; dict views are snapshots, not live views (2.0); `object.__setattr__` is missing.
+- Built-in `str` and `int` cannot be subclassed, so `IntEnum`/`IntFlag` members are not `int` instances.
+- `pow(a, -1, m)` is unsupported; big integers use schoolbook multiplication.
+- Threads run one at a time; there is no `os.fork`; no TLS, so `https` URLs raise `URLError` (2.0).
+- The cycle collector does not reach cycles that pass through a suspended generator frame.
+- The parser stops at the first syntax error (multi-error recovery needs the parser refactor of phase 7).
+- `match`: a sequence subject is copied to a list before its items are matched, and mapping-key expressions are
+  evaluated once per case.
+- Not yet written: `ffi`, `sqlite3` (both listed in `tests/xfail.txt`).
 
 ## Appendix A. Decisions
 

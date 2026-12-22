@@ -50,10 +50,12 @@ void parser_enter(Parser *p);
 void parser_leave(Parser *p);
 Node *parse_expr_source(Parser *parent, const char *text, size_t len, int line, int col);
 bool tok_starts_expr(TokKind k);
+NodeList parse_colon_block(Parser *p);  /* ':' block */
 
 /* ----- parse_expr.c ----- */
 Node *parse_expr(Parser *p);          /* expression */
 Node *parse_named_expr(Parser *p);    /* named_expression */
+Node *parse_arith(Parser *p);         /* sum level (+ -): literal patterns */
 Node *parse_bitor(Parser *p);         /* bitwise_or: the level used for assignment targets */
 Node *parse_disjunction(Parser *p);   /* or_test */
 Node *parse_star_exprs(Parser *p, bool allow_bare_star);  /* star_expressions */
@@ -63,6 +65,9 @@ Node *parse_target_list(Parser *p);   /* star_targets, validated as store target
 void parse_call_args(Parser *p, NodeList *args, Keyword **kws, size_t *nkw);  /* after '(' up to and including ')' */
 void check_target(Parser *p, Node *n, TargetCtx ctx);
 const char *describe_node(const Node *n);
+
+/* ----- parse_match.c ----- */
+Node *parse_match(Parser *p);         /* the soft keyword `match`: NULL when the line is not a match statement */
 
 /* ----- parse_params.c ----- */
 void parse_params(Parser *p, Params *out, bool lambda);

@@ -1,0 +1,33 @@
+(match@1 (call (attr (name command) split))
+  (case (seq (capture action)) -
+    (body
+      (pass@3)))
+  (case (seq (capture action) (capture obj)) (name obj)
+    (body
+      (pass@5)))
+  (case (seq (value (str "go")) (as (or (value (str "north")) (value (str "south"))) direction) (star rest)) -
+    (body
+      (pass@7)))
+  (case (mapping ((str "k") (value (int 1))) ((str "v") (seq (capture x) (capture _))) (rest others)) -
+    (body
+      (pass@9)))
+  (case (or (class (name Point) (value (int 0)) (y (value (int 1)))) (class (attr (name mod) Cls))) -
+    (body
+      (pass@11)))
+  (case (or (value (unary neg (int 1))) (value (float 2.5)) (value (binary - (int 1) (imag 2))) (value (str "s")) (value None) (value True) (value (attr (name color) RED))) -
+    (body
+      (pass@13)))
+  (case (capture x) -
+    (body
+      (pass@15)))
+  (case (seq) -
+    (body
+      (pass@17)))
+  (case (seq (capture a) (star _)) -
+    (body
+      (pass@19)))
+  (case (capture _) -
+    (body
+      (pass@21))))
+(assign@22 (targets (name match)) (int 1))
+(assign@23 (targets (name case)) (name match))

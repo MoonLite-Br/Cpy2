@@ -1,0 +1,274 @@
+# match statement: literals, captures, sequences, mappings, classes, OR/AS patterns, guards
+from dataclasses import dataclass
+
+
+def lit(x):
+    match x:
+        case 0:
+            return "zero"
+        case 1 | 2 | 3:
+            return "small"
+        case -1:
+            return "minus one"
+        case 1.5:
+            return "one and a half"
+        case "a" "b":
+            return "ab"
+        case b"xy":
+            return "bytes"
+        case None:
+            return "none"
+        case True:
+            return "true"
+        case False:
+            return "false"
+        case 1 + 2j:
+            return "complex"
+        case _:
+            return "other"
+
+
+for v in (0, 1, 3, -1, 1.5, "ab", b"xy", None, True, False, 1 + 2j, "zz", 99):
+    print(repr(v), lit(v))
+
+
+def seq(x):
+    match x:
+        case []:
+            return "empty"
+        case [a]:
+            return f"one {a}"
+        case [a, b]:
+            return f"two {a} {b}"
+        case [a, *rest, z]:
+            return f"many {a} {rest} {z}"
+        case _:
+            return "no"
+
+
+for v in ([], [1], (1, 2), [1, 2, 3, 4], range(5), "abc", b"ab", {1: 2}, 5):
+    print(repr(v), seq(v))
+
+
+def star_only(x):
+    match x:
+        case (*_, 7):
+            return "ends 7"
+        case (1, *mid):
+            return f"starts 1 {mid}"
+        case [*all_]:
+            return f"all {all_}"
+
+
+print(star_only([1, 7]), star_only([1, 2, 3]), star_only([5, 6]), star_only(()))
+
+
+def mapping(x):
+    match x:
+        case {"k": 1}:
+            return "k=1"
+        case {"name": str() as n, "age": int(age)} if age >= 18:
+            return f"adult {n} {age}"
+        case {"name": n, **rest}:
+            return f"named {n} {rest}"
+        case {}:
+            return "some mapping"
+        case _:
+            return "not a mapping"
+
+
+for v in ({"k": 1}, {"name": "Ann", "age": 30}, {"name": "Bob", "age": 3}, {"name": "Cy"}, {"z": 1}, [1], 3):
+    print(repr(v), mapping(v))
+
+
+class Point:
+    __match_args__ = ("x", "y")
+
+    def __init__(self, x, y):
+        self.x = x
+        self.y = y
+
+
+@dataclass
+class Box:
+    w: int
+    h: int
+
+
+def cls(x):
+    match x:
+        case Point(0, 0):
+            return "origin"
+        case Point(x=0, y=y):
+            return f"on y axis {y}"
+        case Point(x, y) if x == y:
+            return f"diagonal {x}"
+        case Point(x, y):
+            return f"point {x},{y}"
+        case Box(w=w, h=h):
+            return f"box {w}x{h}"
+        case int(n) | float(n):
+            return f"number {n}"
+        case str(s):
+            return f"text {s}"
+        case [Point() as p, *_]:
+            return f"starts with a point {p.x}"
+        case _:
+            return "unknown"
+
+
+for v in (Point(0, 0), Point(0, 5), Point(2, 2), Point(1, 2), Box(2, 3), 4, 2.5, "hi", [Point(7, 8), 1], object()):
+    print(cls(v))
+
+try:
+    match Point(1, 2):
+        case Point(1, 2, 3):
+            pass
+except TypeError as e:
+    print("TypeError", e)
+
+class Color:
+    RED = 1
+    GREEN = 2
+
+
+try:
+    match 1:
+        case Color.RED():
+            pass
+except TypeError as e:
+    print("TypeError", e)
+
+
+def value(x):
+    match x:
+        case Color.RED:
+            return "red"
+        case Color.GREEN:
+            return "green"
+        case _:
+            return "?"
+
+
+print(value(1), value(2), value(3))
+
+
+def nested(x):
+    match x:
+        case (1, [2, (3 | 4) as n]) | (n, "x"):
+            return n
+        case {"a": [{"b": b}]}:
+            return b
+    return None
+
+
+print(nested((1, [2, 3])), nested((1, [2, 4])), nested((9, "x")), nested({"a": [{"b": 5}]}), nested(0))
+
+# the subject is evaluated once; tuple subjects without parentheses
+calls = []
+
+
+def subject():
+    calls.append(1)
+    return (1, 2)
+
+
+match subject():
+    case (1, 3):
+        print("no")
+    case (1, 2):
+        print("yes", len(calls))
+
+match 1, 2:
+    case a, b:
+        print(a, b)
+
+# match / case stay ordinary names
+match = 3
+case = match + 1
+print(match, case)
+
+
+def match_call(match):
+    return match(1)
+
+
+print(match_call(lambda v: v + 1))
+
+# loops: break and continue in cases, bindings survive
+for i in range(6):
+    match i:
+        case 1:
+            continue
+        case 4:
+            break
+        case n if n % 2:
+            print("odd", n)
+        case _:
+            print("even", i)
+print(i, n)
+
+# guards fall through to later cases
+def guard(x):
+    match x:
+        case n if n > 10:
+            return "big"
+        case n if n > 5:
+            return "medium"
+        case n:
+            return "small"
+
+
+print(guard(11), guard(6), guard(1))
+
+
+# no case matches: execution continues
+match 5:
+    case 6:
+        print("no")
+print("done")
+
+
+def gen():
+    for v in ([1, 2], "s", 3):
+        match v:
+            case [a, b]:
+                yield a + b
+            case str():
+                yield "str"
+            case _:
+                yield None
+
+
+print(list(gen()))
+
+
+class Counter:
+    def __init__(self):
+        self.n = 0
+
+    def step(self, ev):
+        match ev:
+            case ("inc", k):
+                self.n += k
+            case ("reset",):
+                self.n = 0
+        return self.n
+
+
+c = Counter()
+print(c.step(("inc", 2)), c.step(("inc", 3)), c.step(("reset",)))
+
+
+def seq_defaultdict():
+    from collections import defaultdict
+
+    d = defaultdict(list)
+    match d:
+        case {"x": _}:
+            print("matched")
+        case _:
+            print("no key, nothing inserted:", len(d))
+
+
+seq_defaultdict()

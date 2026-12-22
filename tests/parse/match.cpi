@@ -1,0 +1,23 @@
+match command.split():
+    case [action]:
+        pass
+    case [action, obj] if obj:
+        pass
+    case ["go", ("north" | "south") as direction, *rest]:
+        pass
+    case {"k": 1, "v": [x, _], **others}:
+        pass
+    case Point(0, y=1) | mod.Cls():
+        pass
+    case -1 | 2.5 | 1 - 2j | "s" | None | True | color.RED:
+        pass
+    case (x):
+        pass
+    case ():
+        pass
+    case a, *_:
+        pass
+    case _:
+        pass
+match = 1
+case = match

@@ -441,20 +441,34 @@ static Value name_error(VM *vm, const char *fmt, const char *name, ExcId id) {
   return vm_raise(vm, id, fmt, shown);
 }
 
-/* `complex` and the helper behind the literal 3j live in lib/_complex.cpi; they become builtins on first use. */
+/* Names that live in Python modules of lib/ and become builtins on first use: `complex` and the helper behind the
+ * literal 3j (_complex), and the helpers the compiler calls for the match statement (_match). */
+typedef struct LazyName {
+  const char *name, *module, *attr;
+} LazyName;
+
+static const LazyName lazy_names[] = {
+  {"complex", "_complex", "complex"},          {"__imag__", "_complex", "imag_literal"},
+  {"__match_seq__", "_match", "__match_seq__"},   {"__match_keys__", "_match", "__match_keys__"},
+  {"__match_cls__", "_match", "__match_cls__"},
+};
+
 static Value lazy_builtin(VM *vm, Str *name) {
-  if (strcmp(name->data, "complex") && strcmp(name->data, "__imag__")) return VAL_ERR;
-  Value m = import_name(vm, "_complex", 0, VAL_NONE, NULL);
+  const LazyName *want = NULL;
+  for (size_t i = 0; i < sizeof lazy_names / sizeof lazy_names[0]; i++) {
+    if (strcmp(name->data, lazy_names[i].name) == 0) want = &lazy_names[i];
+  }
+  if (!want) return VAL_ERR;
+  Value m = import_name(vm, want->module, 0, VAL_NONE, NULL);
   if (val_is_err(m)) return VAL_ERR;
   Dict *d = ((ModuleObj *)m.u.o)->dict;
-  Value cls = dict_get_cstr(d, "complex");
-  Value lit = dict_get_cstr(d, "imag_literal");
-  if (!val_is_err(cls) && !val_is_err(lit)) {
-    Value k1 = str_from_cstr("complex"), k2 = str_from_cstr("__imag__");
-    dict_set_str(vm->builtins, as_str(k1), cls);
-    dict_set_str(vm->builtins, as_str(k2), lit);
-    val_decref(k1);
-    val_decref(k2);
+  for (size_t i = 0; i < sizeof lazy_names / sizeof lazy_names[0]; i++) {
+    if (strcmp(lazy_names[i].module, want->module) != 0) continue;
+    Value v = dict_get_cstr(d, lazy_names[i].attr);
+    if (val_is_err(v)) continue;
+    Value k = str_from_cstr(lazy_names[i].name);
+    dict_set_str(vm->builtins, as_str(k), v);
+    val_decref(k);
   }
   val_decref(m);
   return dict_get_str(vm->builtins, name);

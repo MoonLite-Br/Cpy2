@@ -248,6 +248,8 @@ static Node *parse_binary(Parser *p, int min_prec) {
   }
 }
 
+Node *parse_arith(Parser *p) { return parse_binary(p, 5); }
+
 /* bitwise_or: the lowest binary level */
 Node *parse_bitor(Parser *p) { return parse_binary(p, 1); }
 

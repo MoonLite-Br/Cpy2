@@ -1,0 +1,82 @@
+"""_match - runtime support for the match statement.  The compiler calls these helpers through the names
+__match_seq__, __match_keys__ and __match_cls__, which the interpreter resolves lazily (see lazy_builtin in vm.c)."""
+
+from collections.abc import Mapping as _Mapping, Sequence as _Sequence
+
+_MISSING = object()
+_SELF_MATCHING = (bool, bytearray, bytes, dict, float, frozenset, int, list, set, str, tuple)
+
+
+def seq(subject, before, after, star):
+    """The items of a sequence subject laid out for the sub-patterns (the star part collected in a list),
+    or None when the subject is not a sequence of the right length."""
+    if isinstance(subject, (str, bytes, bytearray)) or not isinstance(subject, _Sequence):
+        return None
+    n = len(subject)
+    if star:
+        if n < before + after:
+            return None
+    elif n != before:
+        return None
+    items = list(subject)
+    if star:
+        return items[:before] + [items[before:n - after]] + items[n - after:]
+    return items
+
+
+def keys(subject, wanted, rest):
+    """The values of the wanted keys of a mapping subject (followed by a dict of the remaining items when
+    `rest` is true), or None when the subject is not a mapping or lacks a key."""
+    if not isinstance(subject, _Mapping):
+        return None
+    values = []
+    for key in wanted:
+        value = subject.get(key, _MISSING)
+        if value is _MISSING:
+            return None
+        values.append(value)
+    if rest:
+        remaining = dict(subject)
+        for key in wanted:
+            del remaining[key]
+        values.append(remaining)
+    return values
+
+
+def cls(subject, pattern_cls, npos, kwnames):
+    """The attributes a class pattern looks at (positional ones first), or None when it does not match."""
+    if not isinstance(pattern_cls, type):
+        raise TypeError("called match pattern must be a class")
+    if not isinstance(subject, pattern_cls):
+        return None
+    out = []
+    if npos:
+        if pattern_cls in _SELF_MATCHING:
+            if npos > 1:
+                raise TypeError("%s() accepts 1 positional sub-pattern (%d given)" % (pattern_cls.__name__, npos))
+            out.append(subject)
+        else:
+            names = getattr(pattern_cls, "__match_args__", ())
+            if not isinstance(names, tuple):
+                raise TypeError("%s.__match_args__ must be a tuple (got %s)" % (pattern_cls.__name__, type(names).__name__))
+            if npos > len(names):
+                raise TypeError("%s() accepts %d positional sub-pattern%s (%d given)" % (
+                    pattern_cls.__name__, len(names), "" if len(names) == 1 else "s", npos))
+            for name in names[:npos]:
+                if not isinstance(name, str):
+                    raise TypeError("__match_args__ elements must be strings (got %s)" % type(name).__name__)
+                value = getattr(subject, name, _MISSING)
+                if value is _MISSING:
+                    return None
+                out.append(value)
+    for name in kwnames:
+        value = getattr(subject, name, _MISSING)
+        if value is _MISSING:
+            return None
+        out.append(value)
+    return out
+
+
+__match_seq__ = seq
+__match_keys__ = keys
+__match_cls__ = cls

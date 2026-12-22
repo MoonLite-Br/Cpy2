@@ -292,6 +292,34 @@ static void visit_expr(Walker *w, const Node *n) {
   }
 }
 
+static void visit_pattern(Walker *w, const Node *n) {
+  switch (n->kind) {
+    case P_VALUE: visit_expr(w, n->u.child); break;
+    case P_CAPTURE: case P_STAR:
+      if (n->u.name) bind(w, n->u.name);
+      break;
+    case P_SEQ: case P_OR:
+      for (size_t i = 0; i < n->u.elts.n; i++) visit_pattern(w, n->u.elts.v[i]);
+      break;
+    case P_AS:
+      visit_pattern(w, n->u.pat_as.pattern);
+      bind(w, n->u.pat_as.name);
+      break;
+    case P_MAPPING:
+      for (size_t i = 0; i < n->u.pat_map.n; i++) {
+        visit_expr(w, n->u.pat_map.keys[i]);
+        visit_pattern(w, n->u.pat_map.pats[i]);
+      }
+      if (n->u.pat_map.rest) bind(w, n->u.pat_map.rest);
+      break;
+    default:
+      visit_expr(w, n->u.pat_cls.cls);
+      for (size_t i = 0; i < n->u.pat_cls.args.n; i++) visit_pattern(w, n->u.pat_cls.args.v[i]);
+      for (size_t i = 0; i < n->u.pat_cls.nkw; i++) visit_pattern(w, n->u.pat_cls.kwpats[i]);
+      break;
+  }
+}
+
 static void visit_stmt(Walker *w, const Node *n) {
   switch (n->kind) {
     case S_EXPR: case S_RETURN: visit_expr(w, n->u.child); break;
@@ -384,6 +412,15 @@ static void visit_stmt(Walker *w, const Node *n) {
         if (n->u.with.items[i].vars) visit_target(w, n->u.with.items[i].vars);
       }
       visit_stmts(w, n->u.with.body);
+      break;
+    case S_MATCH:
+      visit_expr(w, n->u.match.subject);
+      for (size_t i = 0; i < n->u.match.n; i++) {
+        const MatchCase *mc = &n->u.match.cases[i];
+        visit_pattern(w, mc->pattern);
+        visit_expr(w, mc->guard);
+        visit_stmts(w, mc->body);
+      }
       break;
     case S_FUNCDEF: {
       for (size_t i = 0; i < n->u.funcdef.decorators.n; i++) visit_expr(w, n->u.funcdef.decorators.v[i]);

@@ -84,7 +84,16 @@ typedef enum NodeKind {
   S_WITH,       /* .with */
   S_FUNCDEF,    /* .funcdef */
   S_CLASSDEF,   /* .classdef */
-  S_MATCH       /* .match */
+  S_MATCH,      /* .match */
+  /* patterns of the match statement */
+  P_VALUE,      /* .child: a literal or dotted name, compared with == (None/True/False with is) */
+  P_CAPTURE,    /* .name: binds the subject; NULL is the wildcard `_` */
+  P_STAR,       /* .name: `*name` / `*_` inside a sequence pattern */
+  P_SEQ,        /* .elts */
+  P_OR,         /* .elts: two or more alternatives */
+  P_AS,         /* .pat_as: pattern as name */
+  P_MAPPING,    /* .pat_map */
+  P_CLASS       /* .pat_cls */
 } NodeKind;
 
 typedef struct Param {
@@ -140,7 +149,7 @@ typedef struct WithItem {
 } WithItem;
 
 typedef struct MatchCase {
-  Node *pattern;  /* reserved for the match statement (phase 2) */
+  Node *pattern;  /* a P_* node */
   Node *guard;
   NodeList body;
 } MatchCase;
@@ -192,6 +201,9 @@ struct Node {
       NodeList body; NodeList decorators;
     } classdef;
     struct { Node *subject; MatchCase *cases; size_t n; } match;
+    struct { Node *pattern; const char *name; } pat_as;
+    struct { Node **keys; Node **pats; size_t n; const char *rest; } pat_map;  /* rest may be NULL */
+    struct { Node *cls; NodeList args; const char **kwnames; Node **kwpats; size_t nkw; } pat_cls;
   } u;
 };
 

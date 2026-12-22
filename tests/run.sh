@@ -45,6 +45,18 @@ expect_run "nul byte" 3 "null bytes" "$BIN" "$T/nul.cpi"
 expect_run "unclosed bracket" 3 "'\[' was never closed" "$BIN" "$T/open.cpi"
 expect_run "syntax status" 3 "invalid syntax: unexpected end of line" "$BIN" "$T/syn.cpi"
 expect_run "-c syntax" 3 "SyntaxError" "$BIN" -c "x = "
+expect_run "match unreachable name" 3 "name capture 'a' makes remaining patterns unreachable" "$BIN" -c "match 1:
+    case a: pass
+    case 2: pass"
+expect_run "match unreachable wildcard" 3 "wildcard makes remaining patterns unreachable" "$BIN" -c "match 1:
+    case _: pass
+    case 2: pass"
+expect_run "match duplicate name" 3 "multiple assignments to name 'a' in pattern" "$BIN" -c "match 1:
+    case (a, a): pass"
+expect_run "match or names" 3 "alternative patterns bind different names" "$BIN" -c "match 1:
+    case 1 | a: pass"
+expect_run "match two stars" 3 "multiple starred names in sequence pattern" "$BIN" -c "match 1:
+    case [*a, *b]: pass"
 expect_run "-c exit code" 7 "" "$BIN" -c "raise SystemExit(7)"
 expect_run "uncaught" 1 "ValueError: boom" "$BIN" -c "raise ValueError('boom')"
 expect_run "interrupt" 130 "KeyboardInterrupt" "$BIN" -c "raise KeyboardInterrupt"

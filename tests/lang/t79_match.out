@@ -1,0 +1,57 @@
+0 zero
+1 small
+3 small
+-1 minus one
+1.5 one and a half
+'ab' ab
+b'xy' bytes
+None none
+True small
+False zero
+(1+2j) complex
+'zz' other
+99 other
+[] empty
+[1] one 1
+(1, 2) two 1 2
+[1, 2, 3, 4] many 1 [2, 3] 4
+range(0, 5) many 0 [1, 2, 3] 4
+'abc' no
+b'ab' no
+{1: 2} no
+5 no
+ends 7 starts 1 [2, 3] all [5, 6] all []
+{'k': 1} k=1
+{'name': 'Ann', 'age': 30} adult Ann 30
+{'name': 'Bob', 'age': 3} named Bob {'age': 3}
+{'name': 'Cy'} named Cy {}
+{'z': 1} some mapping
+[1] not a mapping
+3 not a mapping
+origin
+on y axis 5
+diagonal 2
+point 1,2
+box 2x3
+number 4
+number 2.5
+text hi
+starts with a point 7
+unknown
+TypeError Point() accepts 2 positional sub-patterns (3 given)
+TypeError called match pattern must be a class
+red green ?
+3 4 9 5 None
+yes 1
+1 2
+3 4
+2
+even 0
+even 2
+odd 3
+4 3
+big medium small
+done
+[3, 'str', None]
+2 5 0
+no key, nothing inserted: 0
