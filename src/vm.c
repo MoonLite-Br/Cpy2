@@ -114,13 +114,17 @@ VM *vm_new(void) {
   define_builtin_name(vm, "Ellipsis", vm->ellipsis);
   types_init(vm);
   builtins_init(vm);
+  obj_vm = vm;
   return vm;
 }
+
+VM *obj_vm;
 
 void vm_free(VM *vm) {
   /* The process is about to exit: the interpreter state is intentionally released by the OS, but the
    * pending-error state is cleared so leak checkers see a clean shutdown of the user-visible objects. */
   vm->closing = true;
+  obj_vm = NULL;
   vm_clear_error(vm);
   val_decref(vm->handled);
   tb_clear(vm);
@@ -451,6 +455,8 @@ static const LazyName lazy_names[] = {
   {"complex", "_complex", "complex"},          {"__imag__", "_complex", "imag_literal"},
   {"__match_seq__", "_match", "__match_seq__"},   {"__match_keys__", "_match", "__match_keys__"},
   {"__match_cls__", "_match", "__match_cls__"},
+  {"__dict_keys__", "_dictviews", "dict_keys"},   {"__dict_values__", "_dictviews", "dict_values"},
+  {"__dict_items__", "_dictviews", "dict_items"},  {"memoryview", "_memoryview", "memoryview"},
 };
 
 static Value lazy_builtin(VM *vm, Str *name) {
@@ -471,7 +477,21 @@ static Value lazy_builtin(VM *vm, Str *name) {
     val_decref(k);
   }
   val_decref(m);
-  return dict_get_str(vm->builtins, name);
+  Value found = dict_get_str(vm->builtins, name);
+  if (!val_is_err(found) && strcmp(name->data, "memoryview") == 0 && val_is_obj(found, K_CLASS)) {
+    vm->memoryview_class = (Class *)found.u.o;  /* kept alive by the builtins dict */
+  }
+  return found;
+}
+
+/* A borrowed builtin by name, loading it on first use when it is one of the lazy names. */
+Value vm_lazy_name(VM *vm, const char *name) {
+  Value v = dict_get_cstr(vm->builtins, name);
+  if (!val_is_err(v)) return v;
+  Value k = str_from_cstr(name);
+  v = lazy_builtin(vm, as_str(k));
+  val_decref(k);
+  return v;
 }
 
 static Value lookup_global(VM *vm, Frame *f, Str *name) {
@@ -1635,5 +1655,6 @@ int vm_run_source(VM *vm, const char *src, const char *filename) {
   dict_clear(as_dict(globals));
   val_decref(globals);
   val_decref(code);
+  gc_collect();  /* cycles with __del__ that the namespace kept alive */
   return status;
 }

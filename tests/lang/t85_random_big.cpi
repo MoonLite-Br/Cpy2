@@ -1,0 +1,10 @@
+# random.randrange / randint beyond 64 bits
+import random
+r = random.Random(7)
+print([r.randrange(10**30) for _ in range(2)], r.randrange(-10**25, 10**25, 7**20), r.randint(2**70, 2**71), r.randrange(10), r.randint(1, 6))
+print(random.Random(3).randrange(2**64, 2**65, 2**40), random.Random(3).randrange(5, 100, 9))
+for a in [(10**30, 10**30), (0,), (5, 1, 2), (1, 5, 0)]:
+    try:
+        random.Random(1).randrange(*a)
+    except ValueError as e:
+        print(e)

@@ -35,6 +35,35 @@ def _native(name):
     return method
 
 
+def _index(x):
+    return x if isinstance(x, int) else x.__index__()
+
+
+def _randrange_big(rng, start, stop=None, step=1):
+    """randrange for arguments beyond 64 bits, following CPython."""
+    istart = _index(start)
+    if stop is None:
+        if istart > 0:
+            return rng._randbelow(istart)
+        raise ValueError("empty range for randrange()")
+    istop = _index(stop)
+    width = istop - istart
+    istep = _index(step)
+    if istep == 1:
+        if width > 0:
+            return istart + rng._randbelow(width)
+        raise ValueError("empty range in randrange(%d, %d)" % (istart, istop))
+    if istep > 0:
+        n = (width + istep - 1) // istep
+    elif istep < 0:
+        n = (width + istep + 1) // istep
+    else:
+        raise ValueError("zero step for randrange()")
+    if n <= 0:
+        raise ValueError("empty range in randrange(%d, %d, %d)" % (istart, istop, istep))
+    return istart + istep * rng._randbelow(n)
+
+
 class Random:
     """Random number generator with its own state; matches CPython sequences for int seeds."""
 
@@ -53,8 +82,20 @@ class Random:
 
     random = _native("random")
     getrandbits = _native("getrandbits")
-    randrange = _native("randrange")
-    randint = _native("randint")
+    _randrange_native = _native("randrange")
+    _randint_native = _native("randint")
+
+    def randrange(self, *args, **kwargs):
+        try:
+            return self._randrange_native(*args, **kwargs)
+        except OverflowError:  # the native version works on 64-bit ints
+            return _randrange_big(self, *args, **kwargs)
+
+    def randint(self, a, b):
+        try:
+            return self._randint_native(a, b)
+        except OverflowError:
+            return _randrange_big(self, a, b + 1)
     choice = _native("choice")
     shuffle = _native("shuffle")
     sample = _native("sample")

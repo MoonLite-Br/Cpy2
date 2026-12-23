@@ -456,10 +456,16 @@ def uname():
 
 class terminal_size(tuple):
     def __new__(cls, raw):
+        raw = tuple(raw)
+        if len(raw) != 2:
+            raise TypeError("os.terminal_size() takes a 2-sequence (%d-sequence given)" % len(raw))
         return tuple.__new__(cls, raw)
 
     columns = property(lambda self: self[0])
     lines = property(lambda self: self[1])
+
+    def __repr__(self):
+        return "os.terminal_size(columns=%r, lines=%r)" % (self[0], self[1])
 
 
 def get_terminal_size(fd=1):

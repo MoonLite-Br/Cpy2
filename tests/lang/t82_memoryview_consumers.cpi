@@ -1,0 +1,41 @@
+# memoryview passed to bytes-consuming functions
+import io, hashlib, zlib, os, tempfile
+mv = memoryview(b"hello")
+def t(name, f):
+    try:
+        print(name, f())
+    except Exception as e:
+        print(name, "ERR", type(e).__name__, e)
+t("bytesio", lambda: io.BytesIO(mv).getvalue())
+t("bytesio.write", lambda: (lambda b: (b.write(mv), b.getvalue())[1])(io.BytesIO()))
+t("hashlib", lambda: hashlib.md5(mv).hexdigest())
+t("crc", lambda: zlib.crc32(mv))
+t("compress", lambda: zlib.decompress(zlib.compress(mv)))
+t("join", lambda: b"-".join([mv, b"x"]))
+t("add", lambda: b"a" + mv)
+t("extend", lambda: (lambda b: (b.extend(mv), b)[1])(bytearray()))
+t("startswith", lambda: b"hello!".startswith(mv))
+t("find", lambda: b"hello!".find(mv))
+t("decode", lambda: str(mv, "ascii"))
+t("fromhex/bytes.hex", lambda: bytes(mv).hex())
+t("bytes.decode", lambda: bytes(mv).decode())
+t("os.write", lambda: os.write(1, mv) if False else "skip")
+def fw():
+    with tempfile.TemporaryFile() as f:
+        f.write(mv)
+        f.seek(0)
+        return f.read()
+t("file.write", fw)
+def rinto():
+    b = bytearray(3)
+    m = memoryview(b)
+    f = io.BytesIO(b"abcdef")
+    n = f.readinto(m)
+    return n, b
+t("readinto", rinto)
+import socket
+a, b = socket.socketpair()
+a.sendall(memoryview(b"ping"))
+print(b.recv(10))
+a.close()
+b.close()

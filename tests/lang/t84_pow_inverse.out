@@ -1,0 +1,11 @@
+1 976371285 6 312267046
+5 7 2 0 1 1
+7700420673098828128 7755102040816326530612255
+ValueError base is not invertible for the given modulus
+ValueError base is not invertible for the given modulus
+ValueError pow() 3rd argument cannot be 0
+TypeError pow() 3rd argument not allowed unless all arguments are integers
+TypeError pow() 3rd argument not allowed unless all arguments are integers
+ValueError pow() 3rd argument cannot be 0
+-2 -5 1
+16 761852 ['base is not invertib', 9766997784921374724160025292895089179630, 2162624279882734499262420804143837959952, 4, 470328681, 0, 0, 'base is not invertib']

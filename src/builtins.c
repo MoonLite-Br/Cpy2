@@ -33,6 +33,7 @@ Value native_method(VM *vm, Class *cls, const char *name, NativeFn fn) {
   (void)vm;
   Value key = str_from_cstr(name);
   Value b = builtin_new(name, fn);
+  ((Builtin *)b.u.o)->bytes_args = cls == vm->bytes_class || cls == vm->bytearray_class || cls == vm->file_class;
   dict_set_str(cls->dict, as_str(key), b);
   val_decref(key);
   val_decref(b);
@@ -251,6 +252,63 @@ static Value b_divmod(VM *vm, const CallArgs *a) {
   return t;
 }
 
+static bool int_is_zero(Value v) { return (v.tag == V_INT || v.tag == V_BOOL) && v.u.i == 0; }
+
+static int int_is_neg(VM *vm, Value v) {
+  if (v.tag == V_INT || v.tag == V_BOOL) return v.u.i < 0;
+  Value r = val_compare(vm, v, val_int(0), C_LT);
+  if (val_is_err(r)) return -1;
+  int t = r.u.i != 0;
+  val_decref(r);
+  return t;
+}
+
+/* a - q * b, consuming nothing */
+static Value int_sub_mul(VM *vm, Value a, Value q, Value b) {
+  Value p = val_binop(vm, B_MUL, q, b, false);
+  if (val_is_err(p)) return VAL_ERR;
+  Value r = val_binop(vm, B_SUB, a, p, false);
+  val_decref(p);
+  return r;
+}
+
+/* The inverse of b modulo m (m != 0): a new int with the sign of m, or VAL_ERR (ValueError when b has no inverse). */
+static Value int_invmod(VM *vm, Value b, Value m) {
+  int neg = int_is_neg(vm, m);
+  if (neg < 0) return VAL_ERR;
+  Value mabs = neg ? val_binop(vm, B_SUB, val_int(0), m, false) : val_incref(m);
+  if (val_is_err(mabs)) return VAL_ERR;
+  /* extended Euclid on (|m|, b mod |m|), tracking only the coefficient of b */
+  Value r0 = mabs, r1 = val_binop(vm, B_MOD, b, mabs, false);
+  Value t0 = val_int(0), t1 = val_int(1);
+  Value result = VAL_ERR;
+  while (!val_is_err(r1) && !int_is_zero(r1)) {
+    Value q = val_binop(vm, B_FLOORDIV, r0, r1, false);
+    Value r2 = val_is_err(q) ? VAL_ERR : int_sub_mul(vm, r0, q, r1);
+    Value t2 = val_is_err(r2) ? VAL_ERR : int_sub_mul(vm, t0, q, t1);
+    if (!val_is_err(q)) val_decref(q);
+    val_decref(r0);
+    val_decref(t0);
+    r0 = r1;
+    t0 = t1;
+    r1 = r2;
+    t1 = t2;
+    if (val_is_err(t2)) break;
+  }
+  if (!val_is_err(r1)) {
+    if (r0.tag == V_INT && r0.u.i == 1) {
+      result = val_binop(vm, B_MOD, t0, m, false);  /* Python's % takes the sign of m */
+    } else {
+      vm_raise(vm, EXC_ValueError, "%s", "base is not invertible for the given modulus");
+    }
+  }
+  val_decref(r0);
+  val_decref(t0);
+  if (!val_is_err(r1)) val_decref(r1);
+  if (!val_is_err(t1)) val_decref(t1);
+  return result;
+}
+
 static Value b_pow(VM *vm, const CallArgs *a) {
   if (args_count(vm, a, "pow", 2, 3) < 0) return VAL_ERR;
   if (a->npos == 2) return val_binop(vm, B_POW, a->pos[0], a->pos[1], false);
@@ -258,9 +316,25 @@ static Value b_pow(VM *vm, const CallArgs *a) {
   if (!val_is_intlike(b) || !val_is_intlike(e) || !val_is_intlike(m)) {
     return vm_raise(vm, EXC_TypeError, "pow() 3rd argument not allowed unless all arguments are integers");
   }
+  if (int_is_zero(m)) return vm_raise(vm, EXC_ValueError, "pow() 3rd argument cannot be 0");
+  int eneg = int_is_neg(vm, e);
+  if (eneg < 0) return VAL_ERR;
+  if (eneg) {  /* pow(b, -n, m) == pow(inverse of b, n, m) */
+    Value inv = int_invmod(vm, b, m);
+    if (val_is_err(inv)) return VAL_ERR;
+    Value ne = val_binop(vm, B_SUB, val_int(0), e, false);
+    if (val_is_err(ne)) {
+      val_decref(inv);
+      return VAL_ERR;
+    }
+    Value pos[3] = {inv, ne, m};
+    CallArgs ca = {pos, 3, NULL, NULL, 0};
+    Value r = b_pow(vm, &ca);
+    val_decref(inv);
+    val_decref(ne);
+    return r;
+  }
   if (val_is_obj(b, K_BIGINT) || val_is_obj(e, K_BIGINT) || val_is_obj(m, K_BIGINT) || m.u.i == INT64_MIN) return big_powmod(vm, b, e, m);
-  if (e.u.i < 0) return vm_raise(vm, EXC_ValueError, "pow() 2nd argument cannot be negative when 3rd argument specified");
-  if (m.u.i == 0) return vm_raise(vm, EXC_ValueError, "pow() 3rd argument cannot be 0");
   i128 mod = m.u.i, result = 1, base = b.u.i % mod;
   if (base < 0) base += mod < 0 ? -mod : mod;
   int64_t exp = e.u.i;
@@ -644,7 +718,7 @@ static int dir_collect(VM *vm, Dict *names, Dict *d) {
 }
 
 /* dir(obj): the attribute names of an instance, class (with its bases) or module, sorted; a user __dir__ wins.
- * Without an argument, the names of the calling module's globals. */
+ * Without an argument, the names of the calling scope. */
 static Value b_dir(VM *vm, const CallArgs *a) {
   if (args_count(vm, a, "dir", 0, 1) < 0) return VAL_ERR;
   Value names = dict_new();
@@ -655,7 +729,20 @@ static Value b_dir(VM *vm, const CallArgs *a) {
       val_decref(names);
       return vm_raise(vm, EXC_RuntimeError, "dir(): no active frame%s", "");
     }
-    rc = dir_collect(vm, nd, vm->frame->globals);
+    Frame *f = vm->frame;
+    if (f->locals) {  /* module or class body */
+      rc = dir_collect(vm, nd, f->locals);
+    } else {  /* function: the bound local, cell and free variables */
+      size_t nvar = f->code->varnames->n, ncell = f->code->cellnames->n, nfree = f->code->freenames->n;
+      for (size_t i = 0; i < nvar + ncell + nfree && rc == 0; i++) {
+        Value v = f->slots[i];
+        if (i >= nvar && val_is_obj(v, K_CELL)) v = ((Cell *)v.u.o)->value;
+        if (val_is_err(v)) continue;
+        Value name = i < nvar ? f->code->varnames->items[i]
+                              : i < nvar + ncell ? f->code->cellnames->items[i - nvar] : f->code->freenames->items[i - nvar - ncell];
+        rc = dict_set(vm, nd, name, VAL_NONE);
+      }
+    }
   } else {
     Value x = a->pos[0];
     if (val_is_obj(x, K_INSTANCE)) {

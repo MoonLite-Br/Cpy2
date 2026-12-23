@@ -1,0 +1,38 @@
+# dir() without arguments in functions, os.terminal_size, iterator length hints
+import shutil, operator
+def f(a, b=2):
+    c = 3
+    print(sorted(dir()))
+    x = [i for i in range(2)]
+    return 1
+f(1)
+print(shutil.get_terminal_size())
+print(type(shutil.get_terminal_size()).__name__, shutil.get_terminal_size().columns >= 1, tuple(shutil.get_terminal_size())[0] >= 1)
+print(operator.length_hint([1, 2, 3]), operator.length_hint(iter([1, 2])), operator.length_hint(iter(range(5))), operator.length_hint(5 if False else object(), 7))
+class H:
+    def __length_hint__(self): return 9
+print(operator.length_hint(H()))
+print(operator.length_hint(zip([1,2],[3])), operator.length_hint(map(str, [1,2,3])), operator.length_hint(x for x in []))
+it = iter([1, 2, 3, 4]); next(it)
+print(operator.length_hint(it), operator.length_hint(iter("héllo")), operator.length_hint(iter({1: 2, 3: 4})), operator.length_hint(iter(b"abc")), operator.length_hint(iter((1, 2))))
+r = iter(range(10, 0, -3)); next(r)
+print(operator.length_hint(r), operator.length_hint(iter(range(0))), operator.length_hint(iter(range(2, 11, 4))))
+print(operator.length_hint((i for i in range(3)), 42), operator.length_hint(iter({1, 2, 3}.keys() if False else {1, 2, 3})))
+
+class K:
+    inside = 1
+    print(sorted(n for n in dir() if not n.startswith("__")))
+
+def outer():
+    free = 1
+    def inner():
+        own = free
+        return sorted(dir())
+    return inner()
+print(outer())
+def unbound():
+    a = 1
+    if False:
+        b = 2
+    return dir()
+print(unbound())

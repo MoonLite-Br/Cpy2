@@ -441,11 +441,11 @@ static Value d_update(VM *vm, const CallArgs *a) {
   return none();
 }
 
-static Value dict_part(VM *vm, const CallArgs *a, const char *name, int mode) {
-  SELF_DICT(name);
+/* A list holding the keys (mode 0), values (1) or (key, value) tuples (2) of `self` in insertion order. */
+Value dict_snapshot(const Dict *self, int mode) {
   Value out = list_new(self->used);
   for (size_t i = 0; i < self->nentries; i++) {
-    DictEntry *e = &self->entries[i];
+    const DictEntry *e = &self->entries[i];
     if (e->key.tag == V_ERR) continue;
     if (mode == 0) {
       list_append(as_list(out), val_incref(e->key));
@@ -461,10 +461,17 @@ static Value dict_part(VM *vm, const CallArgs *a, const char *name, int mode) {
   return out;
 }
 
-/* keys(), values() and items() return snapshots until live views arrive with the full language phase. */
-static Value d_keys(VM *vm, const CallArgs *a) { return dict_part(vm, a, "keys", 0); }
-static Value d_values(VM *vm, const CallArgs *a) { return dict_part(vm, a, "values", 1); }
-static Value d_items(VM *vm, const CallArgs *a) { return dict_part(vm, a, "items", 2); }
+/* keys(), values() and items() return live views: instances of the classes in lib/_dictviews.cpi. */
+static Value dict_view(VM *vm, const CallArgs *a, const char *method, const char *cls_name) {
+  SELF_DICT(method);
+  if (check_args(vm, a, method, 0, 0) < 0) return VAL_ERR;
+  Value cls = vm_lazy_name(vm, cls_name);
+  if (val_is_err(cls)) return VAL_ERR;
+  return vm_call1(vm, cls, selfv);
+}
+static Value d_keys(VM *vm, const CallArgs *a) { return dict_view(vm, a, "keys", "__dict_keys__"); }
+static Value d_values(VM *vm, const CallArgs *a) { return dict_view(vm, a, "values", "__dict_values__"); }
+static Value d_items(VM *vm, const CallArgs *a) { return dict_view(vm, a, "items", "__dict_items__"); }
 
 static Value d_copy(VM *vm, const CallArgs *a) {
   SELF_DICT("copy");
@@ -766,6 +773,23 @@ static Value r_index(VM *vm, const CallArgs *a) {
   return val_int((a->pos[1].u.i - r->start) / r->step);
 }
 
+/* slice.indices(length) -> (start, stop, step) for a sequence of that length */
+static Value sl_indices(VM *vm, const CallArgs *a) {
+  Value selfv;
+  SELF_KIND(selfv, K_SLICE, "slice", "indices");
+  if (check_args(vm, a, "indices", 1, 1) < 0) return VAL_ERR;
+  int64_t n;
+  if (val_as_index(vm, a->pos[1], &n) < 0) return VAL_ERR;
+  if (n < 0) return vm_raise(vm, EXC_ValueError, "length should not be negative");
+  int64_t start, stop, step, count;
+  if (slice_resolve(vm, (Slice *)selfv.u.o, n, &start, &stop, &step, &count) < 0) return VAL_ERR;
+  Value t = tuple_new(3);
+  as_tuple(t)->items[0] = val_int(start);
+  as_tuple(t)->items[1] = val_int(stop);
+  as_tuple(t)->items[2] = val_int(step);
+  return t;
+}
+
 /* ---- dunders shared by the builtin containers, so that subclasses can delegate with super() ---- */
 
 #define SELF_ANY(selfv) \
@@ -872,7 +896,7 @@ void types_seq_init(VM *vm) {
       {"__len__", c_len}, {"__contains__", c_contains}, {"__iter__", c_iter}, {"__repr__", c_repr},
   };
   static const MethodDef range_defs[] = {{"index", r_index}, {"__new__", range_new_fn}};
-  static const MethodDef slice_defs[] = {{"__new__", slice_new_fn}};
+  static const MethodDef slice_defs[] = {{"__new__", slice_new_fn}, {"indices", sl_indices}};
   register_methods(vm, vm->list_class, list_defs, sizeof list_defs / sizeof *list_defs);
   register_methods(vm, vm->tuple_class, tuple_defs, sizeof tuple_defs / sizeof *tuple_defs);
   register_methods(vm, vm->dict_class, dict_defs, sizeof dict_defs / sizeof *dict_defs);

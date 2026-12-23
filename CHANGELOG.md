@@ -2,6 +2,44 @@
 
 ## 2.0.0-dev
 
+- `dir()` without arguments lists the names of the calling scope: the bound locals, cells and free variables inside a
+  function, the namespace inside a class body (it listed the module's globals everywhere).
+- `shutil.get_terminal_size()` returns `os.terminal_size` (repr `os.terminal_size(columns=80, lines=24)`, one class).
+- Iterators over lists, tuples, strings, ranges, dicts, sets and bytes have `__length_hint__`, so
+  `operator.length_hint(iter(...))` is exact.
+- Syntax errors: two adjacent expressions inside brackets say "invalid syntax. Perhaps you forgot a comma?" as
+  CPython does. Test t87 and tests/parse/errors/comma_hint_*.
+- `__del__`: runs when the last reference goes away (also for instances of classes derived from `list`, `dict`, ...),
+  once per object, with an object that may resurrect itself; the cycle collector runs the finalizers of garbage cycles
+  (oldest first) before clearing them and looks again afterwards; at exit the `__main__` namespace is emptied and a
+  last collection runs, so objects still alive get their `__del__`. An error in `__del__` is printed to stderr and
+  ignored; the error being handled by the code that triggered the release is left alone. Lists and tuples release
+  their items last to first, as CPython does. Test t86. Known difference: there are no traceback objects, so the
+  locals of a frame that raised are released at the raise, not when the `except` block ends.
+- `pow(base, -n, mod)` computes the modular inverse (ValueError "base is not invertible for the given modulus" when
+  there is none); it works for any size of int. Test t84.
+- `random.randrange` and `random.randint` accept ints beyond 64 bits (a Python fallback following CPython); the
+  message for `randrange(0)` is CPython's "empty range for randrange()". Test t85.
+- `memoryview` (one dimension) over `bytes` and `bytearray` (`lib/_memoryview.cpi`, a builtin loaded on first use):
+  indexing and slicing (steps too) give views that share the memory, item and slice assignment, formats
+  `B b c ? h H i I l L q Q f d` through `cast`, `tobytes/tolist/hex/release/toreadonly`, context manager, `nbytes`,
+  `readonly`, `format`, `itemsize`, `shape`, `strides`, `obj`, hashing and comparison. Natives of `posix`, `_socket`,
+  `_hashlib`, `_zlib` and the methods of `bytes`, `bytearray` and files read a memoryview argument as the bytes it
+  holds (`Builtin.bytes_args`); `bytes(view)`, `b"".join`, `b"x" + view`, `str(view, enc)`, `struct`, `hashlib`,
+  `hmac`, `zlib` and `BytesIO.write` accept it too. Natives that write into a buffer (`recv_into`) do not take views.
+  Tests t81, t82.
+- `slice.indices(length)` and slicing of a `range` (which gives a range). Test t83.
+- `make check-gcstress` runs in about 90 s instead of more than 15 min: the stress build still collects at every
+  safe point after an allocation while the heap is small, and on a big heap waits for 1/64 of it (a collection walks
+  the whole heap, so the old rule made a run quadratic). Measured against the build before the dict views: the views
+  cost about 3 %; the quadratic collector cost was the cause.
+- Undefined behaviour found by UBSan and fixed: `memmove` on the empty list in slice assignment, left shift overflow
+  check of small ints, `memcpy` of no names in an or-pattern without captures.
+- Live dict views: `keys()`, `values()` and `items()` return `dict_keys`, `dict_values` and `dict_items` objects
+  (`lib/_dictviews.cpi`, snapshots through the native `_dictparts`) that follow later changes of the dict. They have
+  `len`, `in`, iteration, `reversed`, `repr`, `.mapping` (the dict itself, where CPython gives a read-only proxy), and
+  keys/items also the set operators, comparisons and `isdisjoint`. Iterating a view does not raise when the dict
+  changes size meanwhile. Test t80.
 - Docs: SPEC.md section 10 lists the known limitations and the roadmap; the exit status of a syntax error is 3.
 - `match` statement: `match`/`case` are soft keywords (a line is a match statement only when it ends with `:` and is
   followed by an indented `case`). Patterns: literals (signed numbers, complex, strings, bytes, `None`/`True`/`False`

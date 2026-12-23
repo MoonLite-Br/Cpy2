@@ -1,0 +1,30 @@
+# dict views are live
+d = {"a": 1, "b": 2}
+k, v, i = d.keys(), d.values(), d.items()
+d["c"] = 3
+del d["a"]
+print(list(k), list(v), list(i))
+print(k, v, i)
+print(len(k), len(v), len(i), bool(k))
+print("b" in k, "a" in k, 3 in v, 9 in v, ("b", 2) in i, ("b", 3) in i, "x" in i)
+print(sorted(k & {"b", "z"}), sorted(k | {"z"}), sorted(k - {"b"}), sorted(k ^ {"b", "z"}))
+print(sorted({"b", "z"} & k), sorted({"b", "z", "q"} - k), sorted(i & {("b", 2), ("q", 1)}))
+print(k == {"b", "c"}, k == {"b"}, i == {("b", 2), ("c", 3)}, k != {"b", "c"})
+print(k <= {"b", "c", "d"}, k < {"b", "c"}, k >= {"b"}, k > {"b", "c"})
+print(k.isdisjoint(["x", "y"]), k.isdisjoint(["b"]), i.isdisjoint([("q", 0)]))
+print(list(reversed(k)), list(reversed(v)), list(reversed(i)))
+print(type(k).__name__, type(v).__name__, type(i).__name__)
+print(k.mapping["b"], v.mapping["c"], len(i.mapping))
+print(list(map(str, k)), sum(v), max(i), sorted(d.items(), key=lambda kv: -kv[1]))
+print(list(d.keys()) == ["b", "c"], tuple(d.values()), dict(d.items()), sorted(set(d.keys())))
+print({"x": 1}.keys() == {"x": 2}.keys(), {}.items() == set())
+e = {}
+print(e.keys(), e.values(), e.items(), bool(e.keys()))
+try:
+    hash(k)
+except TypeError:
+    print("unhashable")
+try:
+    k + k
+except TypeError:
+    print("no +")

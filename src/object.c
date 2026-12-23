@@ -6,6 +6,7 @@
 
 #include "value.h"
 #include "code.h"
+#include "vm_internal.h"
 
 /* ---- memory ---- */
 
@@ -35,7 +36,7 @@ void *xrealloc(void *p, size_t n) {
 /* ---- cycle collector registry ---- */
 
 /* Circular list of every live container; gc.c walks it. */
-static GcObj gc_head = {{0, K_TUPLE, 0, 0}, &gc_head, &gc_head, 0};
+static GcObj gc_head = {{0, K_TUPLE, 0, 0, 0}, &gc_head, &gc_head, 0};
 
 GcObj *gc_head_ptr(void) { return &gc_head; }
 
@@ -121,7 +122,57 @@ static void release_sub(Sub *s) {
   if (s->attrs) val_decref(val_obj(s->attrs));
 }
 
+bool obj_del_possible;
+
+static Class *finalizable_class(const Obj *o) {
+  if (o->kind == K_INSTANCE) return ((const Instance *)o)->cls;
+  Sub *s = obj_sub((Value){V_OBJ, {.o = (Obj *)o}});
+  return s ? s->cls : NULL;
+}
+
+bool obj_needs_finalizer(const Obj *o) {
+  if (!obj_del_possible || o->finalized || !obj_vm || obj_vm->closing) return false;
+  Class *cls = finalizable_class(o);
+  return cls && val_is_obj(class_lookup_cstr(cls, "__del__"), K_FUNC);
+}
+
+/* Calls __del__ with the error state of whoever triggered the release set aside; a failure is reported and dropped. */
+void obj_run_finalizer(Obj *o) {
+  VM *vm = obj_vm;
+  o->finalized = 1;
+  Value m = class_lookup_cstr(finalizable_class(o), "__del__");
+  Value saved_exc = vm->exc;
+  TbEntry *saved_tb = vm->tb;
+  size_t saved_n = vm->ntb, saved_cap = vm->tbcap;
+  vm->exc = VAL_ERR;
+  vm->tb = NULL;
+  vm->ntb = vm->tbcap = 0;
+  Value r = vm_call1(vm, m, val_obj(o));
+  if (val_is_err(r)) {
+    char *msg = NULL;
+    fflush(stdout);
+    if (vm_exc_message(vm, vm->exc, &msg) == 0) {
+      fprintf(stderr, "Exception ignored in: <function __del__ of %s object>\n%s\n", finalizable_class(o)->name->data, msg);
+      free(msg);
+    }
+    vm_clear_error(vm);
+  } else {
+    val_decref(r);
+  }
+  tb_clear(vm);
+  free(vm->tb);
+  vm->exc = saved_exc;
+  vm->tb = saved_tb;
+  vm->ntb = saved_n;
+  vm->tbcap = saved_cap;
+}
+
 void obj_free(Obj *o) {
+  if (obj_del_possible && obj_needs_finalizer(o)) {
+    o->rc = 1;  /* the finalizer sees a live object and may resurrect it */
+    obj_run_finalizer(o);
+    if (--o->rc != 0) return;
+  }
   /* Untrack first: weakref callbacks run Python code, which may start a collection that must not see this dying object. */
   if (o->gc_tracked) gc_untrack((GcObj *)o);
   if (o->weak) weakref_target_dying(o);
@@ -142,12 +193,12 @@ void obj_free(Obj *o) {
       break;
     case K_TUPLE: {
       Tuple *t = (Tuple *)o;
-      for (size_t i = 0; i < t->n; i++) val_decref(t->items[i]);
+      for (size_t i = t->n; i-- > 0;) val_decref(t->items[i]);  /* last item first, like CPython */
       break;
     }
     case K_LIST: {
       List *l = (List *)o;
-      for (size_t i = 0; i < l->n; i++) val_decref(l->items[i]);
+      for (size_t i = l->n; i-- > 0;) val_decref(l->items[i]);
       free(l->items);
       break;
     }
@@ -345,6 +396,7 @@ Value builtin_new(const char *name, NativeFn fn) {
   Builtin *b = obj_alloc(sizeof(Builtin), K_BUILTIN);
   b->name = name;
   b->fn = fn;
+  b->bytes_args = false;
   return val_obj(b);
 }
 

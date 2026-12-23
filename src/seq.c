@@ -253,6 +253,12 @@ Value val_getitem_raw(VM *vm, Value obj, Value key) {
         return key_error(vm, key);
       }
       case K_RANGE: {
+        if (val_is_obj(key, K_SLICE)) {  /* a slice of a range is a range */
+          Range *r = (Range *)obj.u.o;
+          int64_t a, b, st, cnt;
+          if (slice_resolve(vm, (Slice *)key.u.o, range_len(r), &a, &b, &st, &cnt) < 0) return VAL_ERR;
+          return range_new(r->start + a * r->step, r->start + b * r->step, r->step * st);
+        }
         if (!is_int(key)) return vm_raise(vm, EXC_TypeError, "range indices must be integers or slices, not %s", val_type_name(vm, key));
         Range *r = (Range *)obj.u.o;
         int64_t n = range_len(r);
@@ -319,7 +325,7 @@ static int list_set_slice(VM *vm, List *l, const Slice *sl, Value v) {
       l->cap = newn * 2;
       l->items = xrealloc(l->items, l->cap * sizeof *l->items);
     }
-    memmove(l->items + a + added, l->items + b, (l->n - (size_t)b) * sizeof *l->items);
+    if (l->n > (size_t)b) memmove(l->items + a + added, l->items + b, (l->n - (size_t)b) * sizeof *l->items);
     for (size_t i = 0; i < added; i++) l->items[(size_t)a + i] = val_incref(src->items[i]);
     l->n = newn;
   } else if ((int64_t)src->n != cnt) {
@@ -521,6 +527,36 @@ Value range_iter_new(const Range *r) {
   i->stop = r->stop;
   i->step = r->step;
   return it;
+}
+
+/* The number of items a builtin container iterator still has; false for iterators that cannot tell. */
+bool iter_remaining(const Iter *it, int64_t *out) {
+  if (it->next == seq_next) {
+    size_t n = it->src.u.o->kind == K_LIST ? as_list(it->src)->n : as_tuple(it->src)->n;
+    *out = (size_t)it->pos < n ? (int64_t)(n - (size_t)it->pos) : 0;
+    return true;
+  }
+  if (it->next == str_next) {
+    const Str *s = as_str(it->src);
+    int64_t n = 0;
+    for (size_t i = (size_t)it->pos; i < s->len; i++) n += ((unsigned char)s->data[i] & 0xC0) != 0x80;
+    *out = n;
+    return true;
+  }
+  if (it->next == range_next) {
+    int64_t span = it->step > 0 ? it->stop - it->pos : it->pos - it->stop;
+    int64_t step = it->step > 0 ? it->step : -it->step;
+    *out = span > 0 ? (span - 1) / step + 1 : 0;
+    return true;
+  }
+  if (it->next == dict_next) {
+    const Dict *d = as_dict(it->src);
+    int64_t n = 0;
+    for (size_t i = (size_t)it->pos; i < d->nentries; i++) n += d->entries[i].key.tag != V_ERR;
+    *out = n;
+    return true;
+  }
+  return bytes_iter_remaining(it, out);
 }
 
 Value val_iter(VM *vm, Value v) {

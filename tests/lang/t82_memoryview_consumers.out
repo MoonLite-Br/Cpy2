@@ -1,0 +1,17 @@
+bytesio b'hello'
+bytesio.write b'hello'
+hashlib 5d41402abc4b2a76b9719d911017c592
+crc 907060870
+compress b'hello'
+join b'hello-x'
+add b'ahello'
+extend bytearray(b'hello')
+startswith True
+find 0
+decode hello
+fromhex/bytes.hex 68656c6c6f
+bytes.decode hello
+os.write skip
+file.write b'hello'
+readinto (3, bytearray(b'abc'))
+b'ping'

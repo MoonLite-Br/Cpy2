@@ -1,0 +1,25 @@
+11 104 100 B 1 11 False 1 (11,) (1,)
+bytearray(b'Hello world')
+bytearray(b'Hello WORLD') b'WORLD' b'WORLD' [87, 79]
+b'HloWRD' b'DLROW olleH' [101, 111, 79]
+48656c6c6f20574f524c44 48-65-6c
+True 98 b'abc' True True True
+cannot modify read-only memory
+cannot hash writable memoryview object
+memoryview: invalid value for format 'B'
+index out of bounds on dimension 1
+memoryview assignment: lvalue and rvalue have different structures
+memoryview: a bytes-like object is required, not 'str'
+I 4 4 50462976 [50462976, 117835012, 185207048, 252579084]
+[7, 0, 0, 0]
+[256, 770, 7] [0, 1, 2]
+[b'\x01', b'\x02', b'\x03', b'\x04']
+120 [120, 121, 122]
+operation forbidden on released memoryview object
+(1, 2) (1,)
+bytearray(b'\x00\x00\xdd\xcc\xbb\xaa\x00\x00')
+[97, 98] 294 True True
+b'xy' bytearray(b'qq') b''
+True True True
+bytearray(b'HEl')
+b'abcdef' [] 0

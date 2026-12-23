@@ -303,14 +303,6 @@ def disk_usage(path):
     return _DiskUsage(total, used, free)
 
 
-class _TerminalSize(tuple):
-    def __new__(cls, columns, lines):
-        return tuple.__new__(cls, (columns, lines))
-
-    columns = property(lambda self: self[0])
-    lines = property(lambda self: self[1])
-
-
 def get_terminal_size(fallback=(80, 24)):
     try:
         columns = int(os.environ['COLUMNS'])
@@ -333,7 +325,7 @@ def get_terminal_size(fallback=(80, 24)):
         columns = fallback[0]
     if lines <= 0:
         lines = fallback[1]
-    return _TerminalSize(columns, lines)
+    return os.terminal_size((columns, lines))
 
 
 def chown(path, user=None, group=None):

@@ -148,7 +148,7 @@ struct VM {
   Class *type_class;
   Class *int_class, *float_class, *bool_class, *str_class, *list_class, *tuple_class, *dict_class;
   Class *set_class, *none_class, *range_class, *slice_class, *function_class, *builtin_class;
-  Class *file_class, *method_class, *cell_class, *code_class, *module_class, *iterator_class, *super_class, *generator_class, *bytes_class, *bytearray_class, *staticmethod_class, *classmethod_class, *property_class, *frozenset_class, *coroutine_class, *asyncgen_wrapped_class, *re_compiled_class;
+  Class *file_class, *method_class, *cell_class, *code_class, *module_class, *iterator_class, *super_class, *generator_class, *bytes_class, *bytearray_class, *memoryview_class, *staticmethod_class, *classmethod_class, *property_class, *frozenset_class, *coroutine_class, *asyncgen_wrapped_class, *re_compiled_class;
   Class *exc_class[EXC_COUNT];
   Str *names[N_COUNT];
   Str *binop_names[13];   /* __add__ ... indexed by BinOp */
@@ -227,6 +227,8 @@ int bytes_setitem(VM *vm, Value obj, Value key, Value v);
 int bytes_delitem(VM *vm, Value obj, Value key);
 int bytes_contains(VM *vm, Value c, Value item);
 Value bytes_iter(Value v);
+bool bytes_iter_remaining(const Iter *it, int64_t *out);
+bool iter_remaining(const Iter *it, int64_t *out);  /* items left in a builtin container iterator; false if unknown */
 /* Appends the bytes of a bytes-like object or an iterable of ints to out; -1 with an exception on failure. */
 int bytes_collect(VM *vm, Value src, struct Buf *out);
 int val_setattr_raw(VM *vm, Value obj, Str *name, Value v);  /* skips a user __setattr__ */
@@ -273,6 +275,9 @@ void builtins_init(VM *vm);
 /* ---- imports (modules.c) ---- */
 char *file_read_bytes(const char *path, size_t *len, int *err);  /* heap, NUL-terminated; NULL with *err set */
 Value import_name(VM *vm, const char *name, int64_t level, Value fromlist, Dict *globals);
+bool vm_is_memoryview(VM *vm, Value v);  /* an instance of the memoryview class (lib/_memoryview.cpi) */
+Value vm_memoryview_bytes(VM *vm, Value v);  /* its content as a new bytes object */
+Value vm_lazy_name(VM *vm, const char *name);  /* borrowed builtin, loading a lazy one on first use; VAL_ERR if unknown */
 Value import_from(VM *vm, Value mod, Str *name);
 int import_star(VM *vm, Value mod, Dict *into);
 void vm_set_argv(VM *vm, int argc, char **argv);

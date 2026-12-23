@@ -1,0 +1,22 @@
+# pow with a negative exponent (modular inverse) and big ints
+print(pow(3, 4, 5), pow(2, 100, 1000000007), pow(-2, 3, 7), pow(2, 10**30, 10**9+7))
+print(pow(3, -1, 7), pow(2, -3, 11), pow(-3, -1, 7), pow(10, -1, 1), pow(5, 0, 7), pow(0, 0, 5))
+print(pow(12345678901234567890, -1, 10**20+39), pow(7, -2, 10**25+13))
+for a in [(2, -1, 4), (0, -1, 5), (2, 3, 0), (2, 3.0, 5), (2, 3, 5.0), (2, -1, 0)]:
+    try:
+        print(pow(*a))
+    except Exception as e:
+        print(type(e).__name__, e)
+print(pow(2, 3, -5), pow(-3, -1, -7), pow(True, 5, 3))
+import random
+random.seed(5)
+out = []
+for _ in range(300):
+    m = random.choice([1, -1, 2, 7, -7, 97, 10**9 + 7, -(10**18 + 9), 2**64 + 13, -(2**70 + 1), 10**40 + 121])
+    b = random.getrandbits(84) - 2**83
+    e = random.randrange(-50, 50) if random.random() < .5 else -(random.getrandbits(70) + 1)
+    try:
+        out.append(pow(b, e, m))
+    except ValueError as ex:
+        out.append(str(ex)[:20])
+print(sum(1 for x in out if isinstance(x, str)), sum(x for x in out if not isinstance(x, str)) % 1000003, out[:8])

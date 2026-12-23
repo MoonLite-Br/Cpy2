@@ -1466,7 +1466,7 @@ static void compile_or_pattern(Compiler *c, const Node *p, Fail *f, PatNames *nm
     if (i == 0) {
       nfirst = nm->n - start;
       first = xmalloc((nfirst + 1) * sizeof *first);
-      memcpy(first, nm->v + start, nfirst * sizeof *first);
+      if (nfirst) memcpy(first, nm->v + start, nfirst * sizeof *first);
     } else {
       bool same = nm->n - start == nfirst;
       for (size_t k = 0; same && k < nfirst; k++) {

@@ -1,0 +1,18 @@
+['b', 'c'] [2, 3] [('b', 2), ('c', 3)]
+dict_keys(['b', 'c']) dict_values([2, 3]) dict_items([('b', 2), ('c', 3)])
+2 2 2 True
+True False True False True False False
+['b'] ['b', 'c', 'z'] ['c'] ['c', 'z']
+['b'] ['q', 'z'] [('b', 2)]
+True False True False
+True False True False
+True False True
+['c', 'b'] [3, 2] [('c', 3), ('b', 2)]
+dict_keys dict_values dict_items
+2 3 2
+['b', 'c'] 5 ('c', 3) [('c', 3), ('b', 2)]
+True (2, 3) {'b': 2, 'c': 3} ['b', 'c']
+True True
+dict_keys([]) dict_values([]) dict_items([]) False
+unhashable
+no +

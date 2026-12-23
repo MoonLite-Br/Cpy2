@@ -502,8 +502,9 @@ static Value int_binop(VM *vm, BinOp op, int64_t x, int64_t y) {
     case B_LSHIFT:
       if (y < 0) return vm_raise(vm, EXC_ValueError, "negative shift count");
       if (x == 0) return val_int(0);
-      if (y >= 63 || ((x << y) >> y) != x) return big_binop(vm, B_LSHIFT, val_int(x), val_int(y));
-      return val_int(x << y);
+      int64_t shifted = y >= 63 ? 0 : (int64_t)((uint64_t)x << y);  /* wraps; the check below detects it */
+      if (y >= 63 || (shifted >> y) != x) return big_binop(vm, B_LSHIFT, val_int(x), val_int(y));
+      return val_int(shifted);
     case B_RSHIFT:
       if (y < 0) return vm_raise(vm, EXC_ValueError, "negative shift count");
       return val_int(y >= 63 ? (x < 0 ? -1 : 0) : x >> y);
@@ -635,6 +636,15 @@ static Value builtin_binop(VM *vm, BinOp op, Value a, Value b, bool *handled) {
       return VAL_ERR;
     }
     return float_binop(vm, op, as_double(a), as_double(b));
+  }
+  if (op == B_ADD && (val_is_bytes_like(a) || val_is_bytes_like(b)) && (vm_is_memoryview(vm, a) || vm_is_memoryview(vm, b))) {
+    Value ca = vm_is_memoryview(vm, a) ? vm_memoryview_bytes(vm, a) : val_incref(a);
+    Value cb = val_is_err(ca) ? ca : vm_is_memoryview(vm, b) ? vm_memoryview_bytes(vm, b) : val_incref(b);
+    Value r = VAL_ERR;
+    if (!val_is_err(ca) && !val_is_err(cb)) r = bytes_concat(ca, cb);
+    if (!val_is_err(ca)) val_decref(ca);
+    if (!val_is_err(cb)) val_decref(cb);
+    return r;
   }
   if (op == B_ADD && (val_is_bytes_like(a) || val_is_bytes_like(b))) {
     if (val_is_bytes_like(a) && val_is_bytes_like(b)) return bytes_concat(a, b);

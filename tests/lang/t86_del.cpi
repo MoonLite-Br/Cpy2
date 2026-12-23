@@ -1,0 +1,91 @@
+# __del__: refcount release, resurrection, cycles, errors, shutdown
+import gc, sys
+
+class A:
+    def __init__(self, name):
+        self.name = name
+    def __del__(self):
+        print("del", self.name)
+
+a = A("one")
+a = None
+print("after one")
+
+def f():
+    x = A("local")
+    print("in f")
+f()
+print("after f")
+
+# del statement and reassignment
+b = A("b1")
+b = A("b2")
+print("reassigned")
+del b
+print("deleted")
+
+# in a list: elements die in order
+l = [A("l1"), A("l2")]
+l = None
+
+# resurrection: __del__ runs once
+keep = []
+class R:
+    def __del__(self):
+        print("R del")
+        keep.append(self)
+r = R()
+r = None
+print(len(keep))
+keep.clear()
+print("cleared, no second del")
+
+# cycle with __del__
+class C:
+    def __init__(self, n):
+        self.n = n
+        self.other = None
+    def __del__(self):
+        print("C del", self.n)
+c1, c2 = C(1), C(2)
+c1.other, c2.other = c2, c1
+c1 = c2 = None
+print("before collect")
+print(gc.collect() >= 2)
+print("after collect")
+
+# exceptions in __del__ are reported on stderr and ignored
+class E:
+    def __del__(self):
+        raise ValueError("boom")
+e = E()
+e = None
+print("survived")
+
+# inheritance, super().__del__, a class attribute added later
+class Base:
+    def __del__(self):
+        print("Base del")
+class Derived(Base):
+    def __del__(self):
+        print("Derived del")
+        super().__del__()
+Derived()
+class Late:
+    pass
+Late.__del__ = lambda self: print("late del")
+Late()
+
+# subclass of a builtin
+class L(list):
+    def __del__(self):
+        print("L del", len(self))
+L([1, 2, 3])
+
+# alive at exit
+z = A("at exit")
+class G:
+    def __del__(self):
+        print("G del at exit")
+gg = G()
+print("end")

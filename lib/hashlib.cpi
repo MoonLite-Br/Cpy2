@@ -29,6 +29,8 @@ class _Hash:
     def update(self, data):
         if isinstance(data, str):
             raise TypeError("Strings must be encoded before hashing")
+        if isinstance(data, memoryview):
+            data = data.tobytes()
         if not isinstance(data, (bytes, bytearray)):
             raise TypeError("object supporting the buffer API required")
         self._data += data

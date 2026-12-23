@@ -1,0 +1,143 @@
+"""_dictviews - the views returned by dict.keys(), dict.values() and dict.items().  The dict methods build them
+through the lazy builtins __dict_keys__, __dict_values__ and __dict_items__ (see lazy_builtin in vm.c)."""
+
+from _dictparts import part as _part
+
+
+class _View:
+    __slots__ = ("_d",)
+
+    def __init__(self, d):
+        self._d = d
+
+    def __len__(self):
+        return len(self._d)
+
+    def __iter__(self):
+        return iter(_part(self._d, self._mode))
+
+    def __reversed__(self):
+        return iter(_part(self._d, self._mode)[::-1])
+
+    def __repr__(self):
+        return "%s(%r)" % (type(self).__name__, _part(self._d, self._mode))
+
+    @property
+    def mapping(self):
+        return self._d
+
+
+class _SetLike(_View):
+    __slots__ = ()
+
+    def _other(self, other):
+        if isinstance(other, (_View, set, frozenset, list, tuple, dict, str, bytes, range)) or hasattr(other, "__iter__"):
+            return other
+        return None
+
+    def __and__(self, other):
+        if self._other(other) is None:
+            return NotImplemented
+        return set(self) & set(other)
+
+    def __rand__(self, other):
+        return self.__and__(other)
+
+    def __or__(self, other):
+        if self._other(other) is None:
+            return NotImplemented
+        return set(self) | set(other)
+
+    def __ror__(self, other):
+        return self.__or__(other)
+
+    def __sub__(self, other):
+        if self._other(other) is None:
+            return NotImplemented
+        return set(self) - set(other)
+
+    def __rsub__(self, other):
+        if self._other(other) is None:
+            return NotImplemented
+        return set(other) - set(self)
+
+    def __xor__(self, other):
+        if self._other(other) is None:
+            return NotImplemented
+        return set(self) ^ set(other)
+
+    def __rxor__(self, other):
+        return self.__xor__(other)
+
+    def _cmp_set(self, other):
+        if isinstance(other, (set, frozenset, _SetLike)):
+            return set(other)
+        return None
+
+    def __eq__(self, other):
+        o = self._cmp_set(other)
+        if o is None:
+            return NotImplemented
+        return len(self) == len(o) and set(self) <= o
+
+    def __ne__(self, other):
+        r = self.__eq__(other)
+        return r if r is NotImplemented else not r
+
+    def __le__(self, other):
+        o = self._cmp_set(other)
+        return NotImplemented if o is None else set(self) <= o
+
+    def __lt__(self, other):
+        o = self._cmp_set(other)
+        return NotImplemented if o is None else set(self) < o
+
+    def __ge__(self, other):
+        o = self._cmp_set(other)
+        return NotImplemented if o is None else set(self) >= o
+
+    def __gt__(self, other):
+        o = self._cmp_set(other)
+        return NotImplemented if o is None else set(self) > o
+
+    __hash__ = None
+
+    def isdisjoint(self, other):
+        for x in other:
+            if x in self:
+                return False
+        return True
+
+
+class dict_keys(_SetLike):
+    __slots__ = ()
+    _mode = 0
+
+    def __contains__(self, key):
+        return key in self._d
+
+
+class dict_values(_View):
+    __slots__ = ()
+    _mode = 1
+
+    def __contains__(self, value):
+        for v in _part(self._d, 1):
+            if v is value or v == value:
+                return True
+        return False
+
+
+class dict_items(_SetLike):
+    __slots__ = ()
+    _mode = 2
+
+    def __contains__(self, item):
+        if not isinstance(item, tuple) or len(item) != 2:
+            return False
+        key, value = item
+        try:
+            current = self._d[key]
+        except KeyError:
+            return False
+        return current is value or current == value

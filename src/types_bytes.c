@@ -316,6 +316,16 @@ static Value m_join(VM *vm, const CallArgs *a) {
   for (;; k++) {
     Value x = val_next(vm, it);
     if (val_is_err(x)) break;
+    if (vm_is_memoryview(vm, x)) {
+      Value conv = vm_memoryview_bytes(vm, x);
+      val_decref(x);
+      x = conv;
+      if (val_is_err(x)) {
+        val_decref(it);
+        buf_free(&out);
+        return VAL_ERR;
+      }
+    }
     if (!val_is_bytes_like(x)) {
       vm_raise(vm, EXC_TypeError, "sequence item %zu: expected a bytes-like object, %s found", k, val_type_name(vm, x));
       val_decref(x);
@@ -1045,6 +1055,18 @@ static Value construct(VM *vm, const CallArgs *a, bool mut) {
   }
   if (src->tag != V_OBJ) return vm_raise(vm, EXC_TypeError, "cannot convert '%s' object to bytes", val_type_name(vm, *src));
   if (!mut && val_is_obj(*src, K_BYTES)) return val_incref(*src);
+  if (!mut && val_is_obj(*src, K_INSTANCE)) {  /* objects with __bytes__ (memoryview, user types) */
+    Value m = class_lookup_cstr(((Instance *)src->u.o)->cls, "__bytes__");
+    if (!val_is_err(m)) {
+      Value r = vm_call1(vm, m, *src);
+      if (!val_is_err(r) && !val_is_obj(r, K_BYTES)) {
+        vm_raise(vm, EXC_TypeError, "__bytes__ returned non-bytes (type %s)", val_type_name(vm, r));
+        val_decref(r);
+        return VAL_ERR;
+      }
+      return r;
+    }
+  }
   Buf out = {0};
   Value it = val_is_bytes_like(*src) ? VAL_NONE : val_iter(vm, *src);
   if (val_is_err(it)) return vm_raise(vm, EXC_TypeError, "cannot convert '%s' object to bytes", val_type_name(vm, *src));

@@ -39,6 +39,42 @@ void frame_free(Frame *f) {
   free(f);
 }
 
+/* Calls a native that takes bytes-like arguments, passing each memoryview argument as the bytes it holds. */
+bool vm_is_memoryview(VM *vm, Value v) {
+  return vm->memoryview_class && val_is_obj(v, K_INSTANCE) && ((Instance *)v.u.o)->cls == vm->memoryview_class;
+}
+
+Value vm_memoryview_bytes(VM *vm, Value v) {
+  return vm_call1(vm, class_lookup_cstr(vm->memoryview_class, "tobytes"), v);
+}
+
+
+static Value call_native_with_bytes(VM *vm, Builtin *b, const CallArgs *ca) {
+  bool any = false;
+  for (size_t i = 0; i < ca->npos && !any; i++) any = vm_is_memoryview(vm, ca->pos[i]);
+  if (!any) return b->fn(vm, ca);
+  Value *pos = xmalloc(ca->npos * sizeof *pos);
+  for (size_t i = 0; i < ca->npos; i++) pos[i] = ca->pos[i];
+  Value tobytes = class_lookup_cstr(vm->memoryview_class, "tobytes");
+  Value result = VAL_ERR;
+  bool ok = true;
+  for (size_t i = 0; i < ca->npos && ok; i++) {
+    if (!vm_is_memoryview(vm, ca->pos[i])) continue;
+    pos[i] = vm_call1(vm, tobytes, ca->pos[i]);
+    ok = !val_is_err(pos[i]);
+    if (!ok) pos[i] = ca->pos[i];
+  }
+  if (ok) {
+    CallArgs conv = {pos, ca->npos, ca->kwv, ca->kwn, ca->nkw};
+    result = b->fn(vm, &conv);
+  }
+  for (size_t i = 0; i < ca->npos; i++) {
+    if (pos[i].u.o != ca->pos[i].u.o) val_decref(pos[i]);
+  }
+  free(pos);
+  return result;
+}
+
 /* ---- argument binding ---- */
 
 static Value type_error_args(VM *vm, const Func *fn, const char *fmt, ...) __attribute__((format(printf, 3, 4)));
@@ -205,7 +241,11 @@ InvokeResult invoke(VM *vm, Value fn, Value *args, size_t n, Str **kwn, Value *k
       }
       case K_BUILTIN: {
         CallArgs ca = {args, n, kwv, kwn, nkw};
-        *out = ((Builtin *)fn.u.o)->fn(vm, &ca);
+        if (((Builtin *)fn.u.o)->bytes_args && vm->memoryview_class) {
+          *out = call_native_with_bytes(vm, (Builtin *)fn.u.o, &ca);
+        } else {
+          *out = ((Builtin *)fn.u.o)->fn(vm, &ca);
+        }
         return val_is_err(*out) ? INV_ERROR : INV_VALUE;
       }
       case K_BOUND: {

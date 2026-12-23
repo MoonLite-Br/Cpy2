@@ -167,7 +167,7 @@ class Struct:
         return self._pack_list('pack', args)
 
     def pack_into(self, buffer, offset, *args):
-        if not isinstance(buffer, bytearray):
+        if not isinstance(buffer, bytearray) and not (isinstance(buffer, memoryview) and not buffer.readonly):
             raise TypeError("argument must be read-write bytes-like object, not " + type(buffer).__name__)
         n = len(buffer)
         if offset < 0:
@@ -216,6 +216,8 @@ class Struct:
 
     @staticmethod
     def _buf(buffer):
+        if isinstance(buffer, memoryview):
+            return buffer.tobytes()
         if not isinstance(buffer, (bytes, bytearray)):
             raise TypeError("a bytes-like object is required, not '%s'" % type(buffer).__name__)
         return buffer

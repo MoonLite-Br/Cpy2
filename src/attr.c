@@ -155,6 +155,7 @@ Class *class_new(VM *vm, Str *name, Tuple *bases, Dict *dict) {
     cls->bases = (Tuple *)val_incref(val_obj(bases)).u.o;
   }
   cls->dict = dict ? (Dict *)val_incref(val_obj(dict)).u.o : as_dict(dict_new());
+  if (!val_is_err(dict_get_cstr(cls->dict, "__del__"))) obj_del_possible = true;
   if (class_set_mro(vm, cls) < 0) {
     val_decref(val_obj(cls));
     return NULL;
@@ -393,6 +394,7 @@ static int raw_setattr(VM *vm, Value obj, Str *name, Value v) {
       return 0;
     }
   }
+  if (val_is_obj(obj, K_CLASS) && strcmp(name->data, "__del__") == 0) obj_del_possible = true;
   Dict *d = writable_dict(obj);
   if (!d) {
     vm_raise(vm, EXC_AttributeError, "'%s' object has no attribute '%s' and no __dict__ for setting new attributes",

@@ -193,7 +193,7 @@ static Value randrange_impl(VM *vm, const CallArgs *a, const char *name, int64_t
   if (__builtin_sub_overflow(stop, start, &width)) return vm_raise(vm, EXC_OverflowError, "randrange range too large%s", "");
   if (a->npos <= 2 || step == 1) {
     if (step == 1 && width > 0) return val_int(start + randbelow((uint64_t)width));
-    if (a->npos == 1) return vm_raise(vm, EXC_ValueError, "empty range in randrange(%lld)", (long long)stop);
+    if (a->npos == 1) return vm_raise(vm, EXC_ValueError, "empty range for randrange()%s", "");
     return vm_raise(vm, EXC_ValueError, "empty range in randrange(%lld, %lld)", (long long)start, (long long)stop);
   }
   if (step == 0) return vm_raise(vm, EXC_ValueError, "zero step for randrange()%s", "");

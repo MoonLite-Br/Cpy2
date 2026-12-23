@@ -1,0 +1,325 @@
+"""_memoryview - memoryview for bytes and bytearray (one dimension).
+
+A view keeps the exported object and addresses its bytes by (start, number of items, stride in bytes, item size), so
+writes through a view show up in the bytearray and the other way round.  It becomes the builtin `memoryview` the first
+time the name is used (see lazy_builtin in vm.c).  Native code that wants a bytes-like object does not accept a view:
+use `bytes(view)` or `view.tobytes()` there."""
+
+_BYTE_FORMATS = "Bbc"
+_FORMATS = "bBchHiIlLqQfd?"
+
+
+def _check_format(fmt):
+    if isinstance(fmt, str) and fmt[:1] == "@":
+        fmt = fmt[1:]
+    if not isinstance(fmt, str) or len(fmt) != 1 or fmt not in _FORMATS:
+        raise ValueError("memoryview: destination format must be a native single character format prefixed with an optional '@'")
+    return fmt
+
+
+def _item_size(fmt):
+    if fmt in _BYTE_FORMATS or fmt == "?":
+        return 1
+    import struct
+    return struct.calcsize("@" + fmt)
+
+
+class memoryview:
+    def __init__(self, object):
+        if isinstance(object, memoryview):
+            object._check()
+            self._base = object._base
+            self._start = object._start
+            self._n = object._n
+            self._stride = object._stride
+            self._isz = object._isz
+            self._fmt = object._fmt
+            self._readonly = object._readonly
+            self._obj = object._obj
+        elif isinstance(object, (bytes, bytearray)):
+            self._base = object
+            self._start = 0
+            self._n = len(object)
+            self._stride = 1
+            self._isz = 1
+            self._fmt = "B"
+            self._readonly = isinstance(object, bytes)
+            self._obj = object
+        else:
+            raise TypeError("memoryview: a bytes-like object is required, not '%s'" % type(object).__name__)
+        self._released = False
+
+    # -- internals ---------------------------------------------------------------------------------------------
+
+    def _check(self):
+        if self._released:
+            raise ValueError("operation forbidden on released memoryview object")
+
+    def _derive(self, start, n, stride):
+        view = memoryview.__new__(memoryview)
+        view._base = self._base
+        view._start = start
+        view._n = n
+        view._stride = stride
+        view._isz = self._isz
+        view._fmt = self._fmt
+        view._readonly = self._readonly
+        view._obj = self._obj
+        view._released = False
+        return view
+
+    def _load(self, pos):
+        fmt = self._fmt
+        if self._isz == 1:
+            v = self._base[pos]
+            if fmt == "B":
+                return v
+            if fmt == "b":
+                return v - 256 if v > 127 else v
+            if fmt == "c":
+                return bytes((v,))
+            return v != 0
+        import struct
+        return struct.unpack("@" + fmt, bytes(self._base[pos:pos + self._isz]))[0]
+
+    def _store(self, pos, value):
+        fmt = self._fmt
+        if self._isz == 1:
+            if fmt == "B":
+                ok = isinstance(value, int) and 0 <= value < 256
+            elif fmt == "b":
+                ok = isinstance(value, int) and -128 <= value < 128
+            elif fmt == "c":
+                ok = isinstance(value, bytes) and len(value) == 1
+            else:
+                self._base[pos] = 1 if value else 0
+                return
+            if not ok:
+                if not isinstance(value, bytes if fmt == "c" else int):
+                    raise TypeError("memoryview: invalid type for format '%s'" % fmt)
+                raise ValueError("memoryview: invalid value for format '%s'" % fmt)
+            self._base[pos] = value[0] if fmt == "c" else value & 255
+            return
+        import struct
+        try:
+            data = struct.pack("@" + fmt, value)
+        except struct.error as e:
+            raise ValueError("memoryview: invalid value for format '%s'" % fmt) from None
+        self._base[pos:pos + self._isz] = data
+
+    def _item_pos(self, key):
+        if not isinstance(key, int):
+            try:
+                key = key.__index__()
+            except AttributeError:
+                raise TypeError("memoryview: invalid slice key") from None
+        if key < 0:
+            key += self._n
+        if key < 0 or key >= self._n:
+            raise IndexError("index out of bounds on dimension 1")
+        return self._start + key * self._stride
+
+    def _slice(self, key):
+        first, stop, step = key.indices(self._n)
+        count = len(range(first, stop, step))
+        if self._isz > 1 and step != 1 and count > 1:
+            raise NotImplementedError("memoryview slicing with a step is not implemented for multi-byte formats")
+        return self._derive(self._start + first * self._stride if count else self._start, count, self._stride * step)
+
+    # -- sequence protocol -------------------------------------------------------------------------------------
+
+    def __len__(self):
+        self._check()
+        return self._n
+
+    def __getitem__(self, key):
+        self._check()
+        if isinstance(key, slice):
+            return self._slice(key)
+        if isinstance(key, tuple):
+            raise NotImplementedError("multi-dimensional sub-views are not implemented")
+        return self._load(self._item_pos(key))
+
+    def __setitem__(self, key, value):
+        self._check()
+        if self._readonly:
+            raise TypeError("cannot modify read-only memory")
+        if isinstance(key, slice):
+            dest = self._slice(key)
+            if isinstance(value, memoryview):
+                value._check()
+                if value._fmt != dest._fmt:
+                    raise ValueError("memoryview assignment: lvalue and rvalue have different structures")
+                data = value.tobytes()
+            elif isinstance(value, (bytes, bytearray)):
+                if dest._fmt not in "Bbc?" and dest._isz == 1:
+                    raise ValueError("memoryview assignment: lvalue and rvalue have different structures")
+                data = bytes(value)
+            else:
+                raise TypeError("a bytes-like object is required, not '%s'" % type(value).__name__)
+            if len(data) != dest._n * dest._isz:
+                raise ValueError("memoryview assignment: lvalue and rvalue have different structures")
+            if dest._stride == dest._isz:
+                self._base[dest._start:dest._start + len(data)] = data
+            else:
+                for i in range(dest._n):
+                    pos = dest._start + i * dest._stride
+                    self._base[pos:pos + dest._isz] = data[i * dest._isz:(i + 1) * dest._isz]
+            return
+        if isinstance(key, tuple):
+            raise NotImplementedError("multi-dimensional sub-views are not implemented")
+        self._store(self._item_pos(key), value)
+
+    def __iter__(self):
+        self._check()
+        for i in range(self._n):
+            yield self._load(self._start + i * self._stride)
+
+    def __eq__(self, other):
+        if isinstance(other, memoryview):
+            if self._released or other._released:
+                return self is other
+            return self._fmt == other._fmt and self.tolist() == other.tolist()
+        if isinstance(other, (bytes, bytearray)):
+            if self._released:
+                return False
+            return self._fmt == "B" and self.tobytes() == bytes(other)
+        return NotImplemented
+
+    def __ne__(self, other):
+        r = self.__eq__(other)
+        return r if r is NotImplemented else not r
+
+    def __hash__(self):
+        self._check()
+        if not self._readonly:
+            raise ValueError("cannot hash writable memoryview object")
+        if self._fmt not in _BYTE_FORMATS:
+            raise ValueError("memoryview: hashing is restricted to formats 'B', 'b' or 'c'")
+        return hash(self.tobytes())
+
+    def __repr__(self):
+        state = "released memory" if self._released else "memory"
+        return "<%s at 0x%x>" % (state, id(self))
+
+    def __enter__(self):
+        self._check()
+        return self
+
+    def __exit__(self, *exc):
+        self.release()
+
+    # -- conversion --------------------------------------------------------------------------------------------
+
+    def tobytes(self, order="C"):
+        self._check()
+        n, stride, isz, start, base = self._n, self._stride, self._isz, self._start, self._base
+        if stride == isz:
+            return bytes(base[start:start + n * isz])
+        if isz == 1 and stride > 0:
+            return bytes(base[start:start + (n - 1) * stride + 1:stride]) if n else b""
+        return b"".join(bytes(base[start + i * stride:start + i * stride + isz]) for i in range(n))
+
+    __bytes__ = tobytes
+
+    def tolist(self):
+        self._check()
+        return [self._load(self._start + i * self._stride) for i in range(self._n)]
+
+    def hex(self, *args):
+        self._check()
+        return self.tobytes().hex(*args)
+
+    def release(self):
+        self._released = True
+
+    def toreadonly(self):
+        self._check()
+        view = self._derive(self._start, self._n, self._stride)
+        view._readonly = True
+        return view
+
+    def cast(self, format, shape=None):
+        self._check()
+        fmt = _check_format(format)
+        if self._fmt not in _BYTE_FORMATS and fmt not in _BYTE_FORMATS:
+            raise TypeError("memoryview: cannot cast between two non-byte formats")
+        if self._stride != self._isz:
+            raise TypeError("memoryview: casts are restricted to C-contiguous views")
+        total = self._n * self._isz
+        isz = _item_size(fmt)
+        if shape is not None:
+            shape = list(shape)
+            if len(shape) != 1:
+                raise NotImplementedError("memoryview: multi-dimensional views are not implemented")
+            if shape[0] * isz != total:
+                raise TypeError("memoryview: product(shape) * itemsize != buffer size")
+            n = shape[0]
+        else:
+            if total % isz:
+                raise TypeError("memoryview: length is not a multiple of itemsize")
+            n = total // isz
+        view = self._derive(self._start, n, isz)
+        view._isz = isz
+        view._fmt = fmt
+        return view
+
+    # -- attributes --------------------------------------------------------------------------------------------
+
+    @property
+    def obj(self):
+        self._check()
+        return self._obj
+
+    @property
+    def nbytes(self):
+        self._check()
+        return self._n * self._isz
+
+    @property
+    def readonly(self):
+        self._check()
+        return self._readonly
+
+    @property
+    def format(self):
+        self._check()
+        return self._fmt
+
+    @property
+    def itemsize(self):
+        self._check()
+        return self._isz
+
+    @property
+    def ndim(self):
+        self._check()
+        return 1
+
+    @property
+    def shape(self):
+        self._check()
+        return (self._n,)
+
+    @property
+    def strides(self):
+        self._check()
+        return (self._stride,)
+
+    @property
+    def suboffsets(self):
+        self._check()
+        return ()
+
+    @property
+    def c_contiguous(self):
+        self._check()
+        return self._stride == self._isz or self._n <= 1
+
+    @property
+    def f_contiguous(self):
+        return self.c_contiguous
+
+    @property
+    def contiguous(self):
+        return self.c_contiguous

@@ -722,6 +722,22 @@ static Value str_new_fn(VM *vm, const CallArgs *a) {
   }
   if (enc || errs) {  /* str(bytes_like, encoding, errors): decode */
     if (!obj) return str_new("", 0);
+    if (vm_is_memoryview(vm, *obj)) {  /* decode the bytes the view holds */
+      Value conv = vm_memoryview_bytes(vm, *obj);
+      if (val_is_err(conv)) return VAL_ERR;
+      Value *pos2 = xmalloc((a->npos + 1) * sizeof *pos2);
+      Value *kwv2 = xmalloc((a->nkw + 1) * sizeof *kwv2);
+      memcpy(pos2, a->pos, a->npos * sizeof *pos2);
+      memcpy(kwv2, a->kwv, a->nkw * sizeof *kwv2);
+      if (obj >= a->pos && obj < a->pos + a->npos) pos2[obj - a->pos] = conv;
+      else kwv2[obj - a->kwv] = conv;
+      CallArgs a2 = {pos2, a->npos, kwv2, a->kwn, a->nkw};
+      Value r = str_new_fn(vm, &a2);
+      val_decref(conv);
+      free(pos2);
+      free(kwv2);
+      return r;
+    }
     if (!val_is_bytes_like(*obj))
       return vm_raise(vm, EXC_TypeError, "decoding to str: need a bytes-like object, %s found", val_type_name(vm, *obj));
     Value fname = str_from_cstr("decode");

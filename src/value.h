@@ -60,6 +60,7 @@ struct Obj {
   ObjKind kind;
   uint8_t gc_tracked;
   uint8_t weak;  /* weak references to this object exist (see mod_weakref.c) */
+  uint8_t finalized;  /* __del__ has run (or was found absent): it never runs twice */
 };
 
 /* Container objects are linked into the cycle collector's list (see gc.c). */
@@ -86,6 +87,10 @@ static inline bool val_is_none(Value v) { return v.tag == V_NONE; }
 static inline bool val_is_obj(Value v, ObjKind k) { return v.tag == V_OBJ && v.u.o->kind == k; }
 
 void obj_free(Obj *o);
+extern VM *obj_vm;  /* the VM that runs __del__ finalizers */
+extern bool obj_del_possible;  /* some class defines __del__: obj_free looks for finalizers */
+bool obj_needs_finalizer(const Obj *o);  /* has a __del__ that has not run */
+void obj_run_finalizer(Obj *o);  /* runs __del__ once; the caller holds a reference */
 void weakref_target_dying(Obj *o);  /* obj_free hook for objects that have weak references */
 void weakref_shutdown(void);
 GcObj *gc_head_ptr(void);
@@ -213,6 +218,7 @@ typedef struct Builtin {
   Obj base;
   const char *name;
   NativeFn fn;
+  bool bytes_args;  /* takes bytes-like arguments: a memoryview argument is passed as bytes (see call.c) */
 } Builtin;
 
 typedef struct Class {

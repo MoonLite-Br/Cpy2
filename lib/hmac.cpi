@@ -53,6 +53,8 @@ class HMAC:
             self.update(msg)
 
     def update(self, msg):
+        if isinstance(msg, memoryview):
+            msg = msg.tobytes()
         if not isinstance(msg, (bytes, bytearray)):
             raise TypeError("object supporting the buffer API required")
         self._data += msg

@@ -373,6 +373,14 @@ static Value g_close(VM *vm, const CallArgs *a) {
   return gen_close(vm, g);
 }
 
+/* iterator.__length_hint__: exact for the iterators of builtin containers, NotImplemented for the rest. */
+static Value it_length_hint(VM *vm, const CallArgs *a) {
+  if (args_count(vm, a, "__length_hint__", 1, 1) < 0) return VAL_ERR;
+  int64_t n;
+  if (val_is_obj(a->pos[0], K_ITER) && iter_remaining((Iter *)a->pos[0].u.o, &n)) return val_int(n);
+  return val_incref(vm->not_implemented);
+}
+
 static Value it_next(VM *vm, const CallArgs *a) {
   if (a->npos != 1 || !val_is_obj(a->pos[0], K_ITER)) return vm_raise(vm, EXC_TypeError, "descriptor '__next__' requires an iterator");
   Value v = val_next(vm, a->pos[0]);
@@ -397,7 +405,7 @@ static Value wrapped_new(VM *vm, const CallArgs *a) {
 void types_gen_init(VM *vm) {
   static const MethodDef wdefs[] = {{"__new__", wrapped_new}};
   register_methods(vm, vm->asyncgen_wrapped_class, wdefs, 1);
-  static const MethodDef idefs[] = {{"__next__", it_next}, {"__iter__", it_iter}};
+  static const MethodDef idefs[] = {{"__next__", it_next}, {"__iter__", it_iter}, {"__length_hint__", it_length_hint}};
   static const MethodDef cdefs[] = {{"send", g_send}, {"throw", g_throw}, {"close", g_close}, {"__await__", it_iter}};
   register_methods(vm, vm->coroutine_class, cdefs, sizeof cdefs / sizeof *cdefs);
   register_methods(vm, vm->iterator_class, idefs, sizeof idefs / sizeof *idefs);

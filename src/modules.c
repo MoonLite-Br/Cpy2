@@ -19,7 +19,14 @@ void mod_set(VM *vm, Value mod, const char *name, Value v) {
   val_decref(v);
 }
 
-void mod_def(VM *vm, Value mod, const char *name, NativeFn fn) { mod_set(vm, mod, name, builtin_new(name, fn)); }
+/* Natives of these modules take bytes-like arguments; a memoryview passed to one of them is read as bytes. */
+static bool defining_bytes_module;
+
+void mod_def(VM *vm, Value mod, const char *name, NativeFn fn) {
+  Value b = builtin_new(name, fn);
+  ((Builtin *)b.u.o)->bytes_args = defining_bytes_module;
+  mod_set(vm, mod, name, b);
+}
 
 static Value new_module(const char *name) {
   Value n = str_from_cstr(name);
@@ -30,6 +37,11 @@ static Value new_module(const char *name) {
 
 Value mod_create(VM *vm, const char *name) {
   (void)vm;
+  static const char *const bytes_modules[] = {"posix", "_hashlib", "_zlib", "_socket"};
+  defining_bytes_module = false;
+  for (size_t i = 0; i < sizeof bytes_modules / sizeof *bytes_modules; i++) {
+    if (strcmp(name, bytes_modules[i]) == 0) defining_bytes_module = true;
+  }
   Value m = new_module(name);
   mod_set(vm, m, "__name__", str_from_cstr(name));
   return m;
@@ -91,6 +103,7 @@ static const NativeModule native_modules[] = {
     {"_select", mod_select_init},
     {"_pwd", mod_pwd_init},
     {"gc", mod_gc_init},
+    {"_dictparts", mod_dictparts_init},
     {"_socket", mod_socket_init},
     {"_grp", mod_grp_init},
 };

@@ -110,12 +110,26 @@ static const char *expected_name(TokKind k) {
   }
 }
 
+static bool ends_expression(TokKind k) {
+  switch (k) {
+    case TK_NAME: case TK_INT: case TK_FLOAT: case TK_IMAG: case TK_STRING: case TK_RPAR: case TK_RSQB:
+    case TK_RBRACE: case TK_ELLIPSIS: case KW_NONE: case KW_TRUE: case KW_FALSE:
+      return true;
+    default:
+      return false;
+  }
+}
+
 /* "invalid syntax" says what was found and, when known, what was required instead. */
 static _Noreturn void fail_at_token_expecting(Parser *p, const Token *t, const char *msg, TokKind wanted) {
   if (strcmp(msg, "invalid syntax")) fail_at_token(p, t, msg);
   char found[48];
   describe_token(t, found, sizeof found);
   const char *want = expected_name(wanted);
+  bool closing = wanted == TK_RPAR || wanted == TK_RSQB || wanted == TK_RBRACE;
+  if (closing && p->pos > 0 && ends_expression(p->toks[p->pos - 1].kind) && tok_starts_expr(t->kind)) {
+    parser_fail(p, "SyntaxError", t->line, t->col, "invalid syntax. Perhaps you forgot a comma?");
+  }
   if (want) parser_fail(p, "SyntaxError", t->line, t->col, "invalid syntax: expected %s, found %s", want, found);
   parser_fail(p, "SyntaxError", t->line, t->col, "invalid syntax: unexpected %s", found);
 }

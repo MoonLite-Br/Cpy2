@@ -166,6 +166,8 @@ size_t gc_collect(void) {
   gc_running = true;
   GcObj *head = gc_head_ptr();
   size_t total = 0;
+again:
+  total = 0;
   for (GcObj *g = head->gc_next; g != head; g = g->gc_next) {
     g->gc_refs = (int64_t)g->base.rc;
     total++;
@@ -189,6 +191,20 @@ size_t gc_collect(void) {
     for (GcObj *g = head->gc_next; g != head; g = g->gc_next)
       if (g->gc_refs != GC_REACHABLE) garbage[k++] = g;
     for (size_t i = 0; i < ngarbage; i++) garbage[i]->base.rc++;
+    /* __del__ first (once per object); the finalizers may resurrect something or break a cycle, so look again. */
+    bool finalized = false;
+    if (obj_del_possible) {
+      for (size_t i = ngarbage; i-- > 0;) {  /* oldest object first, as CPython does */
+        if (!obj_needs_finalizer(&garbage[i]->base)) continue;
+        obj_run_finalizer(&garbage[i]->base);
+        finalized = true;
+      }
+    }
+    if (finalized) {
+      for (size_t i = 0; i < ngarbage; i++) val_decref(val_obj(garbage[i]));
+      free(garbage);
+      goto again;
+    }
     for (size_t i = 0; i < ngarbage; i++) gc_clear(&garbage[i]->base);
     for (size_t i = 0; i < ngarbage; i++) val_decref(val_obj(garbage[i]));
     free(garbage);
@@ -203,11 +219,18 @@ size_t gc_collect(void) {
 }
 
 /* Called by object.c whenever a container is created or freed. */
+#ifdef GC_STRESS
+#define GC_STRESS_DIVISOR 64
+#endif
+
 void gc_note_alloc(void) {
   gc_young++;
   size_t limit = gc_live_after_last / 2 > gc_threshold0 ? gc_live_after_last / 2 : gc_threshold0;
 #ifdef GC_STRESS
-  limit = 1;
+  /* Collect at every safe point after an allocation while the heap is small; a collection walks the whole heap, so
+   * on a big heap (thousands of containers) wait for a fraction of it to keep the stress run linear-ish. */
+  limit = gc_live_after_last / GC_STRESS_DIVISOR;
+  if (limit < 1) limit = 1;
 #endif
   if (gc_enabled && gc_threshold0 && gc_young >= limit) gc_pending = true;
 }

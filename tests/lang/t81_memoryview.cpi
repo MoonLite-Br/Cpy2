@@ -1,0 +1,63 @@
+# memoryview over bytes and bytearray
+b = bytearray(b"hello world")
+m = memoryview(b)
+print(len(m), m[0], m[-1], m.format, m.itemsize, m.nbytes, m.readonly, m.ndim, m.shape, m.strides)
+m[0] = 72
+print(b)
+s = m[6:]
+s[0:5] = b"WORLD"
+print(b, bytes(s), s.tobytes(), s.tolist()[:2])
+print(bytes(m[::2]), m[::-1].tobytes(), m[1:8:3].tolist())
+print(m.hex(), m[:3].hex("-"))
+r = memoryview(b"abc")
+print(r.readonly, r[1], bytes(r), r == b"abc", r == memoryview(b"abc"), hash(r) == hash(b"abc"))
+try:
+    r[0] = 1
+except TypeError as e:
+    print(e)
+try:
+    hash(m)
+except ValueError as e:
+    print(e)
+try:
+    m[0] = 300
+except ValueError as e:
+    print(e)
+try:
+    m[100]
+except IndexError as e:
+    print(e)
+try:
+    m[0:2] = b"abc"
+except ValueError as e:
+    print(e)
+try:
+    memoryview("x")
+except TypeError as e:
+    print(e)
+i = bytearray(range(16)).__class__(range(16))
+mi = memoryview(i).cast("I")
+print(mi.format, mi.itemsize, len(mi), mi[0], mi.tolist())
+mi[1] = 7
+print(list(i[4:8]))
+print(memoryview(i).cast("H").tolist()[:3], memoryview(i).cast("b").tolist()[:3])
+bs = memoryview(b"\x01\x02\x03\x04").cast("c")
+print(bs.tolist())
+with memoryview(b"xyz") as w:
+    print(w[0], list(w))
+try:
+    w[0]
+except ValueError as e:
+    print(e)
+import struct
+print(struct.unpack("<HH", memoryview(b"\x01\x00\x02\x00")), struct.unpack_from("<H", memoryview(b"\x00\x01\x00"), 1))
+buf = bytearray(8)
+struct.pack_into("<I", memoryview(buf), 2, 0xAABBCCDD)
+print(buf)
+print(list(memoryview(b"ab")), sum(memoryview(b"abc")), 97 in memoryview(b"abc"), memoryview(b"ab") != b"ac")
+print(b"".join([bytes(memoryview(b"x")), b"y"]), bytearray(memoryview(b"qq")), bytes(memoryview(b"")))
+print(memoryview(b"abc").toreadonly().readonly, memoryview(bytearray(2)).toreadonly().readonly, m.obj is b)
+mm = memoryview(m)
+mm[1] = 69
+print(b[:3])
+print(memoryview(b"abcdef")[2:4].obj, memoryview(bytes(0)).tolist(), memoryview(b"")[0:0].nbytes)

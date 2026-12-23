@@ -84,10 +84,13 @@ Every commit MUST: build without warnings (`-Wall -Wextra -Wpedantic -Wshadow -W
 
 Language and runtime, as of 2.0.0-dev. Items marked (2.0) are planned for the 2.0.0 release; the rest are open.
 
-- No `eval`/`exec`; `list[int]` evaluates to the bare class; no `memoryview`; no `__del__`; no lone surrogates or
-  `surrogateescape`; dict views are snapshots, not live views (2.0); `object.__setattr__` is missing.
+- Dict views follow the dict but iterating one never raises `RuntimeError` for a size change; `.mapping` is the dict.
+- No `eval`/`exec`; `list[int]` evaluates to the bare class; `memoryview` has one dimension and covers `bytes` and `bytearray` only; no lone surrogates or
+  `surrogateescape`; `object.__setattr__` is missing.
+- `__del__` follows CPython except that a raising frame's locals are released at the raise (no traceback objects) and
+  only the `__main__` namespace is emptied at exit.
 - Built-in `str` and `int` cannot be subclassed, so `IntEnum`/`IntFlag` members are not `int` instances.
-- `pow(a, -1, m)` is unsupported; big integers use schoolbook multiplication.
+- Big integers use schoolbook multiplication.
 - Threads run one at a time; there is no `os.fork`; no TLS, so `https` URLs raise `URLError` (2.0).
 - The cycle collector does not reach cycles that pass through a suspended generator frame.
 - The parser stops at the first syntax error (multi-error recovery needs the parser refactor of phase 7).

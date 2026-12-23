@@ -285,3 +285,10 @@ static Value bytes_next(VM *vm, Iter *it) {
 }
 
 Value bytes_iter(Value v) { return iter_new(bytes_next, v, VAL_NONE); }
+
+bool bytes_iter_remaining(const Iter *it, int64_t *out) {
+  if (it->next != bytes_next) return false;
+  size_t len = as_bytes(it->src)->len;
+  *out = (size_t)it->pos < len ? (int64_t)(len - (size_t)it->pos) : 0;
+  return true;
+}

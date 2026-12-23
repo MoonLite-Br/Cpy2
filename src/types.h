@@ -57,6 +57,8 @@ Value mod_signal_init(VM *vm);
 Value mod_select_init(VM *vm);
 Value mod_pwd_init(VM *vm);
 Value mod_gc_init(VM *vm);
+Value mod_dictparts_init(VM *vm);
+Value dict_snapshot(const Dict *d, int mode);  /* list of keys (0), values (1) or items (2) */
 Value mod_socket_init(VM *vm);
 Value mod_grp_init(VM *vm);
 void builtins_funcs_init(VM *vm);

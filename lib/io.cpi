@@ -175,6 +175,8 @@ class BytesIO(_Mem, BufferedIOBase):
 
     def write(self, b):
         self._checkClosed()
+        if isinstance(b, memoryview):
+            b = b.tobytes()
         if isinstance(b, str) or not isinstance(b, (bytes, bytearray)):
             raise TypeError("a bytes-like object is required, not '%s'" % type(b).__name__)
         n = len(b)
