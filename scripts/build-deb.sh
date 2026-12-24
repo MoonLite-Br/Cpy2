@@ -1,7 +1,7 @@
 #!/bin/sh
 set -e
 cd "$(dirname "$0")/.."
-VER="${1:-2.0.0-dev.15}"
+VER="${1:-2.0.0-dev.16}"
 DEBVER=$(echo "$VER" | tr '_' '-')
 TMP="${TMPDIR:-/tmp}/cpy2-deb-$$"
 make clean 2>/dev/null || true

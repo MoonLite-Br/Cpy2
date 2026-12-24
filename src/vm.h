@@ -84,7 +84,7 @@
   X(getitem, "__getitem__") X(setitem, "__setitem__") X(delitem, "__delitem__") \
   X(contains, "__contains__") X(iter, "__iter__") X(next, "__next__") X(send, "send") X(close, "close") X(throw, "throw") X(call, "__call__") \
   X(bool, "__bool__") X(name, "__name__") X(class_, "__class__") X(args, "args") X(main, "__main__") \
-  X(neg, "__neg__") X(pos, "__pos__") X(invert, "__invert__") X(getattr, "__getattr__") \
+  X(neg, "__neg__") X(pos, "__pos__") X(invert, "__invert__") X(getattr, "__getattr__") X(getattribute, "__getattribute__") \
   X(enter, "__enter__") X(exit, "__exit__") X(builtins, "__builtins__") X(doc, "__doc__") \
   X(self_, "self") X(build_class, "__build_class__") X(module, "__module__") X(qualname, "__qualname__") X(await, "__await__") X(aenter, "__aenter__") X(aexit, "__aexit__") X(aiter, "__aiter__") X(anext, "__anext__") X(asyncgen_ctor, "_AsyncGen") X(value, "value") \
   X(new, "__new__") X(dict_, "__dict__") X(cause, "__cause__") X(context, "__context__") X(suppress_context, "__suppress_context__") \
@@ -197,6 +197,9 @@ Value val_compare(VM *vm, Value a, Value b, CmpOp op);
 Value val_binop(VM *vm, BinOp op, Value a, Value b, bool inplace);
 Value val_unop(VM *vm, UnOp op, Value a);
 Value val_getattr(VM *vm, Value obj, Str *name);
+Str *attr_name_arg(VM *vm, Value v);                     /* a str attribute name, or NULL with TypeError set */
+Value val_getattr_default(VM *vm, Value obj, Str *name);  /* object.__getattribute__: no user __getattribute__, no __getattr__ */
+extern bool obj_getattribute_possible;                      /* some class defines __getattribute__ */
 int val_setattr(VM *vm, Value obj, Str *name, Value v);
 int val_delattr(VM *vm, Value obj, Str *name);
 Value val_getitem(VM *vm, Value obj, Value key);

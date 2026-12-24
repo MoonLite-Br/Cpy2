@@ -598,7 +598,7 @@ Value vm_run(VM *vm, Frame *entry) {
         Value obj = TOP();
         Str *name = NAMEOF(arg);
         Value m = VAL_ERR;
-        if (obj.tag != V_OBJ || (obj.u.o->kind != K_CLASS && obj.u.o->kind != K_MODULE)) {
+        if (!obj_getattribute_possible && (obj.tag != V_OBJ || (obj.u.o->kind != K_CLASS && obj.u.o->kind != K_MODULE))) {
           bool shadowed = val_is_obj(obj, K_INSTANCE) && !val_is_err(dict_get_str(((Instance *)obj.u.o)->dict, name));
           if (!shadowed && class_of(vm, obj) != vm->super_class) m = class_lookup(class_of(vm, obj), name);
         }

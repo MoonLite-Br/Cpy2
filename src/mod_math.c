@@ -131,6 +131,12 @@ static Value rounding(VM *vm, const CallArgs *a, const char *name, double (*fn)(
   if (args_count(vm, a, name, 1, 1) < 0) return VAL_ERR;
   if (a->pos[0].tag == V_INT || a->pos[0].tag == V_BOOL) return val_int(a->pos[0].u.i);
   if (val_is_obj(a->pos[0], K_BIGINT)) return val_incref(a->pos[0]);
+  if (val_is_obj(a->pos[0], K_INSTANCE)) {  /* __floor__ / __ceil__ / __trunc__ of the object */
+    char hook[16];
+    snprintf(hook, sizeof hook, "__%s__", name);
+    Value m = class_lookup_cstr(((Instance *)a->pos[0].u.o)->cls, hook);
+    if (!val_is_err(m)) return vm_call1(vm, m, a->pos[0]);
+  }
   double x;
   if (val_as_double(vm, a->pos[0], &x) < 0) return VAL_ERR;
   return to_int(vm, fn(x));

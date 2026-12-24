@@ -16,6 +16,31 @@ static double as_double(Value v) { return v.tag == V_FLOAT ? v.u.d : (double)v.u
 
 int val_as_double(VM *vm, Value v, double *out) {
   if (val_is_obj(v, K_BIGINT)) return big_to_double(vm, v, out);
+  if (val_is_obj(v, K_INSTANCE)) {  /* objects with __float__ (Fraction, user number types), or else __index__ */
+    Class *cls = ((Instance *)v.u.o)->cls;
+    Value m = class_lookup_cstr(cls, "__float__");
+    bool via_index = false;
+    if (val_is_err(m)) {
+      m = class_lookup_cstr(cls, "__index__");
+      via_index = true;
+    }
+    if (!val_is_err(m)) {
+      Value r = vm_call1(vm, m, v);
+      if (val_is_err(r)) return -1;
+      int rc = 0;
+      if (!via_index && r.tag != V_FLOAT) {
+        vm_raise(vm, EXC_TypeError, "%s.__float__ returned non-float (type %s)", cls->name->data, val_type_name(vm, r));
+        rc = -1;
+      } else if (via_index && r.tag != V_INT && r.tag != V_BOOL && !val_is_obj(r, K_BIGINT)) {
+        vm_raise(vm, EXC_TypeError, "__index__ returned non-int (type %s)", val_type_name(vm, r));
+        rc = -1;
+      } else {
+        rc = val_as_double(vm, r, out);
+      }
+      val_decref(r);
+      return rc;
+    }
+  }
   if (!is_number(v)) {
     vm_raise(vm, EXC_TypeError, "must be real number, not %s", val_type_name(vm, v));
     return -1;
@@ -328,22 +353,41 @@ int val_eq(VM *vm, Value a, Value b) {
 
 /* ---- hashing ---- */
 
+#define HASH_MODULUS (((uint64_t)1 << 61) - 1)
+
+/* The hash of an int: its value modulo 2**61 - 1 with the sign kept, and -1 mapped to -2, as in CPython, so that equal
+ * numbers of every type (int, float, Fraction, Decimal) hash alike. */
+static int64_t hash_small_int(int64_t i) {
+  uint64_t m = i < 0 ? 0 - (uint64_t)i : (uint64_t)i;
+  m %= HASH_MODULUS;
+  int64_t h = i < 0 ? -(int64_t)m : (int64_t)m;
+  return h == -1 ? -2 : h;
+}
+
+/* CPython's _Py_HashDouble: the float read as the rational m * 2**e, reduced modulo 2**61 - 1. */
 static int64_t hash_double(double d) {
-  if (d == floor(d) && fabs(d) < 9.2e18) {
-    int64_t i = (int64_t)d;
-    return i == -1 ? -2 : i;
-  }
-  if (isfinite(d) && d == floor(d)) {  /* an integral float equals the int of the same value */
-    Value big = big_from_double(d);
-    int64_t h = val_is_obj(big, K_BIGINT) ? big_hash(big) : big.u.i;
-    val_decref(big);
-    return h;
-  }
   if (isnan(d)) return 0;
   if (isinf(d)) return d > 0 ? 314159 : -314159;
-  int64_t bits;
-  memcpy(&bits, &d, sizeof bits);
-  int64_t h = bits ^ (bits >> 32);
+  int e;
+  double m = frexp(d, &e);
+  int sign = 1;
+  if (m < 0) {
+    sign = -1;
+    m = -m;
+  }
+  uint64_t x = 0;
+  while (m != 0.0) {
+    x = ((x << 28) & HASH_MODULUS) | (x >> (61 - 28));
+    m *= 268435456.0;  /* 2**28 */
+    e -= 28;
+    uint64_t y = (uint64_t)m;
+    m -= (double)y;
+    x += y;
+    if (x >= HASH_MODULUS) x -= HASH_MODULUS;
+  }
+  e = e >= 0 ? e % 61 : 61 - 1 - ((-1 - e) % 61);
+  x = ((x << e) & HASH_MODULUS) | (x >> (61 - e));
+  int64_t h = sign * (int64_t)x;
   return h == -1 ? -2 : h;
 }
 
@@ -360,7 +404,7 @@ static int hash_from_method(VM *vm, Value m, Value v, int64_t *out) {
 int val_hash(VM *vm, Value v, int64_t *out) {
   switch (v.tag) {
     case V_NONE: *out = 0x2a5b3c; return 0;
-    case V_BOOL: case V_INT: *out = v.u.i == -1 ? -2 : v.u.i; return 0;
+    case V_BOOL: case V_INT: *out = hash_small_int(v.u.i); return 0;
     case V_FLOAT: *out = hash_double(v.u.d); return 0;
     case V_ERR: return -1;
     default: break;
@@ -483,7 +527,9 @@ static Value int_binop(VM *vm, BinOp op, int64_t x, int64_t y) {
       return val_int(r);
     case B_DIV:
       if (y == 0) return zero_div(vm, "division by zero");
-      return val_float((double)x / (double)y);
+      /* both operands exact as doubles: one rounding, the correct one; otherwise divide exactly as big ints */
+      if (x >= -((int64_t)1 << 53) && x <= ((int64_t)1 << 53) && y >= -((int64_t)1 << 53) && y <= ((int64_t)1 << 53)) return val_float((double)x / (double)y);
+      return big_binop(vm, B_DIV, val_int(x), val_int(y));
     case B_FLOORDIV: {
       if (y == 0) return zero_div(vm, "integer division or modulo by zero");
       if (x == INT64_MIN && y == -1) return big_binop(vm, B_FLOORDIV, val_int(x), val_int(y));

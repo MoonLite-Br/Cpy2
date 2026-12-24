@@ -846,9 +846,31 @@ static Value b_callable(VM *vm, const CallArgs *a) {
   }
 }
 
+/* __import__(name, globals=None, locals=None, fromlist=(), level=0) */
+static Value b_import(VM *vm, const CallArgs *a) {
+  static const char *const pnames[5] = {"name", "globals", "locals", "fromlist", "level"};
+  Value arg[5] = {VAL_ERR, VAL_NONE, VAL_NONE, VAL_NONE, val_int(0)};
+  if (a->npos > 5) return vm_raise(vm, EXC_TypeError, "__import__() takes at most 5 arguments (%zu given)", a->npos);
+  for (size_t i = 0; i < a->npos; i++) arg[i] = a->pos[i];
+  for (size_t k = 0; k < a->nkw; k++) {
+    size_t i = 0;
+    while (i < 5 && strcmp(a->kwn[k]->data, pnames[i]) != 0) i++;
+    if (i == 5) return vm_raise(vm, EXC_TypeError, "__import__() got an unexpected keyword argument '%s'", a->kwn[k]->data);
+    if (i < a->npos) return vm_raise(vm, EXC_TypeError, "argument for __import__() given by name ('%s') and position (%zu)", pnames[i], i + 1);
+    arg[i] = a->kwv[k];
+  }
+  if (val_is_err(arg[0])) return vm_raise(vm, EXC_TypeError, "__import__() missing required argument 'name' (pos 1)%s", "");
+  if (!val_is_str(arg[0])) return vm_raise(vm, EXC_TypeError, "__import__() argument 1 must be str, not %s", val_type_name(vm, arg[0]));
+  int64_t level;
+  if (val_as_index(vm, arg[4], &level) < 0) return VAL_ERR;
+  if (level < 0) return vm_raise(vm, EXC_ValueError, "level must be >= 0%s", "");
+  if (level == 0 && as_str(arg[0])->len == 0) return vm_raise(vm, EXC_ValueError, "Empty module name%s", "");
+  return import_name(vm, as_str(arg[0])->data, level, arg[3], val_is_obj(arg[1], K_DICT) ? as_dict(arg[1]) : NULL);
+}
+
 static Value b_getattr(VM *vm, const CallArgs *a) {
   if (args_count(vm, a, "getattr", 2, 3) < 0) return VAL_ERR;
-  Str *name = arg_str(vm, a->pos[1], "getattr(): attribute name");
+  Str *name = attr_name_arg(vm, a->pos[1]);
   if (!name) return VAL_ERR;
   Value r = val_getattr(vm, a->pos[0], name);
   if (val_is_err(r) && a->npos == 3 && !val_is_err(vm->exc) &&
@@ -861,7 +883,7 @@ static Value b_getattr(VM *vm, const CallArgs *a) {
 
 static Value b_hasattr(VM *vm, const CallArgs *a) {
   if (args_count(vm, a, "hasattr", 2, 2) < 0) return VAL_ERR;
-  Str *name = arg_str(vm, a->pos[1], "hasattr(): attribute name");
+  Str *name = attr_name_arg(vm, a->pos[1]);
   if (!name) return VAL_ERR;
   Value r = val_getattr(vm, a->pos[0], name);
   if (!val_is_err(r)) {
@@ -877,14 +899,14 @@ static Value b_hasattr(VM *vm, const CallArgs *a) {
 
 static Value b_setattr(VM *vm, const CallArgs *a) {
   if (args_count(vm, a, "setattr", 3, 3) < 0) return VAL_ERR;
-  Str *name = arg_str(vm, a->pos[1], "setattr(): attribute name");
+  Str *name = attr_name_arg(vm, a->pos[1]);
   if (!name) return VAL_ERR;
   return val_setattr(vm, a->pos[0], name, a->pos[2]) < 0 ? VAL_ERR : VAL_NONE;
 }
 
 static Value b_delattr(VM *vm, const CallArgs *a) {
   if (args_count(vm, a, "delattr", 2, 2) < 0) return VAL_ERR;
-  Str *name = arg_str(vm, a->pos[1], "delattr(): attribute name");
+  Str *name = attr_name_arg(vm, a->pos[1]);
   if (!name) return VAL_ERR;
   return val_delattr(vm, a->pos[0], name) < 0 ? VAL_ERR : VAL_NONE;
 }
@@ -1118,7 +1140,7 @@ void builtins_funcs_init(VM *vm) {
       {"bin", b_bin},           {"oct", b_oct},         {"chr", b_chr},         {"ord", b_ord},
       {"repr", b_repr},         {"ascii", b_repr},      {"format", b_format},   {"len", b_len},
       {"id", b_id},             {"hash", b_hash},       {"isinstance", b_isinstance}, {"issubclass", b_issubclass},
-      {"callable", b_callable}, {"vars", b_vars}, {"getattr", b_getattr}, {"hasattr", b_hasattr}, {"setattr", b_setattr},
+      {"callable", b_callable}, {"vars", b_vars}, {"getattr", b_getattr}, {"__import__", b_import}, {"hasattr", b_hasattr}, {"setattr", b_setattr},
       {"delattr", b_delattr},   {"iter", b_iter},       {"next", b_next},       {"enumerate", b_enumerate},
       {"open", builtin_open}, {"zip", b_zip},           {"map", b_map},         {"filter", b_filter},   {"reversed", b_reversed},
       {"sorted", b_sorted},     {"dir", b_dir},         {"aiter", b_aiter},     {"anext", b_anext},     {"exit", b_exit},       {"quit", b_exit},

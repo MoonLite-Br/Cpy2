@@ -307,12 +307,28 @@ class _Global(Random):
 
 
 _inst = _Global()
+
+
+def randrange(*args, **kwargs):
+    """Choose a random item from range(start, stop[, step])."""
+    try:
+        return _random.randrange(*args, **kwargs)
+    except OverflowError:  # the native version works on 64-bit ints
+        return _randrange_big(_inst, *args, **kwargs)
+
+
+def randint(a, b):
+    """Return random integer in range [a, b], including both end points."""
+    try:
+        return _random.randint(a, b)
+    except OverflowError:
+        return _randrange_big(_inst, a, b + 1)
+
+
 seed = _random.seed
 random = _random.random
 uniform = _random.uniform
-randint = _random.randint
 choice = _random.choice
-randrange = _random.randrange
 sample = _random.sample
 shuffle = _random.shuffle
 choices = _random.choices

@@ -1,0 +1,14 @@
+1 10 3
+['x', 'value', 'method', 'x']
+AttributeError 'Spy' object has no attribute 'missing'
+['missing']
+fallback:nope 1
+['nope', 'x']
+got secret got other
+4 {'z': 4} Raiser
+42 42 True
+Const
+1
+TypeError attribute name must be string, not 'int'
+append
+prop

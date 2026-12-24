@@ -100,6 +100,12 @@ static Value type_prepare_fn(VM *vm, const CallArgs *a) {
   return dict_new();
 }
 
+/* object.__subclasshook__(cls, subclass): NotImplemented, so ABCMeta falls back to the registry and the MRO. */
+static Value object_subclasshook_fn(VM *vm, const CallArgs *a) {
+  (void)a;
+  return val_incref(vm->not_implemented);
+}
+
 /* object.__init_subclass__(cls, **kw): does nothing, but rejects keyword arguments nobody consumed. */
 static Value object_init_subclass_fn(VM *vm, const CallArgs *a) {
   if (a->nkw && a->npos >= 1 && val_is_obj(a->pos[0], K_CLASS)) {
@@ -326,14 +332,21 @@ static Value super_new_fn(VM *vm, const CallArgs *a) {
 
 static Value o_setattr(VM *vm, const CallArgs *a) {
   if (a->npos != 3) return vm_raise(vm, EXC_TypeError, "__setattr__ expected 2 arguments, got %zu", a->npos ? a->npos - 1 : 0);
-  Str *name = arg_str(vm, a->pos[1], "attribute name");
+  Str *name = attr_name_arg(vm, a->pos[1]);
   if (!name) return VAL_ERR;
   return val_setattr_raw(vm, a->pos[0], name, a->pos[2]) < 0 ? VAL_ERR : VAL_NONE;
 }
 
+static Value o_getattribute(VM *vm, const CallArgs *a) {
+  if (a->npos != 2) return vm_raise(vm, EXC_TypeError, "__getattribute__ expected 1 argument, got %zu", a->npos ? a->npos - 1 : 0);
+  Str *name = attr_name_arg(vm, a->pos[1]);
+  if (!name) return VAL_ERR;
+  return val_getattr_default(vm, a->pos[0], name);
+}
+
 static Value o_delattr(VM *vm, const CallArgs *a) {
   if (a->npos != 2) return vm_raise(vm, EXC_TypeError, "__delattr__ expected 1 argument, got %zu", a->npos ? a->npos - 1 : 0);
-  Str *name = arg_str(vm, a->pos[1], "attribute name");
+  Str *name = attr_name_arg(vm, a->pos[1]);
   if (!name) return VAL_ERR;
   return val_delattr_raw(vm, a->pos[0], name) < 0 ? VAL_ERR : VAL_NONE;
 }
@@ -517,7 +530,7 @@ static Value module_new_fn(VM *vm, const CallArgs *a) {
 void types_object_init(VM *vm) {
   static const MethodDef object_defs[] = {{"__init__", o_init}, {"__repr__", o_repr}, {"__str__", o_str},
                                           {"__eq__", o_eq},     {"__ne__", o_ne},     {"__hash__", o_hash},
-                                          {"__setattr__", o_setattr}, {"__delattr__", o_delattr}, {"__new__", object_new_fn}};
+                                          {"__setattr__", o_setattr}, {"__delattr__", o_delattr}, {"__getattribute__", o_getattribute}, {"__new__", object_new_fn}};
   static const MethodDef type_defs[] = {{"__new__", type_new_fn}, {"__call__", type_call_fn}, {"__init__", type_init_fn}, {"__prepare__", type_prepare_fn}};
   static const MethodDef exc_defs[] = {{"__init__", e_init}, {"__str__", e_str}, {"__repr__", e_repr}};
   static const MethodDef super_defs[] = {{"__new__", super_new_fn}};
@@ -529,9 +542,10 @@ void types_object_init(VM *vm) {
   }
   register_classmethod(vm, vm->type_class, "__prepare__");
   {
-    static const MethodDef isc[] = {{"__init_subclass__", object_init_subclass_fn}};
-    register_methods(vm, vm->object_class, isc, 1);
+    static const MethodDef isc[] = {{"__init_subclass__", object_init_subclass_fn}, {"__subclasshook__", object_subclasshook_fn}};
+    register_methods(vm, vm->object_class, isc, 2);
     register_classmethod(vm, vm->object_class, "__init_subclass__");
+    register_classmethod(vm, vm->object_class, "__subclasshook__");
   }
   register_methods(vm, vm->exc_class[EXC_BaseException], exc_defs, sizeof exc_defs / sizeof *exc_defs);
   {

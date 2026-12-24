@@ -156,6 +156,7 @@ Class *class_new(VM *vm, Str *name, Tuple *bases, Dict *dict) {
   }
   cls->dict = dict ? (Dict *)val_incref(val_obj(dict)).u.o : as_dict(dict_new());
   if (!val_is_err(dict_get_cstr(cls->dict, "__del__"))) obj_del_possible = true;
+  if (!val_is_err(dict_get_cstr(cls->dict, "__getattribute__"))) obj_getattribute_possible = true;
   if (class_set_mro(vm, cls) < 0) {
     val_decref(val_obj(cls));
     return NULL;
@@ -209,22 +210,56 @@ static Value super_getattr(VM *vm, Instance *proxy, Str *name) {
   return vm_raise(vm, EXC_AttributeError, "'super' object has no attribute '%s'", name->data);
 }
 
+bool obj_getattribute_possible;
+
+Str *attr_name_arg(VM *vm, Value v) {
+  if (val_is_str(v)) return as_str(v);
+  vm_raise(vm, EXC_TypeError, "attribute name must be string, not '%s'", val_type_name(vm, v));
+  return NULL;
+}
+
+/* The ordinary lookup on an instance: data descriptors, the instance dict, other class attributes; `fallback` adds the
+ * class's __getattr__ for a miss (the part of the lookup that does not belong to object.__getattribute__). */
+static Value instance_getattr(VM *vm, Value obj, Instance *inst, Str *name, bool fallback) {
+  Value cv = class_lookup(inst->cls, name);
+  if (!val_is_err(cv) && is_data_descr(vm, cv)) return descr_get(vm, cv, obj, inst->cls);
+  Value v = dict_get_str(inst->dict, name);
+  if (!val_is_err(v)) return val_incref(v);
+  v = cv;
+  if (!val_is_err(v)) return descr_get(vm, v, obj, inst->cls);
+  if (name_is(name, "__class__")) return val_incref(val_obj(inst->cls));
+  if (name_is(name, "__dict__")) return val_incref(val_obj(inst->dict));
+  if (name_is(name, "__doc__")) return VAL_NONE;
+  if (fallback) {
+    Value ga = class_lookup(inst->cls, vm->names[N_getattr]);
+    if (!val_is_err(ga)) return vm_call2(vm, ga, obj, val_obj(name));
+  }
+  return attr_error(vm, obj, name);
+}
+
+Value val_getattr_default(VM *vm, Value obj, Str *name) {
+  if (val_is_obj(obj, K_INSTANCE) && ((Instance *)obj.u.o)->cls != vm->super_class) {
+    return instance_getattr(vm, obj, (Instance *)obj.u.o, name, false);
+  }
+  return val_getattr(vm, obj, name);
+}
+
 Value val_getattr(VM *vm, Value obj, Str *name) {
   if (val_is_obj(obj, K_INSTANCE)) {
     Instance *inst = (Instance *)obj.u.o;
     if (inst->cls == vm->super_class) return super_getattr(vm, inst, name);
-    Value cv = class_lookup(inst->cls, name);
-    if (!val_is_err(cv) && is_data_descr(vm, cv)) return descr_get(vm, cv, obj, inst->cls);
-    Value v = dict_get_str(inst->dict, name);
-    if (!val_is_err(v)) return val_incref(v);
-    v = cv;
-    if (!val_is_err(v)) return descr_get(vm, v, obj, inst->cls);
-    if (name_is(name, "__class__")) return val_incref(val_obj(inst->cls));
-    if (name_is(name, "__dict__")) return val_incref(val_obj(inst->dict));
-    if (name_is(name, "__doc__")) return VAL_NONE;
-    Value ga = class_lookup(inst->cls, vm->names[N_getattr]);
-    if (!val_is_err(ga)) return vm_call2(vm, ga, obj, val_obj(name));
-    return attr_error(vm, obj, name);
+    if (obj_getattribute_possible) {
+      Value gb = class_lookup(inst->cls, vm->names[N_getattribute]);
+      if (val_is_obj(gb, K_FUNC)) {  /* a user __getattribute__; __getattr__ still catches its AttributeError */
+        Value r = vm_call2(vm, gb, obj, val_obj(name));
+        if (!val_is_err(r)) return r;
+        Value ga = class_lookup(inst->cls, vm->names[N_getattr]);
+        if (val_is_err(ga) || !val_isinstance(vm, vm->exc, vm->exc_class[EXC_AttributeError])) return VAL_ERR;
+        vm_clear_error(vm);
+        return vm_call2(vm, ga, obj, val_obj(name));
+      }
+    }
+    return instance_getattr(vm, obj, inst, name, true);
   }
   if (val_is_obj(obj, K_CLASS)) {
     Class *cls = (Class *)obj.u.o;
@@ -413,6 +448,7 @@ static int raw_setattr(VM *vm, Value obj, Str *name, Value v) {
     }
   }
   if (val_is_obj(obj, K_CLASS) && strcmp(name->data, "__del__") == 0) obj_del_possible = true;
+  if (val_is_obj(obj, K_CLASS) && strcmp(name->data, "__getattribute__") == 0) obj_getattribute_possible = true;
   Dict *d = writable_dict(obj);
   if (!d) {
     vm_raise(vm, EXC_AttributeError, "'%s' object has no attribute '%s' and no __dict__ for setting new attributes",

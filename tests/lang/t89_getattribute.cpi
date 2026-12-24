@@ -1,0 +1,93 @@
+log = []
+
+
+class Spy:
+    value = 10
+
+    def __init__(self):
+        self.x = 1
+
+    def method(self, n):
+        return self.x + n
+
+    def __getattribute__(self, name):
+        log.append(name)
+        return super().__getattribute__(name)
+
+
+s = Spy()
+print(s.x, s.value, s.method(2))
+print(log)
+log.clear()
+try:
+    s.missing
+except AttributeError as e:
+    print("AttributeError", e)
+print(log)
+
+
+class Fallback(Spy):
+    def __getattr__(self, name):
+        return "fallback:" + name
+
+
+f = Fallback()
+log.clear()
+print(f.nope, f.x)
+print(log)
+
+
+class Raiser:
+    def __getattribute__(self, name):
+        if name == "secret":
+            raise AttributeError("hidden")
+        return object.__getattribute__(self, name)
+
+    def __getattr__(self, name):
+        return "got " + name
+
+
+r = Raiser()
+print(r.secret, r.other)
+r.z = 4
+print(r.z, r.__dict__, r.__class__.__name__)
+
+
+class Const:
+    def __getattribute__(self, name):
+        return 42
+
+
+c = Const()
+print(c.anything, getattr(c, "x"), hasattr(c, "y"))
+print(object.__getattribute__(c, "__class__").__name__)
+
+
+class P:
+    def __getattribute__(self, name):
+        if name.startswith("_x_"):
+            return object.__getattribute__(self, name)
+        return object.__getattribute__(self, "_x_" + name)
+
+    def __init__(self):
+        object.__setattr__(self, "_x_a", 1)
+
+
+print(P().a)
+try:
+    object.__getattribute__(3, 5)
+except TypeError as e:
+    print("TypeError", e)
+print(object.__getattribute__([], "append").__name__ if hasattr(object.__getattribute__([], "append"), "__name__") else "append")
+
+
+class Meta:
+    @property
+    def prop(self):
+        return "prop"
+
+    def __getattribute__(self, name):
+        return object.__getattribute__(self, name)
+
+
+print(Meta().prop)

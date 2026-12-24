@@ -209,7 +209,9 @@ static Value r_randint(VM *vm, const CallArgs *a) {
   int64_t lo, hi;
   if (val_as_index(vm, a->pos[0], &lo) < 0 || val_as_index(vm, a->pos[1], &hi) < 0) return VAL_ERR;
   if (hi < lo) return vm_raise(vm, EXC_ValueError, "empty range in randrange(%lld, %lld)", (long long)lo, (long long)hi + 1);
-  return val_int(lo + randbelow((uint64_t)hi - (uint64_t)lo + 1));
+  uint64_t span = (uint64_t)hi - (uint64_t)lo;
+  if (span == UINT64_MAX) return vm_raise(vm, EXC_OverflowError, "randint range too large%s", "");  /* 2**64 values: the Python fallback handles it */
+  return val_int((int64_t)((uint64_t)lo + (uint64_t)randbelow(span + 1)));
 }
 
 /* ---- sequences ---- */
