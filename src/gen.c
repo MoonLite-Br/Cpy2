@@ -25,12 +25,8 @@ static int gen_resume(VM *vm, Gen *g, Value sent, Value exc, Value *out);
  * exception and traceback of whoever triggered the release are set aside meanwhile. */
 static void gen_finalize(Gen *g) {
   VM *vm = g->vm;
-  Value saved_exc = vm->exc;
-  TbEntry *saved_tb = vm->tb;
-  size_t saved_n = vm->ntb, saved_cap = vm->tbcap;
-  vm->exc = VAL_ERR;
-  vm->tb = NULL;
-  vm->ntb = vm->tbcap = 0;
+  ErrorState saved;
+  vm_error_save(vm, &saved);
   Value r = gen_close(vm, g);
   if (val_is_err(r)) {
     char *msg = NULL;
@@ -43,12 +39,7 @@ static void gen_finalize(Gen *g) {
   } else {
     val_decref(r);
   }
-  tb_clear(vm);
-  free(vm->tb);
-  vm->exc = saved_exc;
-  vm->tb = saved_tb;
-  vm->ntb = saved_n;
-  vm->tbcap = saved_cap;
+  vm_error_restore(vm, &saved);
 }
 
 static void gen_fin(Iter *it) {

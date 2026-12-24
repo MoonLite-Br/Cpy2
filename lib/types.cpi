@@ -1,6 +1,7 @@
 """types - names for built-in types and helpers for dynamic types."""
 
 import sys
+from _genericalias import GenericAlias
 
 FunctionType = type(lambda: None)
 LambdaType = FunctionType
@@ -25,8 +26,19 @@ class _C:
 
 
 MethodType = type(_C()._m)
-CodeType = type(_g.__code__) if hasattr(_g, '__code__') else None
-del _g, _C
+CodeType = type(_g.__code__)
+
+
+def _tb():
+    try:
+        raise ValueError
+    except ValueError as e:
+        return e.__traceback__
+
+
+TracebackType = type(_tb())
+FrameType = type(_tb().tb_frame)
+del _g, _C, _tb
 
 
 class SimpleNamespace:
@@ -119,3 +131,10 @@ class DynamicClassAttribute(property):
 
 def coroutine(func):
     return func
+
+
+def __getattr__(name):
+    if name == 'UnionType':  # typing is large, so it is loaded only when asked for
+        import typing
+        return typing.UnionType
+    raise AttributeError('module %r has no attribute %r' % (__name__, name))

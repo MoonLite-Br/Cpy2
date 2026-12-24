@@ -59,6 +59,24 @@ expect_run "match two stars" 3 "multiple starred names in sequence pattern" "$BI
     case [*a, *b]: pass"
 expect_run "-c exit code" 7 "" "$BIN" -c "raise SystemExit(7)"
 expect_run "uncaught" 1 "ValueError: boom" "$BIN" -c "raise ValueError('boom')"
+expect_run "chained traceback cause" 1 "direct cause of the following exception" "$BIN" -c "def f():
+    try:
+        1/0
+    except ZeroDivisionError as e:
+        raise KeyError('k') from e
+f()"
+expect_run "chained traceback frames" 1 "line 5, in f" "$BIN" -c "def f():
+    try:
+        1/0
+    except ZeroDivisionError as e:
+        raise KeyError('k') from e
+f()"
+expect_run "bare raise keeps the original line" 1 "line 3, in f" "$BIN" -c "def f():
+    try:
+        1/0
+    except ZeroDivisionError:
+        raise
+f()"
 expect_run "interrupt" 130 "KeyboardInterrupt" "$BIN" -c "raise KeyboardInterrupt"
 expect_run "empty file" 0 "" "$BIN" "$T/empty.cpi"
 expect_run "repeated frames collapse" 1 "Previous line repeated 996 more times" "$BIN" "$T/rec.cpi"

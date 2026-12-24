@@ -476,6 +476,62 @@ Class *class_pick_meta(VM *vm, Value explicit, Tuple *bases) {
   return meta ? meta : vm->type_class;
 }
 
+/* The base classes of a class statement. A base that is not a class but whose type has __mro_entries__ (typing aliases,
+ * list[int]) stands for the classes that method returns; then *orig is the tuple of bases as written. */
+static Value build_class_bases(VM *vm, const Value *argv, size_t n, Value *orig) {
+  Value out = list_new(n);
+  *orig = VAL_ERR;
+  for (size_t i = 0; i < n; i++) {
+    Value b = argv[i];
+    if (val_is_obj(b, K_CLASS)) {
+      list_append(as_list(out), val_incref(b));
+      continue;
+    }
+    Value m = val_is_obj(b, K_INSTANCE) ? class_lookup_cstr(((Instance *)b.u.o)->cls, "__mro_entries__") : VAL_ERR;
+    if (!val_is_obj(m, K_FUNC)) {
+      val_decref(out);
+      val_decref(*orig);
+      *orig = VAL_ERR;
+      return vm_raise(vm, EXC_TypeError, "bases must be types%s", "");
+    }
+    if (val_is_err(*orig)) {
+      *orig = tuple_new(n);
+      for (size_t k = 0; k < n; k++) as_tuple(*orig)->items[k] = val_incref(argv[k]);
+    }
+    Value r = vm_call2(vm, m, b, *orig);
+    if (val_is_err(r)) {
+      val_decref(out);
+      val_decref(*orig);
+      *orig = VAL_ERR;
+      return VAL_ERR;
+    }
+    if (!val_is_obj(r, K_TUPLE)) {
+      val_decref(r);
+      val_decref(out);
+      val_decref(*orig);
+      *orig = VAL_ERR;
+      return vm_raise(vm, EXC_TypeError, "__mro_entries__ must return a tuple%s", "");
+    }
+    for (size_t k = 0; k < as_tuple(r)->n; k++) list_append(as_list(out), val_incref(as_tuple(r)->items[k]));
+    val_decref(r);
+  }
+  size_t cnt = as_list(out)->n;
+  Value bases = tuple_new(cnt);
+  for (size_t i = 0; i < cnt; i++) {
+    Value b = as_list(out)->items[i];
+    if (!val_is_obj(b, K_CLASS)) {
+      val_decref(bases);
+      val_decref(out);
+      val_decref(*orig);
+      *orig = VAL_ERR;
+      return vm_raise(vm, EXC_TypeError, "bases must be types%s", "");
+    }
+    as_tuple(bases)->items[i] = val_incref(b);
+  }
+  val_decref(out);
+  return bases;
+}
+
 /* __build_class__(body, name, *bases, metaclass=None, **kw): runs the class body in a fresh namespace and creates the class. */
 Value builtin_build_class(VM *vm, const CallArgs *a) {
   if (a->npos < 2 || !val_is_obj(a->pos[0], K_FUNC) || !val_is_str(a->pos[1])) {
@@ -483,16 +539,9 @@ Value builtin_build_class(VM *vm, const CallArgs *a) {
   }
   Func *body = as_func(a->pos[0]);
   Str *name = as_str(a->pos[1]);
-  size_t nb = a->npos - 2;
-  Value bases = tuple_new(nb);
-  for (size_t i = 0; i < nb; i++) {
-    Value b = a->pos[2 + i];
-    if (!val_is_obj(b, K_CLASS)) {
-      val_decref(bases);
-      return vm_raise(vm, EXC_TypeError, "bases must be types");
-    }
-    as_tuple(bases)->items[i] = val_incref(b);
-  }
+  Value orig_bases = VAL_ERR;  /* the bases as written, kept as __orig_bases__ when some were replaced by __mro_entries__ */
+  Value bases = build_class_bases(vm, a->pos + 2, a->npos - 2, &orig_bases);
+  if (val_is_err(bases)) return VAL_ERR;
   Value explicit = VAL_ERR;
   Str *kwn[16];
   Value kwv[16];
@@ -511,6 +560,10 @@ Value builtin_build_class(VM *vm, const CallArgs *a) {
   }
   Class *meta = class_pick_meta(vm, explicit, as_tuple(bases));
   Value ns = dict_new();
+  if (!val_is_err(orig_bases)) {
+    dict_set_str(as_dict(ns), vm->names[N_orig_bases], orig_bases);
+    val_decref(orig_bases);
+  }
   Frame *f = frame_new_code(vm, body->code, body->globals, as_dict(ns), body->closure);
   f->func = (Func *)val_incref(val_obj(body)).u.o;
   Value cell = vm_run_frame(vm, f);

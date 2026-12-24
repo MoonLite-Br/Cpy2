@@ -141,12 +141,8 @@ void obj_run_finalizer(Obj *o) {
   VM *vm = obj_vm;
   o->finalized = 1;
   Value m = class_lookup_cstr(finalizable_class(o), "__del__");
-  Value saved_exc = vm->exc;
-  TbEntry *saved_tb = vm->tb;
-  size_t saved_n = vm->ntb, saved_cap = vm->tbcap;
-  vm->exc = VAL_ERR;
-  vm->tb = NULL;
-  vm->ntb = vm->tbcap = 0;
+  ErrorState saved;
+  vm_error_save(vm, &saved);
   Value r = vm_call1(vm, m, val_obj(o));
   if (val_is_err(r)) {
     char *msg = NULL;
@@ -159,15 +155,10 @@ void obj_run_finalizer(Obj *o) {
   } else {
     val_decref(r);
   }
-  tb_clear(vm);
-  free(vm->tb);
-  vm->exc = saved_exc;
-  vm->tb = saved_tb;
-  vm->ntb = saved_n;
-  vm->tbcap = saved_cap;
+  vm_error_restore(vm, &saved);
 }
 
-void obj_free(Obj *o) {
+static void obj_free_now(Obj *o) {
   if (obj_del_possible && obj_needs_finalizer(o)) {
     o->rc = 1;  /* the finalizer sees a live object and may resurrect it */
     obj_run_finalizer(o);
@@ -263,6 +254,39 @@ void obj_free(Obj *o) {
       break;
   }
   free(o);
+}
+
+/* Releasing a long chain (nested lists, a traceback grown by raising one exception again and again) would recurse once
+ * per link and overflow the C stack. Past FREE_DEPTH_MAX nested releases an object is queued instead and freed when the
+ * outermost release returns, as CPython's "trashcan" does. A queued object has already left the cycle collector's
+ * lists and told its weak references, so nothing can reach it while it waits. */
+#define FREE_DEPTH_MAX 100
+static int free_depth;
+static Obj **free_queue;
+static size_t free_queue_n, free_queue_cap;
+
+void obj_free(Obj *o) {
+  if (free_depth >= FREE_DEPTH_MAX) {
+    if (o->gc_tracked) gc_untrack((GcObj *)o);
+    if (o->weak) weakref_target_dying(o);
+    if (free_queue_n == free_queue_cap) {
+      free_queue_cap = free_queue_cap ? free_queue_cap * 2 : 64;
+      free_queue = xrealloc(free_queue, free_queue_cap * sizeof *free_queue);
+    }
+    free_queue[free_queue_n++] = o;
+    return;
+  }
+  free_depth++;
+  obj_free_now(o);
+  free_depth--;
+  if (free_depth == 0) {
+    while (free_queue_n) {
+      Obj *q = free_queue[--free_queue_n];
+      free_depth++;
+      obj_free_now(q);
+      free_depth--;
+    }
+  }
 }
 
 /* ---- strings ---- */

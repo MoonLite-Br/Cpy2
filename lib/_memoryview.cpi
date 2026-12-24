@@ -323,3 +323,5 @@ class memoryview:
     @property
     def contiguous(self):
         return self.c_contiguous
+
+memoryview.__module__ = "builtins"

@@ -1,10 +1,10 @@
-"""traceback - format and print exceptions (no caret markers; frames come from Cpy2's recorded (file, func, line) tuples)."""
+"""traceback - format and print exceptions (no caret markers). Tracebacks are the chains of traceback objects kept in __traceback__."""
 
 import sys as _sys
 
 __all__ = ['extract_tb', 'format_exception', 'format_exception_only', 'format_exc', 'format_tb', 'print_exc',
            'print_exception', 'print_tb', 'clear_frames', 'FrameSummary', 'StackSummary', 'format_list', 'print_list',
-           'TracebackException']
+           'TracebackException', 'walk_tb']
 
 _HEADER = 'Traceback (most recent call last):\n'
 _CAUSE_MESSAGE = '\nThe above exception was the direct cause of the following exception:\n\n'
@@ -104,18 +104,18 @@ class StackSummary(list):
         return result
 
 
-def _entries(tb):
-    """Frames outermost first from Cpy2's innermost-first tuple of (file, func, line)."""
-    if tb is None:
-        return []
-    return [tb[i] for i in range(len(tb) - 1, -1, -1)]
+def walk_tb(tb):
+    """Yields (frame, lineno) for each traceback node, outermost frame first."""
+    while tb is not None:
+        yield tb.tb_frame, tb.tb_lineno
+        tb = tb.tb_next
 
 
 def extract_tb(tb, limit=None):
-    entries = _entries(tb)
+    entries = [(f.f_code.co_filename, lineno, f.f_code.co_name) for f, lineno in walk_tb(tb)]
     if limit is not None:
         entries = entries[:limit] if limit >= 0 else entries[limit:]
-    return StackSummary.from_list([FrameSummary(f, l, n) for f, n, l in entries])
+    return StackSummary.from_list([FrameSummary(f, l, n) for f, l, n in entries])
 
 
 def format_list(extracted_list):

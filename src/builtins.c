@@ -638,14 +638,23 @@ static Value b_hash(VM *vm, const CallArgs *a) {
 
 /* ---- types and attributes ---- */
 
-static int class_check(VM *vm, Value cls, const char *fname) {
+/* The class whose `hook` (__instancecheck__ / __subclasscheck__) decides for `cls`: a metaclass for a class, the
+ * class of an object such as a union (int | str) or a typing alias. */
+static Class *check_hook_owner(Value cls) {
+  if (val_is_obj(cls, K_CLASS)) return ((Class *)cls.u.o)->meta;
+  if (val_is_obj(cls, K_INSTANCE)) return ((Instance *)cls.u.o)->cls;
+  return NULL;
+}
+
+static int class_check(VM *vm, Value cls, const char *fname, const char *hook) {
   if (val_is_obj(cls, K_CLASS)) return 0;
   if (val_is_obj(cls, K_TUPLE)) {
     for (size_t i = 0; i < as_tuple(cls)->n; i++) {
-      if (class_check(vm, as_tuple(cls)->items[i], fname) < 0) return -1;
+      if (class_check(vm, as_tuple(cls)->items[i], fname, hook) < 0) return -1;
     }
     return 0;
   }
+  if (val_is_obj(cls, K_INSTANCE) && val_is_obj(class_lookup_cstr(check_hook_owner(cls), hook), K_FUNC)) return 0;
   vm_raise(vm, EXC_TypeError, "%s() arg 2 must be a type, a tuple of types, or a union", fname);
   return -1;
 }
@@ -653,7 +662,7 @@ static int class_check(VM *vm, Value cls, const char *fname) {
 /* isinstance()/issubclass() with a metaclass that defines __instancecheck__ / __subclasscheck__ (abc, typing protocols). */
 static int meta_check(VM *vm, Value cls, const char *hook, Value arg, bool *handled) {
   *handled = false;
-  Class *m = ((Class *)cls.u.o)->meta;
+  Class *m = check_hook_owner(cls);
   if (!m) return 0;
   Value h = class_lookup_cstr(m, hook);
   if (!val_is_obj(h, K_FUNC)) return 0;
@@ -680,7 +689,7 @@ static int isinstance_of(VM *vm, Value x, Value cls) {
 }
 
 static Value b_isinstance(VM *vm, const CallArgs *a) {
-  if (args_count(vm, a, "isinstance", 2, 2) < 0 || class_check(vm, a->pos[1], "isinstance") < 0) return VAL_ERR;
+  if (args_count(vm, a, "isinstance", 2, 2) < 0 || class_check(vm, a->pos[1], "isinstance", "__instancecheck__") < 0) return VAL_ERR;
   int r = isinstance_of(vm, a->pos[0], a->pos[1]);
   return r < 0 ? VAL_ERR : val_bool(r);
 }
@@ -702,7 +711,7 @@ static int issubclass_of(VM *vm, Value c, Value cls) {
 static Value b_issubclass(VM *vm, const CallArgs *a) {
   if (args_count(vm, a, "issubclass", 2, 2) < 0) return VAL_ERR;
   if (!val_is_obj(a->pos[0], K_CLASS)) return vm_raise(vm, EXC_TypeError, "issubclass() arg 1 must be a class");
-  if (class_check(vm, a->pos[1], "issubclass") < 0) return VAL_ERR;
+  if (class_check(vm, a->pos[1], "issubclass", "__subclasscheck__") < 0) return VAL_ERR;
   int r = issubclass_of(vm, a->pos[0], a->pos[1]);
   return r < 0 ? VAL_ERR : val_bool(r);
 }
@@ -1086,7 +1095,7 @@ static Value b_exit(VM *vm, const CallArgs *a) {
     dict_set_str(((Instance *)exc.u.o)->dict, as_str(key), a->npos > 0 ? a->pos[0] : VAL_NONE);
     val_decref(key);
   }
-  tb_clear(vm);
+  tb_unwind_reset(vm);
   val_set(&vm->exc, exc);
   return VAL_ERR;
 }
@@ -1120,6 +1129,7 @@ void builtins_funcs_init(VM *vm) {
 
 void types_init(VM *vm) {
   types_object_init(vm);
+  tb_init(vm);
   types_str_init(vm);
   types_seq_init(vm);
   types_num_init(vm);

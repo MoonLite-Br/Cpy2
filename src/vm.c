@@ -29,6 +29,7 @@ VM *vm_new(void) {
   VM *vm = xcalloc(sizeof *vm);
   vm->exc = VAL_ERR;
   vm->handled = VAL_NONE;
+  vm->unwind_frame = VAL_NONE;
   vm->max_depth = 1000;
 #define X(id, text) vm->names[N_##id] = as_str(str_from_cstr(text));
   NAME_LIST(X)
@@ -70,6 +71,8 @@ VM *vm_new(void) {
   vm->method_class = make_class(vm, "method", obj);
   vm->cell_class = make_class(vm, "cell", obj);
   vm->code_class = make_class(vm, "code", obj);
+  vm->traceback_class = make_class(vm, "traceback", obj);
+  vm->frame_class = make_class(vm, "frame", obj);
   vm->module_class = make_class(vm, "module", obj);
   vm->iterator_class = make_class(vm, "iterator", obj);
   vm->super_class = make_class(vm, "super", obj);
@@ -127,7 +130,7 @@ void vm_free(VM *vm) {
   obj_vm = NULL;
   vm_clear_error(vm);
   val_decref(vm->handled);
-  tb_clear(vm);
+  val_decref(vm->unwind_frame);
   for (size_t i = 0; i < N_COUNT; i++) val_decref(val_obj(vm->names[i]));
   for (int i = 0; i < 13; i++) {
     val_decref(val_obj(vm->binop_names[i]));
@@ -139,7 +142,6 @@ void vm_free(VM *vm) {
   val_decref(val_obj(vm->modules));
   val_decref(vm->path_list);
   val_decref(vm->argv_list);
-  free(vm->tb);
   weakref_shutdown();
   free(vm);
 }
@@ -168,32 +170,11 @@ Value exc_new(VM *vm, Class *cls, Value args_tuple) {
   return inst;
 }
 
-void tb_clear(VM *vm) {
-  for (size_t i = 0; i < vm->ntb; i++) {
-    val_decref(val_obj(vm->tb[i].filename));
-    val_decref(val_obj(vm->tb[i].funcname));
-  }
-  vm->ntb = 0;
-}
-
-void tb_record(VM *vm, Frame *f, size_t pc) {
-  if (vm->ntb > 0 && vm->tb[vm->ntb - 1].frame == f) return;
-  if (vm->ntb == vm->tbcap) {
-    vm->tbcap = vm->tbcap ? vm->tbcap * 2 : 16;
-    vm->tb = xrealloc(vm->tb, vm->tbcap * sizeof *vm->tb);
-  }
-  TbEntry *e = &vm->tb[vm->ntb++];
-  e->filename = (Str *)val_incref(val_obj(f->code->filename)).u.o;
-  e->funcname = (Str *)val_incref(val_obj(f->code->name)).u.o;
-  e->line = pc > 0 && pc <= f->code->ninstr ? (int)f->code->lines[pc - 1] : f->code->firstline;
-  e->frame = f;
-}
-
 static void set_pending(VM *vm, Value exc) {
   val_set(&vm->exc, exc);
 }
 
-static Value exc_attr(Value exc, Str *name) {
+Value exc_attr(Value exc, Str *name) {
   Value v = val_is_obj(exc, K_INSTANCE) ? dict_get_str(((Instance *)exc.u.o)->dict, name) : VAL_ERR;
   return val_is_err(v) ? VAL_NONE : v;  /* borrowed */
 }
@@ -212,22 +193,6 @@ static void link_context(VM *vm, Value exc) {
     o = ctx;
   }
   dict_set_str(((Instance *)exc.u.o)->dict, vm->names[N_context], handled);
-}
-
-/* Records vm->tb on the exception that is about to be handled, so a later exception chained to it can
- * still print where it came from. The stand-in for __traceback__ is a tuple of (file, function, line). */
-static void snapshot_traceback(VM *vm, Value exc) {
-  if (!val_is_obj(exc, K_INSTANCE) || vm->ntb == 0) return;
-  Value t = tuple_new(vm->ntb);
-  for (size_t i = 0; i < vm->ntb; i++) {
-    Value e = tuple_new(3);
-    as_tuple(e)->items[0] = val_incref(val_obj(vm->tb[i].filename));
-    as_tuple(e)->items[1] = val_incref(val_obj(vm->tb[i].funcname));
-    as_tuple(e)->items[2] = val_int(vm->tb[i].line);
-    as_tuple(t)->items[i] = e;
-  }
-  dict_set_str(((Instance *)exc.u.o)->dict, vm->names[N_traceback], t);
-  val_decref(t);
 }
 
 /* GCC (with -fsanitize=undefined) wrongly reports "null format string" for the fmt parameter of this
@@ -250,7 +215,7 @@ Value vm_raise(VM *vm, ExcId id, const char *fmt, ...) {
   Value args = tuple_new(1);
   as_tuple(args)->items[0] = str_new(msg, (size_t)n);
   if (msg != stackbuf) free(msg);
-  tb_clear(vm);
+  tb_unwind_reset(vm);
   Value inst = exc_new(vm, vm->exc_class[id], args);
   link_context(vm, inst);
   set_pending(vm, inst);
@@ -280,7 +245,7 @@ Value vm_raise_obj(VM *vm, Value exc) {
   } else {
     return vm_raise(vm, EXC_TypeError, "exceptions must derive from BaseException");
   }
-  tb_clear(vm);
+  tb_unwind_reset(vm);
   link_context(vm, inst);
   set_pending(vm, inst);
   return VAL_ERR;
@@ -299,7 +264,7 @@ bool vm_exc_matches(VM *vm, Value exc, Value cls) {
 
 void vm_clear_error(VM *vm) {
   val_set(&vm->exc, VAL_ERR);
-  tb_clear(vm);
+  tb_unwind_reset(vm);
 }
 
 int vm_exc_message(VM *vm, Value exc, char **out) {
@@ -317,121 +282,6 @@ int vm_exc_message(VM *vm, Value exc, char **out) {
   else strcpy(*out, name);
   val_decref(s);
   return 0;
-}
-
-static bool source_line(const char *path, int line, char *buf, size_t cap) {
-  FILE *fp = fopen(path, "r");
-  if (!fp) return false;
-  bool ok = false;
-  for (int i = 1; fgets(buf, (int)cap, fp); i++) {
-    if (i == line) {
-      ok = true;
-      break;
-    }
-  }
-  fclose(fp);
-  if (!ok) return false;
-  size_t n = strlen(buf);
-  while (n && (buf[n - 1] == '\n' || buf[n - 1] == '\r')) buf[--n] = 0;
-  return true;
-}
-
-static void print_tb_header(FILE *out, bool color) { fprintf(out, "%sTraceback (most recent call last):%s\n", color ? "\x1b[1m" : "", color ? "\x1b[0m" : ""); }
-
-#define TB_SOURCE_MAX 200   /* longer source lines are cut (with "...") */
-#define TB_MESSAGE_MAX 4000 /* longer exception messages are cut */
-#define TB_REPEAT_SHOWN 3   /* identical consecutive frames shown before collapsing */
-
-typedef struct TbLine {
-  const char *file;
-  int line;
-  const char *func;
-} TbLine;
-
-static void print_tb_line(FILE *out, bool color, const TbLine *e) {
-  fprintf(out, "  %sFile \"%s\", line %d, in %s%s\n", color ? "\x1b[36m" : "", e->file, e->line, e->func, color ? "\x1b[0m" : "");
-  char buf[512];
-  if (source_line(e->file, e->line, buf, sizeof buf)) {
-    const char *p = buf;
-    while (*p == ' ' || *p == '\t') p++;
-    size_t n = strlen(p);
-    if (n > TB_SOURCE_MAX) fprintf(out, "    %.*s...\n", TB_SOURCE_MAX, p);
-    else fprintf(out, "    %s\n", p);
-  }
-}
-
-/* Prints frames outermost first; runs of identical frames collapse like CPython's "[Previous line repeated N more times]". */
-static void print_tb_entries(FILE *out, bool color, const TbLine *es, size_t n) {
-  size_t run = 0;
-  for (size_t i = 0; i < n; i++) {
-    bool same = i && es[i].line == es[i - 1].line && !strcmp(es[i].file, es[i - 1].file) && !strcmp(es[i].func, es[i - 1].func);
-    run = same ? run + 1 : 1;
-    if (run <= TB_REPEAT_SHOWN) {
-      print_tb_line(out, color, &es[i]);
-    } else if (i + 1 == n || es[i + 1].line != es[i].line || strcmp(es[i + 1].file, es[i].file) || strcmp(es[i + 1].func, es[i].func)) {
-      size_t extra = run - TB_REPEAT_SHOWN;
-      fprintf(out, "  [Previous line repeated %zu more time%s]\n", extra, extra == 1 ? "" : "s");
-    }
-  }
-}
-
-/* Prints `exc` with the chain that led to it. `live_tb` selects vm->tb for the outermost exception;
- * chained ones use the traceback recorded when they were caught. */
-static void print_exc(VM *vm, FILE *out, bool color, Value exc, bool live_tb, int depth) {
-  if (depth < 32 && val_is_obj(exc, K_INSTANCE)) {
-    Value cause = exc_attr(exc, vm->names[N_cause]);
-    Value ctx = exc_attr(exc, vm->names[N_context]);
-    Value suppress = exc_attr(exc, vm->names[N_suppress_context]);
-    if (val_is_obj(cause, K_INSTANCE)) {
-      print_exc(vm, out, color, cause, false, depth + 1);
-      fprintf(out, "\nThe above exception was the direct cause of the following exception:\n\n");
-    } else if (val_is_obj(ctx, K_INSTANCE) && !(suppress.tag == V_BOOL && suppress.u.i)) {
-      print_exc(vm, out, color, ctx, false, depth + 1);
-      fprintf(out, "\nDuring handling of the above exception, another exception occurred:\n\n");
-    }
-  }
-  if (live_tb) {
-    if (vm->ntb) {
-      TbLine *es = xmalloc(vm->ntb * sizeof *es);
-      for (size_t i = 0; i < vm->ntb; i++) es[i] = (TbLine){vm->tb[vm->ntb - 1 - i].filename->data, vm->tb[vm->ntb - 1 - i].line, vm->tb[vm->ntb - 1 - i].funcname->data};
-      print_tb_header(out, color);
-      print_tb_entries(out, color, es, vm->ntb);
-      free(es);
-    }
-  } else {
-    Value tb = exc_attr(exc, vm->names[N_traceback]);
-    if (val_is_obj(tb, K_TUPLE) && as_tuple(tb)->n) {
-      size_t n = as_tuple(tb)->n;
-      TbLine *es = xmalloc(n * sizeof *es);
-      for (size_t i = 0; i < n; i++) {
-        Tuple *e = as_tuple(as_tuple(tb)->items[n - 1 - i]);
-        es[i] = (TbLine){as_str(e->items[0])->data, (int)e->items[2].u.i, as_str(e->items[1])->data};
-      }
-      print_tb_header(out, color);
-      print_tb_entries(out, color, es, n);
-      free(es);
-    }
-  }
-  char *msg = NULL;
-  Value keep = val_incref(exc);
-  Value saved = vm->exc;
-  vm->exc = VAL_ERR;
-  vm_exc_message(vm, keep, &msg);
-  vm->exc = saved;
-  size_t mlen = strlen(msg);
-  if (mlen > TB_MESSAGE_MAX) fprintf(out, "%s%.*s... [%zu more characters]%s\n", color ? "\x1b[1;31m" : "", TB_MESSAGE_MAX, msg, mlen - TB_MESSAGE_MAX, color ? "\x1b[0m" : "");
-  else fprintf(out, "%s%s%s\n", color ? "\x1b[1;31m" : "", msg, color ? "\x1b[0m" : "");
-  free(msg);
-  val_decref(keep);
-}
-
-void vm_print_traceback(VM *vm, FILE *out) {
-  bool color = isatty(fileno(out));
-  if (val_is_err(vm->exc)) {
-    fprintf(out, "%sUnknown error%s\n", color ? "\x1b[1;31m" : "", color ? "\x1b[0m" : "");
-    return;
-  }
-  print_exc(vm, out, color, vm->exc, true, 0);
 }
 
 /* ---- the interpreter loop ---- */
@@ -457,6 +307,7 @@ static const LazyName lazy_names[] = {
   {"__match_cls__", "_match", "__match_cls__"},
   {"__dict_keys__", "_dictviews", "dict_keys"},   {"__dict_values__", "_dictviews", "dict_values"},
   {"__dict_items__", "_dictviews", "dict_items"},  {"memoryview", "_memoryview", "memoryview"},
+  {"__generic_alias__", "_genericalias", "GenericAlias"},
 };
 
 static Value lazy_builtin(VM *vm, Str *name) {
@@ -553,6 +404,7 @@ static int set_exc_cause(VM *vm, Value exc, Value cause) {
     pc = f->pc; \
   } while (0)
 #define FAIL() goto error
+#define FAIL_RERAISE() do { reraise = true; goto error; } while (0) /* an exception that is passed on again adds no traceback entry */
 #define CONST(i) (co->consts->items[i])
 #define NAMEOF(i) (as_str(co->names->items[i]))
 
@@ -608,6 +460,7 @@ Value vm_run(VM *vm, Frame *entry) {
   Value *slots;
   Value *sp;
   size_t pc;
+  bool reraise = false;
   (void)entry;
   RELOAD();
   if (vm->throw_in) {  /* a generator resumed by throw(): raise at the yield point */
@@ -1099,7 +952,7 @@ Value vm_run(VM *vm, Frame *entry) {
         }
         Value e = POP();
         set_pending(vm, e);
-        FAIL();
+        FAIL_RERAISE();
       }
       case OP_GET_ITER: {
         Value it = val_iter(vm, TOP());
@@ -1268,7 +1121,7 @@ Value vm_run(VM *vm, Frame *entry) {
             FAIL();
           }
           set_pending(vm, val_incref(vm->handled));
-          FAIL();
+          FAIL_RERAISE();
         }
         Value cause = arg == 2 ? sp[-1] : VAL_NONE;
         Value exc = arg == 2 ? sp[-2] : sp[-1];
@@ -1279,18 +1132,17 @@ Value vm_run(VM *vm, Frame *entry) {
       case OP_RERAISE: {
         Value exc = POP();
         set_pending(vm, exc);
-        FAIL();
+        FAIL_RERAISE();
       }
       case OP_RERAISE_FINALLY: {
         Value exc = POP();
         Value prev = POP();
         val_set(&vm->handled, prev);
         set_pending(vm, exc);
-        FAIL();
+        FAIL_RERAISE();
       }
       case OP_PUSH_EXC_INFO: {
         Value exc = TOP();
-        snapshot_traceback(vm, exc);
         Value prev = vm->handled;
         vm->handled = val_incref(exc);
         sp[0] = sp[-1];
@@ -1431,7 +1283,8 @@ Value vm_run(VM *vm, Frame *entry) {
 
   error:
     for (;;) {
-      tb_record(vm, f, pc);
+      if (reraise) reraise = false;
+      else tb_add(vm, f, pc);
       uint32_t fail = (uint32_t)(pc - 1);
       const ExcEntry *h = NULL;
       for (size_t i = 0; i < co->nexc; i++) {
@@ -1445,6 +1298,7 @@ Value vm_run(VM *vm, Frame *entry) {
         while (sp > keep) val_decref(*--sp);
         PUSH(vm->exc);
         vm->exc = VAL_ERR;
+        tb_unwind_reset(vm);
         pc = h->target;
         break;
       }

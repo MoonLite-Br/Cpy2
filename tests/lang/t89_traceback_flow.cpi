@@ -1,0 +1,203 @@
+import traceback
+
+
+def chain(tb):
+    out = []
+    while tb is not None:
+        out.append((tb.tb_frame.f_code.co_name, tb.tb_lineno))
+        tb = tb.tb_next
+    return out
+
+
+def thrower():
+    raise ValueError("t")
+
+
+# bare raise inside a handler: no extra entry for the handling frame
+def bare():
+    try:
+        thrower()
+    except ValueError:
+        raise
+
+
+try:
+    bare()
+except ValueError as e:
+    print("bare", chain(e.__traceback__))
+
+
+# try/finally passes the exception on without adding to it
+def fin():
+    try:
+        thrower()
+    finally:
+        pass
+
+
+try:
+    fin()
+except ValueError as e:
+    print("finally", chain(e.__traceback__))
+
+
+class CM:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+def withing():
+    with CM():
+        thrower()
+
+
+try:
+    withing()
+except ValueError as e:
+    print("with", chain(e.__traceback__))
+
+
+# raising the caught instance again extends its chain
+def again():
+    try:
+        thrower()
+    except ValueError as e:
+        raise e
+
+
+try:
+    again()
+except ValueError as e:
+    print("again", chain(e.__traceback__))
+
+
+# a new exception in a handler has its own chain
+def replace():
+    try:
+        thrower()
+    except ValueError:
+        raise KeyError("k")
+
+
+try:
+    replace()
+except KeyError as e:
+    print("new", chain(e.__traceback__), chain(e.__context__.__traceback__))
+
+
+# raise ... from
+def cause():
+    try:
+        thrower()
+    except ValueError as v:
+        raise RuntimeError("r") from v
+
+
+try:
+    cause()
+except RuntimeError as e:
+    print("cause", chain(e.__traceback__), chain(e.__cause__.__traceback__))
+    lines = traceback.format_exception(e)
+    print(len(lines), lines[0].startswith("Traceback"), "direct cause" in "".join(lines))
+
+
+# generators
+def gen():
+    yield 1
+    raise ValueError("g")
+
+
+try:
+    for _ in gen():
+        pass
+except ValueError as e:
+    print("gen", chain(e.__traceback__))
+
+
+def gen2():
+    try:
+        yield 1
+    except KeyError:
+        raise ValueError("inside")
+
+
+g = gen2()
+next(g)
+try:
+    g.throw(KeyError("x"))
+except ValueError as e:
+    print("throw", chain(e.__traceback__))
+
+
+# nested handling in the same frame, then a later raise
+def both():
+    try:
+        try:
+            thrower()
+        except ValueError as a:
+            first = chain(a.__traceback__)
+            raise KeyError("n")
+    except KeyError as b:
+        return first, chain(b.__traceback__)
+
+
+print("both", both())
+
+# the same exception object raised in a loop keeps growing its chain
+err = ValueError("same")
+for i in range(3):
+    try:
+        raise err
+    except ValueError:
+        pass
+print("loop", chain(err.__traceback__))
+
+# deleting the handler variable frees the locals of unwound frames
+class D:
+    def __init__(self, n):
+        self.n = n
+
+    def __del__(self):
+        print("del", self.n)
+
+
+def holder():
+    d = D(1)
+    thrower()
+
+
+try:
+    holder()
+except ValueError:
+    print("in handler")
+print("after handler")
+
+
+def holder2():
+    d = D(2)
+    thrower()
+
+
+try:
+    holder2()
+except ValueError as e:
+    kept = e
+print("kept")
+del kept
+print("released")
+
+# many levels
+def rec(n):
+    if n == 0:
+        raise ValueError("deep")
+    rec(n - 1)
+
+
+try:
+    rec(300)
+except ValueError as e:
+    c = chain(e.__traceback__)
+    print(len(c), c[0], c[-1])

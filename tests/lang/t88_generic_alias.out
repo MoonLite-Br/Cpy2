@@ -1,0 +1,32 @@
+list[int] <class 'types.GenericAlias'> GenericAlias types <class 'list'> (<class 'int'>,) ()
+dict[str, list[int]] tuple[int, ...] tuple[()] type[int] set[str] frozenset[int]
+True False True False
+[1, 2] {'a': 1}
+False True
+list[int] dict[str, int]
+list[int] | None UnionType
+int | list[str]
+typing.Optional[list[int]] typing.Union[list[int], dict[str, int]]
+<class 'list'> (<class 'str'>, <class 'int'>) None ()
+typing.List[list[int]]
+TypeError isinstance() argument 2 cannot be a parameterized generic
+TypeError issubclass() argument 2 cannot be a parameterized generic
+True True True False
+True False
+True False
+{'x': list[int], 'y': dict[str, tuple[int, ...]], 'return': list[str]}
+(<class '__main__.L'>, <class 'list'>, <class 'object'>) (list[int],)
+[1, 2]
+(<class '__main__.IntBox'>, <class '__main__.Box'>, <class 'typing.Generic'>, <class 'object'>) (__main__.Box[int],)
+__main__.Box[int]
+list[~T] (~T,) list[int] dict[int, str]
+TypeError list[int] is not a generic class
+ok
+GenericAlias
+TypeError type 'int' is not subscriptable
+collections.deque[int] collections.OrderedDict[str, int]
+<class 'types.UnionType'> True UnionType
+collections.defaultdict[str, int] deque([1])
+<class '__main__.Plain'> <class '__main__.Plain.Inner'> <class 'int'> <class 'collections.OrderedDict'> <class 'dict_keys'> <class 'memoryview'> <class 'complex'>
+XYZ False
+<class 'dict'> 1

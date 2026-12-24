@@ -1,0 +1,136 @@
+import sys, types, traceback
+
+
+def chain(tb):
+    out = []
+    while tb is not None:
+        out.append((tb.tb_frame.f_code.co_name, tb.tb_lineno))
+        tb = tb.tb_next
+    return out
+
+
+def inner(x):
+    y = x * 2
+    raise ValueError("boom")
+
+
+def middle(a):
+    z = a + 1
+    inner(z)
+
+
+def outer(n):
+    w = [n]
+    middle(n)
+
+
+# the chain runs from the outermost frame inwards
+try:
+    outer(3)
+except ValueError as e:
+    tb = e.__traceback__
+    print(chain(tb))
+    print(sys.exc_info()[2] is tb)
+    names = []
+    while tb is not None:
+        f = tb.tb_frame
+        if f.f_code.co_name != '<module>':
+            names.append((f.f_code.co_name, f.f_locals, f.f_lineno == tb.tb_lineno))
+        tb = tb.tb_next
+    print(names)
+    tb = e.__traceback__
+    print(tb.tb_next.tb_frame.f_back is tb.tb_frame)
+    print(tb.tb_next.tb_next.tb_frame.f_back is tb.tb_next.tb_frame)
+    print(tb.tb_next.tb_next.tb_next.tb_next is None)
+    print(tb.tb_frame.f_globals is globals())
+    print(type(tb).__name__, type(tb.tb_frame).__name__, type(tb) is types.TracebackType, type(tb.tb_frame) is types.FrameType)
+
+# caught where it was raised: one entry
+try:
+    raise KeyError(1)
+except KeyError as e:
+    print(chain(e.__traceback__))
+
+# a native in between (the key function of sorted)
+def key(v):
+    raise RuntimeError("k")
+
+
+try:
+    sorted([2, 1], key=key)
+except RuntimeError as e:
+    print(chain(e.__traceback__))
+
+# closures: cell and free variables are part of f_locals
+def make():
+    c = 10
+
+    def g(p):
+        q = c + p
+        raise OSError(q)
+    return g
+
+
+try:
+    make()(5)
+except OSError as e:
+    tb = e.__traceback__.tb_next
+    print(tb.tb_frame.f_code.co_name, sorted(tb.tb_frame.f_locals.items()))
+
+# unbound locals are left out
+def late():
+    a = 1
+    raise ValueError
+    b = 2
+
+
+try:
+    late()
+except ValueError as e:
+    print(sorted(e.__traceback__.tb_next.tb_frame.f_locals))
+
+# code objects
+code = inner.__code__
+print(code.co_name, code.co_firstlineno, code.co_argcount, code.co_varnames, code.co_filename.endswith("t88_traceback_objects.cpi"))
+print(type(code) is types.CodeType)
+
+# with_traceback and TracebackType
+try:
+    outer(1)
+except ValueError as e:
+    saved = e.__traceback__
+e2 = KeyError("x")
+print(e2.__traceback__)
+print(e2.with_traceback(saved) is e2, e2.__traceback__ is saved)
+print(e2.with_traceback(None) is e2, e2.__traceback__)
+try:
+    e2.with_traceback(3)
+except TypeError as t:
+    print("TypeError", t)
+try:
+    raise e2.with_traceback(saved)
+except KeyError as k:
+    print(chain(k.__traceback__))
+tb = types.TracebackType(None, saved.tb_frame, 5, 77)
+print(tb.tb_lineno, tb.tb_lasti, tb.tb_next, tb.tb_frame is saved.tb_frame)
+tb2 = types.TracebackType(tb, saved.tb_frame, 1, 2)
+print(tb2.tb_next is tb)
+for bad in [(3, saved.tb_frame, 0, 1), (None, 5, 0, 1)]:
+    try:
+        types.TracebackType(*bad)
+    except TypeError:
+        print("TypeError")
+try:
+    types.FrameType()
+except TypeError as t:
+    print("TypeError")
+
+# traceback module over the chain
+try:
+    outer(2)
+except ValueError as e:
+    es = traceback.extract_tb(e.__traceback__)
+    print([(x.name, x.lineno) for x in es])
+    print([(f.f_code.co_name, n) for f, n in traceback.walk_tb(e.__traceback__)])
+    print(len(traceback.extract_tb(e.__traceback__, limit=2)), [x.name for x in traceback.extract_tb(e.__traceback__, limit=-1)])
+    print(len(traceback.format_tb(e.__traceback__)))

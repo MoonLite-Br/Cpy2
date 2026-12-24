@@ -779,3 +779,13 @@ class UserString(Sequence):
 
     def zfill(self, width):
         return self.__class__(self.data.zfill(width))
+
+
+def _class_getitem(cls, item):
+    from _genericalias import GenericAlias
+    return GenericAlias(cls, item)
+
+
+for _cls in (defaultdict, OrderedDict, Counter, deque, ChainMap):
+    _cls.__class_getitem__ = _class_getitem
+del _cls

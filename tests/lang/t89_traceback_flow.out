@@ -1,0 +1,18 @@
+bare [('<module>', 25), ('bare', 19), ('thrower', 13)]
+finally [('<module>', 39), ('fin', 33), ('thrower', 13)]
+with [('<module>', 58), ('withing', 54), ('thrower', 13)]
+again [('<module>', 72), ('again', 68), ('again', 66), ('thrower', 13)]
+new [('<module>', 86), ('replace', 82)] [('replace', 80), ('thrower', 13)]
+cause [('<module>', 100), ('cause', 96)] [('cause', 94), ('thrower', 13)]
+9 True True
+gen [('<module>', 114), ('gen', 110)]
+throw [('<module>', 130), ('gen2', 124)]
+both ([('both', 139), ('thrower', 13)], [('both', 142)])
+loop [('<module>', 153), ('<module>', 153), ('<module>', 153)]
+in handler
+del 1
+after handler
+kept
+del 2
+released
+302 ('<module>', 200) ('rec', 195)

@@ -88,7 +88,10 @@
   X(enter, "__enter__") X(exit, "__exit__") X(builtins, "__builtins__") X(doc, "__doc__") \
   X(self_, "self") X(build_class, "__build_class__") X(module, "__module__") X(qualname, "__qualname__") X(await, "__await__") X(aenter, "__aenter__") X(aexit, "__aexit__") X(aiter, "__aiter__") X(anext, "__anext__") X(asyncgen_ctor, "_AsyncGen") X(value, "value") \
   X(new, "__new__") X(dict_, "__dict__") X(cause, "__cause__") X(context, "__context__") X(suppress_context, "__suppress_context__") \
-  X(traceback, "__traceback__") \
+  X(traceback, "__traceback__") X(orig_bases, "__orig_bases__") \
+  X(tb_frame, "tb_frame") X(tb_lineno, "tb_lineno") X(tb_lasti, "tb_lasti") X(tb_next, "tb_next") \
+  X(f_code, "f_code") X(f_globals, "f_globals") X(f_locals, "f_locals") X(f_builtins, "f_builtins") \
+  X(f_lineno, "f_lineno") X(f_lasti, "f_lasti") X(f_back, "f_back") \
   X(self_attr, "__self__") X(thisclass, "__thisclass__") \
   X(setattr_, "__setattr__") X(delattr_, "__delattr__") X(missing, "__missing__")
 
@@ -105,14 +108,6 @@ typedef enum ExcId {
 #undef X
   EXC_COUNT
 } ExcId;
-
-/* One level of a traceback, recorded while an exception unwinds. */
-typedef struct TbEntry {
-  Str *filename;
-  Str *funcname;
-  int line;
-  const struct Frame *frame;  /* identity only, never dereferenced */
-} TbEntry;
 
 typedef struct Frame {
   struct Frame *back;
@@ -132,8 +127,8 @@ struct VM {
   Frame *frame;
   Value exc;       /* the exception being raised (V_ERR when none) */
   Value handled;   /* the exception being handled by an except block (None when none) */
-  TbEntry *tb;
-  size_t ntb, tbcap;
+  Value unwind_frame;           /* frame object made for the frame an exception left last (owned), or None */
+  const struct Frame *unwind_caller; /* the frame that called it; compared by identity only, never dereferenced */
   int depth;
   int max_depth;
   int cdepth;       /* nested interpreter loops (C recursion) */
@@ -148,7 +143,7 @@ struct VM {
   Class *type_class;
   Class *int_class, *float_class, *bool_class, *str_class, *list_class, *tuple_class, *dict_class;
   Class *set_class, *none_class, *range_class, *slice_class, *function_class, *builtin_class;
-  Class *file_class, *method_class, *cell_class, *code_class, *module_class, *iterator_class, *super_class, *generator_class, *bytes_class, *bytearray_class, *memoryview_class, *staticmethod_class, *classmethod_class, *property_class, *frozenset_class, *coroutine_class, *asyncgen_wrapped_class, *re_compiled_class;
+  Class *file_class, *method_class, *cell_class, *code_class, *module_class, *iterator_class, *super_class, *generator_class, *bytes_class, *bytearray_class, *memoryview_class, *staticmethod_class, *classmethod_class, *property_class, *frozenset_class, *coroutine_class, *asyncgen_wrapped_class, *re_compiled_class, *traceback_class, *frame_class;
   Class *exc_class[EXC_COUNT];
   Str *names[N_COUNT];
   Str *binop_names[13];   /* __add__ ... indexed by BinOp */

@@ -503,6 +503,17 @@ void types_generic_dunders_init(VM *vm) {
   add_missing(vm, vm->str_class, strs, 1);
 }
 
+/* types.ModuleType(name, doc=None): an empty module. */
+static Value module_new_fn(VM *vm, const CallArgs *a) {
+  if (args_count(vm, a, "module", 2, 3) < 0) return VAL_ERR;
+  if (!val_is_str(a->pos[1])) return vm_raise(vm, EXC_TypeError, "module() argument 'name' must be str, not %s", val_type_name(vm, a->pos[1]));
+  Value m = module_new(as_str(a->pos[1]));
+  Dict *d = ((ModuleObj *)m.u.o)->dict;
+  dict_set_str(d, vm->names[N_name], a->pos[1]);
+  dict_set_str(d, vm->names[N_doc], a->npos == 3 ? a->pos[2] : VAL_NONE);
+  return m;
+}
+
 void types_object_init(VM *vm) {
   static const MethodDef object_defs[] = {{"__init__", o_init}, {"__repr__", o_repr}, {"__str__", o_str},
                                           {"__eq__", o_eq},     {"__ne__", o_ne},     {"__hash__", o_hash},
@@ -512,6 +523,10 @@ void types_object_init(VM *vm) {
   static const MethodDef super_defs[] = {{"__new__", super_new_fn}};
   register_methods(vm, vm->object_class, object_defs, sizeof object_defs / sizeof *object_defs);
   register_methods(vm, vm->type_class, type_defs, sizeof type_defs / sizeof *type_defs);
+  {
+    static const MethodDef module_defs[] = {{"__new__", module_new_fn}};
+    register_methods(vm, vm->module_class, module_defs, 1);
+  }
   register_classmethod(vm, vm->type_class, "__prepare__");
   {
     static const MethodDef isc[] = {{"__init_subclass__", object_init_subclass_fn}};

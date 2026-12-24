@@ -2,7 +2,7 @@
 
 A small scripting language with Python-inspired syntax, written in C11. Source files end in `.cpi`.
 
-> **Status: pre-alpha (2.0.0-dev.14).** Embedded stdlib; match; GC; __del__.
+> **Status: pre-alpha (2.0.0-dev.15).** Pre-release, API unstable.
 > Mature 1.x: [Cpy](https://github.com/MoonLite-Br/Cpy).
 
 

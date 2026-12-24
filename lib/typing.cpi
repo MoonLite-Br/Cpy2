@@ -4,6 +4,7 @@ Hints are not checked; this module only has to let annotated programs import and
 introspection (get_origin, get_args, get_type_hints without string evaluation) that CPython has."""
 
 import collections as _collections
+from _genericalias import GenericAlias as _GenericAlias
 
 TYPE_CHECKING = False
 
@@ -17,6 +18,8 @@ def _type_repr(obj):
         return '...'
     if obj is None:
         return 'None'
+    if hasattr(obj, '__origin__') and hasattr(obj, '__args__'):
+        return repr(obj)
     if callable(obj) and hasattr(obj, '__name__') and not hasattr(obj, '_name'):
         return obj.__module__ + '.' + obj.__qualname__
     return repr(obj)
@@ -126,6 +129,27 @@ class _Alias:
     def __ror__(self, other):
         return Union[other, self]
 
+    def __instancecheck__(self, obj):
+        if self._special == 'Union':
+            for a in self.__args__:
+                if isinstance(obj, a):
+                    return True
+            return False
+        raise TypeError('isinstance() argument 2 cannot be a parameterized generic')
+
+    def __subclasscheck__(self, cls):
+        if self._special == 'Union':
+            for a in self.__args__:
+                if issubclass(cls, a):
+                    return True
+            return False
+        raise TypeError('issubclass() argument 2 cannot be a parameterized generic')
+
+    def __mro_entries__(self, bases):
+        if self._special is None and isinstance(self.__origin__, type):
+            return (self.__origin__,)
+        raise TypeError('Cannot subclass %r' % (self,))
+
     def __getitem__(self, params):
         if self._special is None and self.__origin__ is not None and not self.__args__ and False:
             pass
@@ -226,6 +250,12 @@ class _SpecialGeneric:
     def __mro_entries__(self, bases):
         return (self.__origin__,)
 
+    def __instancecheck__(self, obj):
+        return isinstance(obj, self.__origin__)
+
+    def __subclasscheck__(self, cls):
+        return issubclass(cls, self.__origin__)
+
 
 def _check_arg(p):
     if p is None:
@@ -300,6 +330,13 @@ def _callable_getitem(params):
     return _Alias(None, tuple(args) + (_check_arg(result),), 'Callable', 'Callable')
 
 
+class UnionType(_Alias):
+    """types.UnionType: what `int | str` evaluates to."""
+
+
+UnionType.__module__ = 'types'
+
+
 def _flatten_union(params):
     out = []
     for p in params:
@@ -331,7 +368,7 @@ def _class_or(a, b):
     args = _flatten_union((a, b))
     if len(args) == 1:
         return args[0]
-    return _Alias(None, tuple(args), 'Union', 'Union', True)
+    return UnionType(None, tuple(args), 'Union', 'Union', True)
 
 
 def _literal_getitem(params):
@@ -648,6 +685,8 @@ def get_overloads(func):
 
 
 def get_origin(tp):
+    if isinstance(tp, _GenericAlias):
+        return tp.__origin__
     if isinstance(tp, _Alias):
         if tp._special == 'Union':
             return Union
@@ -664,6 +703,8 @@ def get_origin(tp):
 
 
 def get_args(tp):
+    if isinstance(tp, _GenericAlias):
+        return tp.__args__
     if isinstance(tp, _Alias):
         if tp._special == 'Callable':
             a = tp.__args__

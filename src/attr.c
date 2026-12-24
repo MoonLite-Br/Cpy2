@@ -254,6 +254,8 @@ Value val_getattr(VM *vm, Value obj, Str *name) {
     if (!val_is_err(v)) return val_incref(v);
     if (name_is(name, "__name__")) return val_incref(val_obj(m->name));
     if (name_is(name, "__dict__")) return val_incref(val_obj(m->dict));
+    Value hook = dict_get_cstr(m->dict, "__getattr__");  /* PEP 562 */
+    if (val_is_obj(hook, K_FUNC)) return vm_call1(vm, hook, val_obj(name));
     return attr_error(vm, obj, name);
   }
   if (val_is_obj(obj, K_ITER) && ((Iter *)obj.u.o)->getattr) {
@@ -265,6 +267,21 @@ Value val_getattr(VM *vm, Value obj, Str *name) {
     if (name_is(name, "start")) return val_incref(sl->start);
     if (name_is(name, "stop")) return val_incref(sl->stop);
     if (name_is(name, "step")) return val_incref(sl->step);
+  }
+  if (val_is_obj(obj, K_CODE)) {
+    const Code *co = (const Code *)obj.u.o;
+    if (name_is(name, "co_name")) return val_incref(val_obj(co->name));
+    if (name_is(name, "co_qualname")) return val_incref(val_obj(co->qualname));
+    if (name_is(name, "co_filename")) return val_incref(val_obj(co->filename));
+    if (name_is(name, "co_firstlineno")) return val_int(co->firstline);
+    if (name_is(name, "co_argcount")) return val_int((int64_t)co->argcount);
+    if (name_is(name, "co_posonlyargcount")) return val_int((int64_t)co->posonlycount);
+    if (name_is(name, "co_kwonlyargcount")) return val_int((int64_t)co->kwonlycount);
+    if (name_is(name, "co_varnames")) return val_incref(val_obj(co->varnames));
+    if (name_is(name, "co_cellvars")) return val_incref(val_obj(co->cellnames));
+    if (name_is(name, "co_freevars")) return val_incref(val_obj(co->freenames));
+    if (name_is(name, "co_names")) return val_incref(val_obj(co->names));
+    if (name_is(name, "co_consts")) return val_incref(val_obj(co->consts));
   }
   if (val_is_obj(obj, K_FUNC)) {
     Func *fn = as_func(obj);
@@ -278,6 +295,7 @@ Value val_getattr(VM *vm, Value obj, Str *name) {
       if (!val_is_err(mv)) return val_incref(mv);
     }
     if (name_is(name, "__qualname__")) return val_incref(val_obj(fn->code->qualname));
+    if (name_is(name, "__code__")) return val_incref(val_obj(fn->code));
     if (name_is(name, "__doc__")) return fn->code->doc ? val_incref(val_obj(fn->code->doc)) : VAL_NONE;
     if (name_is(name, "__module__")) {
       Value mn = dict_get_cstr(fn->globals, "__name__");

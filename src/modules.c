@@ -415,6 +415,13 @@ Value import_from(VM *vm, Value mod, Str *name) {
   if (val_is_obj(mod, K_MODULE)) {
     Value v = dict_get_str(((ModuleObj *)mod.u.o)->dict, name);
     if (!val_is_err(v)) return val_incref(v);
+    Value hook = dict_get_cstr(((ModuleObj *)mod.u.o)->dict, "__getattr__");  /* PEP 562 */
+    if (val_is_obj(hook, K_FUNC)) {
+      Value r = vm_call1(vm, hook, val_obj(name));
+      if (!val_is_err(r)) return r;
+      if (!val_isinstance(vm, vm->exc, vm->exc_class[EXC_AttributeError])) return VAL_ERR;
+      vm_clear_error(vm);
+    }
     /* a submodule that was imported without being bound as an attribute */
     char full[1024];
     snprintf(full, sizeof full, "%s.%s", ((ModuleObj *)mod.u.o)->name->data, name->data);

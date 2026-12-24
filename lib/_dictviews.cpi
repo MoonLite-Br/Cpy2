@@ -141,3 +141,7 @@ class dict_items(_SetLike):
         except KeyError:
             return False
         return current is value or current == value
+
+dict_keys.__module__ = "builtins"
+dict_values.__module__ = "builtins"
+dict_items.__module__ = "builtins"

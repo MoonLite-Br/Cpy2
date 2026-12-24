@@ -119,19 +119,9 @@ void weakref_target_dying(Obj *o) {
     }
   }
   /* Each reference is dead from here on: a lookup by address no longer finds its node. */
-  Value saved_exc = VAL_ERR;
-  TbEntry *saved_tb = NULL;
-  size_t saved_n = 0, saved_cap = 0;
+  ErrorState saved;
   bool run = vm && !vm->closing;
-  if (run) {
-    saved_exc = vm->exc;
-    saved_tb = vm->tb;
-    saved_n = vm->ntb;
-    saved_cap = vm->tbcap;
-    vm->exc = VAL_ERR;
-    vm->tb = NULL;
-    vm->ntb = vm->tbcap = 0;
-  }
+  if (run) vm_error_save(vm, &saved);
   while (dead) {
     WNode *n = dead;
     dead = n->next;
@@ -155,14 +145,7 @@ void weakref_target_dying(Obj *o) {
     val_decref(n->ref);
     free(n);
   }
-  if (run) {
-    tb_clear(vm);
-    free(vm->tb);
-    vm->exc = saved_exc;
-    vm->tb = saved_tb;
-    vm->ntb = saved_n;
-    vm->tbcap = saved_cap;
-  }
+  if (run) vm_error_restore(vm, &saved);
 }
 
 void weakref_shutdown(void) {

@@ -1,0 +1,28 @@
+[('<module>', 29), ('outer', 24), ('middle', 19), ('inner', 14)]
+True
+[('outer', {'n': 3, 'w': [3]}, True), ('middle', {'a': 3, 'z': 4}, True), ('inner', {'x': 4, 'y': 8}, True)]
+True
+True
+True
+True
+traceback frame True True
+[('<module>', 50)]
+[('<module>', 60), ('key', 56)]
+g [('c', 10), ('p', 5), ('q', 15)]
+['a']
+inner 12 1 ('x', 'y') True
+True
+None
+True True
+True None
+TypeError __traceback__ must be a traceback or None
+[('<module>', 111), ('<module>', 99), ('outer', 24), ('middle', 19), ('inner', 14)]
+77 5 None True
+True
+TypeError
+TypeError
+TypeError
+[('<module>', 130), ('outer', 24), ('middle', 19), ('inner', 14)]
+[('<module>', 130), ('outer', 24), ('middle', 19), ('inner', 14)]
+2 ['inner']
+4

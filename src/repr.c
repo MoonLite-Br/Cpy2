@@ -265,7 +265,14 @@ static Value repr_impl(VM *vm, Value v, bool use_hook) {
         case K_FUNC: r = str_format("<function %s>", as_func(v)->name->data); break;
         case K_BUILTIN: r = str_format("<built-in function %s>", ((Builtin *)v.u.o)->name); break;
         case K_BOUND: r = str_format("<bound method %s>", val_is_obj(((Bound *)v.u.o)->func, K_FUNC) ? as_func(((Bound *)v.u.o)->func)->name->data : "?"); break;
-        case K_CLASS: r = str_format("<class '%s'>", ((Class *)v.u.o)->name->data); break;
+        case K_CLASS: {
+          const Class *c = (const Class *)v.u.o;
+          Value mod = dict_get_str(c->dict, vm->names[N_module]), qn = dict_get_str(c->dict, vm->names[N_qualname]);
+          const char *name = val_is_str(qn) ? as_str(qn)->data : c->name->data;
+          if (val_is_str(mod) && strcmp(as_str(mod)->data, "builtins") != 0) r = str_format("<class '%s.%s'>", as_str(mod)->data, name);
+          else r = str_format("<class '%s'>", name);
+          break;
+        }
         case K_MODULE: r = str_format("<module '%s'>", ((ModuleObj *)v.u.o)->name->data); break;
         case K_INSTANCE: {
           Instance *i = (Instance *)v.u.o;

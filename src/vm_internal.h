@@ -28,8 +28,23 @@ int class_finish(VM *vm, Class *cls, Str **kwn, Value *kwv, size_t nkw);
 Value builtin_build_class(VM *vm, const CallArgs *a);
 
 Value exc_new(VM *vm, Class *cls, Value args_tuple);   /* instance of an exception class with .args set */
-void tb_clear(VM *vm);
-void tb_record(VM *vm, Frame *f, size_t pc);
+
+/* Tracebacks (traceback.c). Every frame an exception leaves, or is caught in, gets a `traceback` node pushed in
+ * front of exc.__traceback__ (tb_add); the node's frame object snapshots that frame's locals. */
+void tb_init(VM *vm);
+void tb_add(VM *vm, Frame *f, size_t pc);          /* vm->exc is passing through `f`, which failed at instruction pc - 1 */
+void tb_unwind_reset(VM *vm);                       /* the current unwinding ended: forget the frame object linked next */
+
+/* Code that runs Python from inside a release or finalizer must not disturb an exception that is unwinding:
+ * vm_error_save sets it aside (leaving the VM with no pending error), vm_error_restore puts it back. */
+typedef struct ErrorState {
+  Value exc;
+  Value unwind_frame;
+  const Frame *unwind_caller;
+} ErrorState;
+void vm_error_save(VM *vm, ErrorState *st);
+void vm_error_restore(VM *vm, const ErrorState *st);
+Value exc_attr(Value exc, Str *name);               /* attribute of an exception instance's own dict; None when unset (borrowed) */
 
 #define VM_CDEPTH_MAX 2500
 

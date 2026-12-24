@@ -1,0 +1,76 @@
+import typing, types
+from typing import Optional, Union, List, get_origin, get_args
+a = list[int]
+print(a, type(a), type(a).__name__, type(a).__module__, a.__origin__, a.__args__, a.__parameters__)
+print(dict[str, list[int]], tuple[int, ...], tuple[()], type[int], set[str], frozenset[int])
+print(list[int] == list[int], list[int] == list[str], hash(list[int]) == hash(list[int]), list[int] is list)
+print(a([1, 2]), dict[str, int](a=1))
+print(isinstance(a, type), callable(a))
+print(types.GenericAlias(list, int), types.GenericAlias(dict, (str, int)))
+u = list[int] | None
+print(u, type(u).__name__)
+print(int | list[str])
+print(Optional[list[int]], Union[list[int], dict[str, int]])
+print(get_origin(a), get_args(dict[str, int]), get_origin(list), get_args(list))
+print(List[list[int]])
+for f in (isinstance, issubclass):
+    try:
+        f([], list[int]) if f is isinstance else f(list, list[int])
+    except TypeError as e:
+        print("TypeError", e)
+print(isinstance(3, int | str), isinstance("x", int | str), isinstance(None, int | None), isinstance(2.0, int | str))
+print(issubclass(bool, int | str), issubclass(float, int | str))
+print(isinstance([], List), isinstance(3, List))
+def f(x: list[int], y: dict[str, tuple[int, ...]] = None) -> list[str]: pass
+print(f.__annotations__)
+class L(list[int]): pass
+print(L.__mro__, L.__orig_bases__)
+l = L([1]); l.append(2); print(l)
+class G(typing.Generic[typing.TypeVar("T")]): pass
+T = typing.TypeVar("T")
+K = typing.TypeVar("K")
+class Box(typing.Generic[T]):
+    def __init__(self, v): self.v = v
+class IntBox(Box[int]): pass
+print(IntBox.__mro__, IntBox.__orig_bases__)
+print(Box[int](3).__orig_class__)
+print(list[T], list[T].__parameters__, list[T][int], dict[K, T][int, str])
+try: list[int][str]
+except TypeError as e: print("TypeError", e)
+try: list[1, 2]; print("ok")
+except TypeError as e: print("TypeError", e)
+print(list[int].__class__.__name__)
+try: int[str]
+except TypeError as e: print("TypeError", e)
+import collections
+print(collections.deque[int], collections.OrderedDict[str, int])
+print(types.UnionType, isinstance(int | str, types.UnionType), type(int | str).__name__)
+print(collections.defaultdict[str, int], collections.deque[int]([1]))
+
+
+class Plain:
+    class Inner:
+        pass
+
+
+print(Plain, Plain.Inner, int, collections.OrderedDict, type({}.keys()), memoryview, complex)
+
+
+# module-level __getattr__ (PEP 562)
+mod = types.ModuleType("lazymod")
+exec_ns = mod.__dict__
+exec_ns["__getattr__"] = lambda name: name.upper() if name.startswith("x") else (_ for _ in ()).throw(AttributeError(name))
+print(mod.xyz, hasattr(mod, "abc"))
+
+
+# a base that is replaced through __mro_entries__
+class Maker:
+    def __mro_entries__(self, bases):
+        return (dict,)
+
+
+class FromMaker(Maker()):
+    pass
+
+
+print(FromMaker.__mro__[1], len(FromMaker.__orig_bases__))

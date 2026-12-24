@@ -59,6 +59,11 @@ Equality, hashing and ordering follow one consistent rule: objects that compare 
 
 - Exceptions form the usual hierarchy rooted at `BaseException`. Uncaught exceptions print a traceback with source lines
   and exit with status 1; a `SyntaxError` in the main program exits 3; usage errors of the `cpy2` command exit 2.
+- Tracebacks are real objects: `exc.__traceback__` is a chain of `traceback` nodes (`tb_frame`, `tb_lineno`, `tb_lasti`,
+  `tb_next`, outermost frame first) whose `frame` objects carry `f_code`, `f_globals`, `f_builtins`, `f_locals`, `f_lineno`,
+  `f_lasti` and `f_back`; `types.TracebackType`, `types.FrameType`, `BaseException.with_traceback` and the `traceback`
+  module work on them. A frame object is a snapshot taken when the exception leaves (or is caught in) that frame:
+  `f_locals` is a copy of the variables at that moment and `f_lineno` does not advance afterwards.
 - Running out of memory raises `MemoryError`; exceeding the recursion limit raises `RecursionError`. Neither may crash the process.
 - A crash (SIGSEGV, abort) is always a bug in the runtime.
 
@@ -85,10 +90,9 @@ Every commit MUST: build without warnings (`-Wall -Wextra -Wpedantic -Wshadow -W
 Language and runtime, as of 2.0.0-dev. Items marked (2.0) are planned for the 2.0.0 release; the rest are open.
 
 - Dict views follow the dict but iterating one never raises `RuntimeError` for a size change; `.mapping` is the dict.
-- No `eval`/`exec`; `list[int]` evaluates to the bare class; `memoryview` has one dimension and covers `bytes` and `bytearray` only; no lone surrogates or
+- No `eval`/`exec`; `memoryview` has one dimension and covers `bytes` and `bytearray` only; no lone surrogates or
   `surrogateescape`; `object.__setattr__` is missing.
-- `__del__` follows CPython except that a raising frame's locals are released at the raise (no traceback objects) and
-  only the `__main__` namespace is emptied at exit.
+- `__del__` follows CPython except that only the `__main__` namespace is emptied at exit.
 - Built-in `str` and `int` cannot be subclassed, so `IntEnum`/`IntFlag` members are not `int` instances.
 - Big integers use schoolbook multiplication.
 - Threads run one at a time; there is no `os.fork`; no TLS, so `https` URLs raise `URLError` (2.0).

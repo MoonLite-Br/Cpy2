@@ -282,10 +282,11 @@ Value val_getitem_raw(VM *vm, Value obj, Value key) {
           val_decref(callee);
           return r;
         }
-        /* list[int], dict[str, int]...: annotations only, the subscripted class is the class itself */
+        /* list[int], dict[str, int]...: a types.GenericAlias (lib/_genericalias.cpi, loaded on first use) */
         if (cls == vm->list_class || cls == vm->dict_class || cls == vm->set_class || cls == vm->tuple_class ||
             cls == vm->frozenset_class || cls == vm->type_class) {
-          return val_incref(obj);
+          Value alias = vm_lazy_name(vm, "__generic_alias__");
+          return val_is_err(alias) ? VAL_ERR : vm_call2(vm, alias, obj, key);
         }
         return vm_raise(vm, EXC_TypeError, "type '%s' is not subscriptable", cls->name->data);
       }
