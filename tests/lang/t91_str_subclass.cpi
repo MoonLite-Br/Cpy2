@@ -1,0 +1,39 @@
+class S(str):
+    def shout(self): return self.upper() + "!"
+    def __repr__(self): return "S(" + str.__repr__(self) + ")"
+s = S("abc")
+print(type(s).__name__, s.shout(), s, repr(s), len(s), s == "abc", "abc" == s, hash(s) == hash("abc"))
+print(isinstance(s, str), isinstance(s, S), type(s) is S, s + "d", type(s + "d").__name__, s * 2)
+print({s: 1}["abc"], s[1], s[1:], s.upper(), type(s.upper()).__name__, f"{s}", "%s" % s, str(s), type(str(s)).__name__)
+s.tag = 5
+print(s.tag, s.__dict__)
+class P(str):
+    def __new__(cls, v, extra=0):
+        o = super().__new__(cls, v.strip())
+        o.extra = extra
+        return o
+p = P("  hi  ", 3)
+print(p, p.extra, type(p).__name__, p.__class__.__name__)
+class Q(str):
+    def __str__(self): return "Q!"
+    def __hash__(self): return 99
+    def __eq__(self, o): return True
+q = Q("x")
+print(q, str(q), f"{q}", hash(q), q == 5, "zz" == q)
+class B(bytes):
+    def hexs(self): return self.hex() + "?"
+b = B(b"ab")
+print(type(b).__name__, b.hexs(), b, len(b), b == b"ab", b + b"c", isinstance(b, bytes), b[0])
+class BA(bytearray):
+    def tw(self): return len(self) * 2
+ba = BA(b"xyz"); ba.append(33)
+print(type(ba).__name__, ba.tw(), ba)
+import copy
+print(copy.copy(s) == "abc")
+t = S("a"); t += "b"; print(t, type(t).__name__)
+class Cnt(str):
+    def __add__(self, o): return "plus"
+c = Cnt("a"); c += "b"; print(c)
+print(sorted([S("b"), S("a")]), "x".join([S("p"), S("q")]), S("a,b").split(","))
+class E(str): pass
+print(repr(E("z")), E("z") + "y", E(5), E())

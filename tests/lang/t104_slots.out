@@ -1,0 +1,9 @@
+'A' object has no attribute 'w'
+setattr blocked
+3
+C blocked
+5
+'k' in __slots__ conflicts with class variable
+2 1
+3
+4

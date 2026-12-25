@@ -1,0 +1,36 @@
+STRASSE True False
+straße False True
+strasse False True
+Straße False False
+Straße False False
+STRASSE True False
+İSTANBUL True False
+i̇stanbul False True
+i̇stanbul False True
+İstanbul False False
+İstanbul False False
+i̇STANBUL False False
+ΟΔΟΣ ΣΟΦΙΑΣ A'Σ True False
+οδος σοφιας a'ς False True
+οδοσ σοφιασ a'σ False True
+Οδος Σοφιας A'Σ False False
+Οδος σοφιας a'ς False False
+οδος σοφιας a'ς False True
+THEY'RE 3RD Ǆ FIX True False
+they're 3rd ǆ ﬁx False True
+they're 3rd ǆ fix False True
+They'Re 3Rd ǅ Fix False False
+They're 3rd ǆ ﬁx False False
+THEY'RE 3RD ǅ FIX False False
+TIẾNG VIỆT ĐẶNG True False
+tiếng việt đặng False True
+tiếng việt đặng False True
+Tiếng Việt Đặng False False
+Tiếng việt đặng False False
+tIẾNG vIỆT đặng False False
+[(1, 3), (2, 4)]
+[(1, 2)]
+zip() argument 2 is shorter than argument 1
+zip() argument 2 is longer than argument 1
+zip() argument 3 is shorter than arguments 1-2
+zip() argument 3 is longer than arguments 1-2

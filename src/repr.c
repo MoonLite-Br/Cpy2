@@ -139,6 +139,11 @@ static Value repr_items(VM *vm, Value *items, size_t n, const char *open, const 
       free(b.p);
       return r;
     }
+    if (!buf_room(vm, &b, as_str(r)->len + 8)) {
+      val_decref(r);
+      free(b.p);
+      return VAL_ERR;
+    }
     if (i) buf_cstr(&b, ", ");
     buf_add(&b, as_str(r)->data, as_str(r)->len);
     val_decref(r);
@@ -159,6 +164,12 @@ static Value repr_dict(VM *vm, Dict *d) {
     Value v = val_is_err(k) ? VAL_ERR : val_repr(vm, e->value);
     if (val_is_err(k) || val_is_err(v)) {
       val_decref(k);
+      free(b.p);
+      return VAL_ERR;
+    }
+    if (!buf_room(vm, &b, as_str(k)->len + as_str(v)->len + 8)) {
+      val_decref(k);
+      val_decref(v);
       free(b.p);
       return VAL_ERR;
     }
@@ -192,6 +203,11 @@ static Value repr_set(VM *vm, Dict *d) {
     if (val_is_err(k)) {
       free(b.p);
       return k;
+    }
+    if (!buf_room(vm, &b, as_str(k)->len + 8)) {
+      val_decref(k);
+      free(b.p);
+      return VAL_ERR;
     }
     if (!first) buf_cstr(&b, ", ");
     first = false;
@@ -293,7 +309,17 @@ static Value repr_impl(VM *vm, Value v, bool use_hook) {
 }
 
 Value val_str(VM *vm, Value v) {
-  if (val_is_str(v)) return val_incref(v);
+  if (val_is_str(v)) {
+    if (!v.u.o->has_sub) return val_incref(v);
+    Value sh = sub_hook(vm, v, N_str);  /* str() of a str subclass: its __str__, else a plain copy of the text */
+    if (val_is_err(sh)) return str_new(as_str(v)->data, as_str(v)->len);
+    Value r = vm_call1(vm, sh, v);
+    if (!val_is_err(r) && !val_is_str(r)) {
+      val_decref(r);
+      return vm_raise(vm, EXC_TypeError, "__str__ returned non-string");
+    }
+    return r;
+  }
   if (val_is_obj(v, K_INSTANCE)) {
     bool found;
     Value r = user_str_method(vm, v, N_str, &found);

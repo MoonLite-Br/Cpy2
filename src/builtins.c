@@ -650,7 +650,10 @@ static int class_check(VM *vm, Value cls, const char *fname, const char *hook) {
   if (val_is_obj(cls, K_CLASS)) return 0;
   if (val_is_obj(cls, K_TUPLE)) {
     for (size_t i = 0; i < as_tuple(cls)->n; i++) {
-      if (class_check(vm, as_tuple(cls)->items[i], fname, hook) < 0) return -1;
+      if (!vm_enter_recursive(vm, "")) return -1;
+      int rc = class_check(vm, as_tuple(cls)->items[i], fname, hook);
+      vm_leave_recursive(vm);
+      if (rc < 0) return -1;
     }
     return 0;
   }
@@ -677,7 +680,9 @@ static int meta_check(VM *vm, Value cls, const char *hook, Value arg, bool *hand
 static int isinstance_of(VM *vm, Value x, Value cls) {
   if (val_is_obj(cls, K_TUPLE)) {
     for (size_t i = 0; i < as_tuple(cls)->n; i++) {
+      if (!vm_enter_recursive(vm, "")) return -1;
       int r = isinstance_of(vm, x, as_tuple(cls)->items[i]);
+      vm_leave_recursive(vm);
       if (r != 0) return r;
     }
     return 0;
@@ -697,7 +702,9 @@ static Value b_isinstance(VM *vm, const CallArgs *a) {
 static int issubclass_of(VM *vm, Value c, Value cls) {
   if (val_is_obj(cls, K_TUPLE)) {
     for (size_t i = 0; i < as_tuple(cls)->n; i++) {
+      if (!vm_enter_recursive(vm, "")) return -1;
       int r = issubclass_of(vm, c, as_tuple(cls)->items[i]);
+      vm_leave_recursive(vm);
       if (r != 0) return r;
     }
     return 0;
@@ -978,6 +985,27 @@ static Value b_enumerate(VM *vm, const CallArgs *a) {
   return it;
 }
 
+/* Source i ran out under strict=True: every other source must be exhausted too. */
+static Value zip_strict_end(VM *vm, List *its, size_t i) {
+  size_t k = i;
+  const char *what = "shorter";
+  if (i == 0) {
+    for (k = 1; k < its->n; k++) {
+      Value x = val_next(vm, its->items[k]);
+      if (!val_is_err(x)) {
+        val_decref(x);
+        what = "longer";
+        break;
+      }
+      if (val_is_err(vm->exc)) continue;  /* exhausted, nothing raised */
+      return VAL_ERR;
+    }
+    if (k == its->n) return VAL_ERR;
+  }
+  if (k == 1) return vm_raise(vm, EXC_ValueError, "zip() argument 2 is %s than argument 1", what);
+  return vm_raise(vm, EXC_ValueError, "zip() argument %d is %s than arguments 1-%d", (int)k + 1, what, (int)k);
+}
+
 static Value zip_next(VM *vm, Iter *it) {
   List *its = as_list(it->aux);
   if (its->n == 0) return VAL_ERR;
@@ -986,6 +1014,7 @@ static Value zip_next(VM *vm, Iter *it) {
     Value x = val_next(vm, its->items[i]);
     if (val_is_err(x)) {
       val_decref(t);
+      if (it->stop && val_is_err(vm->exc)) return zip_strict_end(vm, its, i);
       return x;
     }
     as_tuple(t)->items[i] = x;
@@ -994,7 +1023,13 @@ static Value zip_next(VM *vm, Iter *it) {
 }
 
 static Value b_zip(VM *vm, const CallArgs *a) {
-  if (a->nkw) return vm_raise(vm, EXC_TypeError, "zip() takes no keyword arguments");
+  static const char *const allowed[] = {"strict"};
+  if (check_kw(vm, a, "zip", allowed, 1) < 0) return VAL_ERR;
+  int strict = 0;
+  if (a->nkw) {
+    strict = val_truthy(vm, a->kwv[0]);
+    if (strict < 0) return VAL_ERR;
+  }
   Value its = list_new(a->npos);
   for (size_t i = 0; i < a->npos; i++) {
     Value it = val_iter(vm, a->pos[i]);
@@ -1005,24 +1040,27 @@ static Value b_zip(VM *vm, const CallArgs *a) {
     list_append(as_list(its), it);
   }
   Value r = iter_new(zip_next, VAL_NONE, its);
+  ((Iter *)r.u.o)->stop = strict;
   val_decref(its);
   return r;
 }
 
 static Value map_next(VM *vm, Iter *it) {
   List *its = as_list(it->aux);
-  Value argv[8];
+  Value small[8];
   size_t n = its->n;
-  if (n > 8) return vm_raise(vm, EXC_TypeError, "map() supports at most 8 iterables");
+  Value *argv = n <= 8 ? small : xmalloc(n * sizeof *argv);
   for (size_t i = 0; i < n; i++) {
     argv[i] = val_next(vm, its->items[i]);
     if (val_is_err(argv[i])) {
       for (size_t k = 0; k < i; k++) val_decref(argv[k]);
+      if (argv != small) free(argv);
       return VAL_ERR;
     }
   }
   Value r = vm_call(vm, it->src, argv, n, NULL, NULL, 0);
   for (size_t i = 0; i < n; i++) val_decref(argv[i]);
+  if (argv != small) free(argv);
   return r;
 }
 

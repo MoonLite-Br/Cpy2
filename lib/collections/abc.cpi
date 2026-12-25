@@ -500,7 +500,7 @@ class Mapping(Collection):
 
 
 class MappingView(Sized):
-    __slots__ = ()
+    __slots__ = ("_mapping",)
 
     def __init__(self, mapping):
         self._mapping = mapping

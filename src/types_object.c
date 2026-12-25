@@ -30,6 +30,11 @@ static Value o_str(VM *vm, const CallArgs *a) {
 static Value o_eq(VM *vm, const CallArgs *a) {
   if (a->npos != 2) return vm_raise(vm, EXC_TypeError, "__eq__() takes exactly one argument");
   bool same = a->pos[0].tag == V_OBJ && a->pos[1].tag == V_OBJ && a->pos[0].u.o == a->pos[1].u.o;
+  if (val_is_str(a->pos[0]) && val_is_str(a->pos[1])) same = str_eq(as_str(a->pos[0]), as_str(a->pos[1]));
+  if (val_is_obj(a->pos[0], K_BYTES) && val_is_obj(a->pos[1], K_BYTES)) {
+    Bytes *x = as_bytes(a->pos[0]), *y = as_bytes(a->pos[1]);
+    same = x->len == y->len && memcmp(x->data, y->data, x->len) == 0;
+  }
   return same ? val_bool(true) : val_incref(vm->not_implemented);
 }
 
@@ -45,6 +50,8 @@ static Value o_ne(VM *vm, const CallArgs *a) {
 
 static Value o_hash(VM *vm, const CallArgs *a) {
   if (a->npos != 1) return vm_raise(vm, EXC_TypeError, "__hash__() takes no arguments");
+  if (val_is_str(a->pos[0])) return val_int(str_hash(as_str(a->pos[0])));
+  if (val_is_obj(a->pos[0], K_BYTES)) return val_int(bytes_hash(as_bytes(a->pos[0])));
   return val_int((int64_t)((uintptr_t)a->pos[0].u.o >> 4));
 }
 

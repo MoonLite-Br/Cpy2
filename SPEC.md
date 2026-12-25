@@ -46,14 +46,15 @@ Equality, hashing and ordering follow one consistent rule: objects that compare 
 4. Generators and coroutines are frames that can be suspended and resumed; they need no separate stack.
 5. Memory: reference counting plus a cycle collector that is part of the object model from the first commit. Finalizers run
    at most once.
-6. Threads are real OS threads under a global interpreter lock. `asyncio` runs on the same VM.
+6. There are no threads yet: `threading` is a single-threaded stand-in (`Thread.start()` raises `RuntimeError`). The
+   planned model is OS threads under a global interpreter lock. `asyncio` runs on the VM.
 
 ## 5. Modules and packages
 
-- `import name` searches, in order: the importing script's directory, `cpi_modules/`, `CPY_PATH`, the standard library.
+- `import name` searches, in order: the importing script's directory, `cpi_modules/`, `CPY2PATH`, the standard library.
 - Only `.cpi` files and packages (directories with `__init__.cpi`) are modules. If a `.py` file would have matched, the
   `ModuleNotFoundError` message names it and suggests renaming.
-- Packages are managed by `cpm` with a `cpi.json` manifest, a lock file (`cpi.lock`) and sha256-verified downloads.
+- Planned, not written yet: packages are managed by `cpm` with a `cpi.json` manifest, a lock file (`cpi.lock`) and sha256-verified downloads.
 
 ## 6. Errors
 
@@ -65,6 +66,9 @@ Equality, hashing and ordering follow one consistent rule: objects that compare 
   module work on them. A frame object is a snapshot taken when the exception leaves (or is caught in) that frame:
   `f_locals` is a copy of the variables at that moment and `f_lineno` does not advance afterwards.
 - Running out of memory raises `MemoryError`; exceeding the recursion limit raises `RecursionError`. Neither may crash the process.
+  Allocations whose size the program chooses fail cleanly. When memory runs out little by little, spare blocks (32 MiB)
+  give the handler room; a single internal allocation larger than the spares that has no size check can still abort, and
+  an operating system that overcommits (Linux, Android by default) may kill the process without reporting a failure.
 - A crash (SIGSEGV, abort) is always a bug in the runtime.
 
 ## 7. Standard library policy
@@ -93,9 +97,13 @@ Language and runtime, as of 2.0.0-dev. Items marked (2.0) are planned for the 2.
 - No `eval`/`exec`; `memoryview` has one dimension and covers `bytes` and `bytearray` only; no lone surrogates or
   `surrogateescape`; `object.__setattr__` is missing.
 - `__del__` follows CPython except that only the `__main__` namespace is emptied at exit.
-- Built-in `str` and `int` cannot be subclassed, so `IntEnum`/`IntFlag` members are not `int` instances.
+- Built-in `int` and `float` cannot be subclassed, so `IntEnum`/`IntFlag` members are not `int` instances. (`str`, `bytes`
+  and `bytearray` can: such objects carry a `Sub` block in front of the object, as the list/tuple/dict/set subclasses do.)
 - Big integers use schoolbook multiplication.
-- Threads run one at a time; there is no `os.fork`; no TLS, so `https` URLs raise `URLError` (2.0).
+- `__slots__` only rejects undeclared attributes: instances still have a `__dict__`, no memory is saved and there are no
+  member descriptors on the class.
+- C recursion over user data (comparison, hashing, nested iterators) stops with `RecursionError` at 2500 levels.
+- No threads; there is no `os.fork`; no TLS, so `https` URLs raise `URLError` (2.0).
 - The cycle collector does not reach cycles that pass through a suspended generator frame.
 - The parser stops at the first syntax error (multi-error recovery needs the parser refactor of phase 7).
 - `match`: a sequence subject is copied to a list before its items are matched, and mapping-key expressions are
@@ -112,5 +120,5 @@ Language and runtime, as of 2.0.0-dev. Items marked (2.0) are planned for the 2.
 | Memory | refcount + built-in cycle collector | keeps deterministic destruction and the FFI model |
 | Exceptions | VM handler tables | no `setjmp`, no `-Wclobbered` |
 | `str` / `bytes` | UTF-8 `str` with code-point index, real `bytes` | no latin-1 bridge at the native boundary |
-| Concurrency | OS threads with a GIL; `asyncio` on the same VM | correctness first |
+| Concurrency (planned) | OS threads with a GIL; `asyncio` on the same VM | correctness first |
 | Platforms | Linux x86_64 and arm64, Android/Termux arm64 required; macOS best effort; Windows after 2.0 | matches CI and the author's devices |

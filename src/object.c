@@ -15,28 +15,80 @@ static void oom(void) {
   abort();
 }
 
+/* Running out of memory. A few spare blocks are held back. When the system refuses an allocation one block is given
+   back, the allocation is retried, and MemoryError is raised at the next safe point (vm_safe_point, val_next).
+   Allocations whose size the program chooses are tried first with mem_check. The process aborts only when the spares
+   are used up, or a single internal allocation is larger than they are. */
+#define SPARE_BLOCKS 4
+#define SPARE_SIZE ((size_t)8 << 20)
+static void *spare[SPARE_BLOCKS];
+bool mem_low;
+
+bool mem_refill(void) {
+  bool full = true;
+  for (int i = 0; i < SPARE_BLOCKS; i++) {
+    if (!spare[i]) spare[i] = malloc(SPARE_SIZE);
+    if (!spare[i]) full = false;
+  }
+  return full;
+}
+
+static void mem_pressure(void) {
+  mem_low = true;
+  gc_pending = true;
+}
+
+static bool give_back_spare(void) {
+  for (int i = 0; i < SPARE_BLOCKS; i++) {
+    if (spare[i]) {
+      free(spare[i]);
+      spare[i] = NULL;
+      mem_pressure();
+      return true;
+    }
+  }
+  return false;
+}
+
 void *xmalloc(size_t n) {
-  void *p = malloc(n ? n : 1);
-  if (!p) oom();
+  void *p;
+  while (!(p = malloc(n ? n : 1))) {
+    if (!give_back_spare()) oom();
+  }
   return p;
 }
 
 void *xcalloc(size_t n) {
-  void *p = calloc(1, n ? n : 1);
-  if (!p) oom();
+  void *p;
+  while (!(p = calloc(1, n ? n : 1))) {
+    if (!give_back_spare()) oom();
+  }
   return p;
 }
 
 void *xrealloc(void *p, size_t n) {
-  void *q = realloc(p, n ? n : 1);
-  if (!q) oom();
+  void *q;
+  while (!(q = realloc(p, n ? n : 1))) {
+    if (!give_back_spare()) oom();
+  }
   return q;
+}
+
+bool mem_check(VM *vm, size_t bytes) {
+  if (bytes < ((size_t)64 << 10)) return true;
+  void *volatile p = malloc(bytes);  /* volatile: the compiler must not drop the malloc/free pair */
+  if (p) {
+    free(p);
+    return true;
+  }
+  vm_raise(vm, EXC_MemoryError, "out of memory");
+  return false;
 }
 
 /* ---- cycle collector registry ---- */
 
 /* Circular list of every live container; gc.c walks it. */
-static GcObj gc_head = {{0, K_TUPLE, 0, 0, 0}, &gc_head, &gc_head, 0};
+static GcObj gc_head = {{0, K_TUPLE, 0, 0, 0, 0}, &gc_head, &gc_head, 0};
 
 GcObj *gc_head_ptr(void) { return &gc_head; }
 
@@ -110,6 +162,8 @@ static void free_code(Code *c) {
 Sub *obj_sub(Value v) {
   if (v.tag != V_OBJ) return NULL;
   switch (v.u.o->kind) {
+    case K_STR: case K_BYTES: case K_BYTEARRAY:
+      return v.u.o->has_sub ? (Sub *)((char *)v.u.o - sizeof(Sub)) : NULL;
     case K_TUPLE: return &((Tuple *)v.u.o)->sub;
     case K_LIST: return &((List *)v.u.o)->sub;
     case K_DICT: case K_SET: return &((Dict *)v.u.o)->sub;
@@ -253,7 +307,7 @@ static void obj_free_now(Obj *o) {
       val_decref(((Iter *)o)->aux);
       break;
   }
-  free(o);
+  free(o->has_sub ? (void *)((char *)o - sizeof(Sub)) : (void *)o);
 }
 
 /* Releasing a long chain (nested lists, a traceback grown by raising one exception again and again) would recurse once
@@ -312,6 +366,41 @@ Value str_new(const char *data, size_t len) {
   s->nchars = utf8_count(data, len, &ascii);
   s->ascii = ascii ? 1 : 0;
   return val_obj(s);
+}
+
+/* str, bytes and bytearray objects of a user subclass carry their Sub block in front of the object, so that every
+ * native that reads a Str or Bytes keeps working on them unchanged. */
+Value obj_as_subclass(Value v, Class *cls) {
+  if (v.tag != V_OBJ) return v;
+  ObjKind k = v.u.o->kind;
+  if (k != K_STR && k != K_BYTES && k != K_BYTEARRAY) return v;
+  Sub *old = obj_sub(v);
+  if (old && old->cls == cls) return v;
+  size_t size = k == K_STR ? sizeof(Str) + ((Str *)v.u.o)->len + 1 : sizeof(Bytes);
+  char *block = xcalloc(sizeof(Sub) + size);
+  Obj *o = (Obj *)(block + sizeof(Sub));
+  memcpy(o, v.u.o, size);
+  o->rc = 1;
+  o->gc_tracked = 0;
+  o->weak = 0;
+  o->finalized = 0;
+  o->has_sub = 1;
+  if (k != K_STR) {
+    Bytes *src = (Bytes *)v.u.o, *dst = (Bytes *)o;
+    dst->data = xcalloc(src->len + 1);
+    memcpy(dst->data, src->data, src->len);
+    dst->cap = src->len;
+  } else {
+    ((Str *)o)->grown = 0;
+  }
+  ((Sub *)block)->cls = (Class *)val_incref(val_obj(cls)).u.o;
+  val_decref(v);
+  return val_obj(o);
+}
+
+Value new_for_class(const CallArgs *a, Value r, Class *base) {
+  if (val_is_err(r) || a->npos < 1 || !val_is_obj(a->pos[0], K_CLASS) || (Class *)a->pos[0].u.o == base) return r;
+  return obj_as_subclass(r, (Class *)a->pos[0].u.o);
 }
 
 /* Capacity (bytes of text) of a grown string: doubling keeps repeated appends linear even where realloc must copy. */
@@ -407,7 +496,13 @@ Value list_new(size_t capacity) {
 int list_append(List *l, Value v) {
   if (l->n == l->cap) {
     size_t cap = l->cap ? l->cap * 2 : 4;
-    l->items = xrealloc(l->items, cap * sizeof(Value));
+    Value *items = realloc(l->items, cap * sizeof(Value));
+    if (!items) {  /* no room to double: grow a little and report the shortage */
+      mem_pressure();
+      cap = l->cap + l->cap / 16 + 16;
+      items = xrealloc(l->items, cap * sizeof(Value));
+    }
+    l->items = items;
     l->cap = cap;
   }
   l->items[l->n++] = v;

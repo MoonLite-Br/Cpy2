@@ -46,8 +46,19 @@ def _is_descriptor(obj):
         hasattr(obj, '__get__') or hasattr(obj, '__set__') or hasattr(obj, '__delete__')
 
 
+def _data_mixin(cls):
+    for b in cls.__mro__:
+        if b is str or b is bytes:
+            return b
+    return None
+
+
 def _make_member(cls, name, value, args):
-    m = object.__new__(cls)
+    data = _data_mixin(cls)
+    if data is not None and isinstance(value, data):
+        m = data.__new__(cls, value)
+    else:
+        m = object.__new__(cls)
     m._name_ = name
     m._value_ = value
     m._args_ = args
@@ -87,6 +98,14 @@ class EnumType(type):
             body.pop(key, None)
         new_ns = body
         cls = type.__new__(mcs, name, bases, new_ns, **kw)
+        if _data_mixin(cls) is not None:
+            for dname in ('__repr__', '__str__', '__format__', '__reduce_ex__'):
+                if dname not in ns and getattr(cls, dname) in (getattr(_data_mixin(cls), dname, None), getattr(object, dname, None)):
+                    if dname in ('__str__', '__format__') and issubclass(cls, ReprEnum):
+                        continue
+                    type.__setattr__(cls, dname, Enum.__dict__[dname])
+            if not any('__new__' in b.__dict__ for b in cls.__mro__ if isinstance(b, EnumType) and b is not Enum):
+                type.__setattr__(cls, '__new__', staticmethod(Enum.__new__))
         cls._member_names_ = []
         cls._member_map_ = {}
         cls._value2member_map_ = {}
@@ -368,7 +387,7 @@ def _val(x):
     return x._value_ if isinstance(x, Enum) else x
 
 
-class StrEnum(ReprEnum):
+class StrEnum(str, ReprEnum):
     def __new__(cls, *values):
         if len(values) != 1 or not isinstance(values[0], str):
             raise TypeError('%r is not a string' % (values[0] if values else None,))
@@ -378,43 +397,8 @@ class StrEnum(ReprEnum):
     def _generate_next_value_(name, start, count, last_values):
         return name.lower()
 
-    def __str__(self):
-        return self._value_
-
-    def __format__(self, spec):
-        return format(self._value_, spec)
-
-    def __hash__(self):
-        return hash(self._value_)
-
-    def __eq__(self, other):
-        if isinstance(other, Enum):
-            return self is other
-        return self._value_ == other
-
-    def __ne__(self, other):
-        return not self.__eq__(other)
-
-    def __lt__(self, o): return self._value_ < _val(o)
-    def __le__(self, o): return self._value_ <= _val(o)
-    def __gt__(self, o): return self._value_ > _val(o)
-    def __ge__(self, o): return self._value_ >= _val(o)
-    def __add__(self, o): return self._value_ + _val(o)
-    def __radd__(self, o): return _val(o) + self._value_
-    def __len__(self): return len(self._value_)
-    def __contains__(self, x): return x in self._value_
-    def __getitem__(self, i): return self._value_[i]
-    def __iter__(self): return iter(self._value_)
-
-    def upper(self): return self._value_.upper()
-    def lower(self): return self._value_.lower()
-    def split(self, *a): return self._value_.split(*a)
-    def startswith(self, *a): return self._value_.startswith(*a)
-    def endswith(self, *a): return self._value_.endswith(*a)
-    def replace(self, *a): return self._value_.replace(*a)
-    def strip(self, *a): return self._value_.strip(*a)
-    def join(self, it): return self._value_.join(it)
-    def encode(self, *a, **k): return self._value_.encode(*a, **k)
+    __str__ = str.__str__
+    __format__ = str.__format__
 
 
 class Flag(Enum):

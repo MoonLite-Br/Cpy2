@@ -4,6 +4,7 @@
 
 #include "types.h"
 #include "vm.h"
+#include "vm_internal.h"
 
 /* ---- string helpers (code-point indexing over UTF-8) ---- */
 
@@ -595,7 +596,16 @@ Value val_iter_raw(VM *vm, Value v) {
 }
 
 Value val_next(VM *vm, Value it) {
-  if (val_is_obj(it, K_ITER)) return ((Iter *)it.u.o)->next(vm, (Iter *)it.u.o);
+  if (val_is_obj(it, K_ITER)) {  /* adapters such as map(map(...)) recurse in C */
+    if (mem_low) {  /* loops in C (list(range(...)), join, extend) have no other safe point */
+      mem_low = false;
+      return vm_raise(vm, EXC_MemoryError, "out of memory");
+    }
+    if (!vm_enter_recursive(vm, " while iterating")) return VAL_ERR;
+    Value r = ((Iter *)it.u.o)->next(vm, (Iter *)it.u.o);
+    vm_leave_recursive(vm);
+    return r;
+  }
   if (val_is_obj(it, K_INSTANCE)) {
     Value m = class_lookup(((Instance *)it.u.o)->cls, vm->names[N_next]);
     if (!val_is_err(m)) {
@@ -703,9 +713,19 @@ int val_contains_raw(VM *vm, Value c, Value item) {
 /* ---- bulk helpers ---- */
 
 int list_extend(VM *vm, List *out, Value src) {
-  if (val_is_obj(src, K_LIST) || val_is_obj(src, K_TUPLE)) {
+  Sub *sb = obj_sub(src);
+  if ((val_is_obj(src, K_LIST) || val_is_obj(src, K_TUPLE)) && !(sb && !val_is_err(sub_hook(vm, src, N_iter)))) {
     bool is_list = src.u.o->kind == K_LIST;
     size_t n = is_list ? as_list(src)->n : as_tuple(src)->n;
+    if (n > out->cap - out->n && n > (1 << 16)) {  /* a big block: grow once, or report the shortage */
+      Value *grown = realloc(out->items, (out->n + n) * sizeof(Value));
+      if (!grown) {
+        vm_raise(vm, EXC_MemoryError, "out of memory");
+        return -1;
+      }
+      out->items = grown;
+      out->cap = out->n + n;
+    }
     for (size_t i = 0; i < n; i++) {
       Value *items = is_list ? as_list(src)->items : as_tuple(src)->items;
       list_append(out, val_incref(items[i]));

@@ -301,6 +301,7 @@ static void print_exc(VM *vm, FILE *out, bool color, Value exc, int depth) {
 }
 
 void vm_print_traceback(VM *vm, FILE *out) {
+  if (out == stderr) fflush(stdout);  /* keep what print() wrote ahead of the traceback */
   bool color = isatty(fileno(out));
   if (val_is_err(vm->exc)) {
     fprintf(out, "%sUnknown error%s\n", color ? "\x1b[1;31m" : "", color ? "\x1b[0m" : "");

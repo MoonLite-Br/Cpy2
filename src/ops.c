@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "bigint.h"
+#include "vm_internal.h"
 #include "types.h"
 #include "vm.h"
 
@@ -79,8 +80,15 @@ int val_as_index(VM *vm, Value v, int64_t *out) {
 /* Calls a special method defined by a user class; V_ERR + *found = false when the class has none. */
 static Value call_special(VM *vm, Value self, Str *name, Value *args, size_t nargs, bool *found) {
   *found = false;
-  if (!val_is_obj(self, K_INSTANCE)) return VAL_ERR;
-  Value m = class_lookup(((Instance *)self.u.o)->cls, name);
+  Value m;
+  if (val_is_obj(self, K_INSTANCE)) {
+    m = class_lookup(((Instance *)self.u.o)->cls, name);
+  } else {
+    Sub *sb = obj_sub(self);  /* an instance of a user subclass of a built-in type: only Python-defined methods count */
+    if (!sb || !sb->cls) return VAL_ERR;
+    m = class_lookup(sb->cls, name);
+    if (!val_is_obj(m, K_FUNC)) return VAL_ERR;
+  }
   if (val_is_err(m)) return VAL_ERR;
   *found = true;
   Value argv[3];
@@ -177,7 +185,19 @@ static bool cmp_result(int c, CmpOp op) {
   }
 }
 
+static bool dict_equal_items(VM *vm, Dict *a, Dict *b, bool *err);
+
 static bool dict_equal(VM *vm, Dict *a, Dict *b, bool *err) {
+  if (!vm_enter_recursive(vm, " in comparison")) {
+    *err = true;
+    return false;
+  }
+  bool r = dict_equal_items(vm, a, b, err);
+  vm_leave_recursive(vm);
+  return r;
+}
+
+static bool dict_equal_items(VM *vm, Dict *a, Dict *b, bool *err) {
   *err = false;
   if (a->used != b->used) return false;
   for (size_t i = 0; i < a->nentries; i++) {
@@ -266,8 +286,17 @@ static int compare_builtin(VM *vm, Value a, Value b, CmpOp op) {
   return -2;
 }
 
-/* Compares lists/tuples element by element (equality first, then the first differing pair). */
+static int seq_compare_items(VM *vm, Value *a, size_t na, Value *b, size_t nb, CmpOp op);
+
 static int seq_compare(VM *vm, Value *a, size_t na, Value *b, size_t nb, CmpOp op) {
+  if (!vm_enter_recursive(vm, " in comparison")) return -1;
+  int r = seq_compare_items(vm, a, na, b, nb, op);
+  vm_leave_recursive(vm);
+  return r;
+}
+
+/* Compares lists/tuples element by element (equality first, then the first differing pair). */
+static int seq_compare_items(VM *vm, Value *a, size_t na, Value *b, size_t nb, CmpOp op) {
   size_t n = na < nb ? na : nb;
   size_t i = 0;
   for (; i < n; i++) {
@@ -410,15 +439,21 @@ int val_hash(VM *vm, Value v, int64_t *out) {
     default: break;
   }
   switch (v.u.o->kind) {
-    case K_STR:
+    case K_STR: {
+      Value hk = v.u.o->has_sub ? sub_hook(vm, v, N_hash) : VAL_ERR;
+      if (!val_is_err(hk)) return hash_from_method(vm, hk, v, out);
       *out = str_hash(as_str(v));
       return 0;
+    }
     case K_BIGINT:
       *out = big_hash(v);
       return 0;
-    case K_BYTES:
+    case K_BYTES: {
+      Value hk = v.u.o->has_sub ? sub_hook(vm, v, N_hash) : VAL_ERR;
+      if (!val_is_err(hk)) return hash_from_method(vm, hk, v, out);
       *out = bytes_hash(as_bytes(v));
       return 0;
+    }
     case K_BYTEARRAY:
       vm_raise(vm, EXC_TypeError, "unhashable type: 'bytearray'");
       return -1;
@@ -428,7 +463,10 @@ int val_hash(VM *vm, Value v, int64_t *out) {
       uint64_t h = 0x345678;
       for (size_t i = 0; i < as_tuple(v)->n; i++) {
         int64_t eh;
-        if (val_hash(vm, as_tuple(v)->items[i], &eh) < 0) return -1;
+        if (!vm_enter_recursive(vm, " while hashing")) return -1;
+        int rc = val_hash(vm, as_tuple(v)->items[i], &eh);
+        vm_leave_recursive(vm);
+        if (rc < 0) return -1;
         h = (h ^ (uint64_t)eh) * 1000003ULL;
       }
       *out = (int64_t)h == -1 ? -2 : (int64_t)h;
@@ -597,6 +635,7 @@ static Value repeat_seq(VM *vm, Value seq, int64_t n) {
   if (val_is_str(seq)) {
     Str *s = as_str(seq);
     if (s->len != 0 && (uint64_t)n > ((uint64_t)1 << 40) / s->len) return vm_raise(vm, EXC_MemoryError, "repeated string is too long");
+    if (!mem_check(vm, 2 * s->len * (size_t)n)) return VAL_ERR;
     char *buf = xmalloc(s->len * (size_t)n + 1);
     for (int64_t i = 0; i < n; i++) memcpy(buf + s->len * (size_t)i, s->data, s->len);
     Value r = str_new(buf, s->len * (size_t)n);
@@ -615,6 +654,7 @@ static Value repeat_seq(VM *vm, Value seq, int64_t n) {
   }
   if (cnt != 0 && (uint64_t)n > ((uint64_t)1 << 32) / cnt) return vm_raise(vm, EXC_MemoryError, "repeated sequence is too long");
   size_t total = cnt * (size_t)n;
+  if (!mem_check(vm, total * sizeof(Value))) return VAL_ERR;
   Value out = is_list ? list_new(total) : tuple_new(total);
   for (size_t i = 0; i < total; i++) {
     Value item = val_incref(items[i % cnt]);
@@ -624,9 +664,10 @@ static Value repeat_seq(VM *vm, Value seq, int64_t n) {
   return out;
 }
 
-static Value concat_seq(Value a, Value b) {
+static Value concat_seq(VM *vm, Value a, Value b) {
   if (val_is_str(a)) {
     Str *x = as_str(a), *y = as_str(b);
+    if (!mem_check(vm, 2 * (x->len + y->len))) return VAL_ERR;
     char *buf = xmalloc(x->len + y->len + 1);
     memcpy(buf, x->data, x->len);
     memcpy(buf + x->len, y->data, y->len);
@@ -636,12 +677,14 @@ static Value concat_seq(Value a, Value b) {
   }
   if (val_is_obj(a, K_LIST)) {
     List *x = as_list(a), *y = as_list(b);
+    if (!mem_check(vm, (x->n + y->n) * sizeof(Value))) return VAL_ERR;
     Value out = list_new(x->n + y->n);
     for (size_t i = 0; i < x->n; i++) list_append(as_list(out), val_incref(x->items[i]));
     for (size_t i = 0; i < y->n; i++) list_append(as_list(out), val_incref(y->items[i]));
     return out;
   }
   Tuple *x = as_tuple(a), *y = as_tuple(b);
+  if (!mem_check(vm, (x->n + y->n) * sizeof(Value))) return VAL_ERR;
   Value out = tuple_new(x->n + y->n);
   for (size_t i = 0; i < x->n; i++) as_tuple(out)->items[i] = val_incref(x->items[i]);
   for (size_t i = 0; i < y->n; i++) as_tuple(out)->items[x->n + i] = val_incref(y->items[i]);
@@ -687,13 +730,13 @@ static Value builtin_binop(VM *vm, BinOp op, Value a, Value b, bool *handled) {
     Value ca = vm_is_memoryview(vm, a) ? vm_memoryview_bytes(vm, a) : val_incref(a);
     Value cb = val_is_err(ca) ? ca : vm_is_memoryview(vm, b) ? vm_memoryview_bytes(vm, b) : val_incref(b);
     Value r = VAL_ERR;
-    if (!val_is_err(ca) && !val_is_err(cb)) r = bytes_concat(ca, cb);
+    if (!val_is_err(ca) && !val_is_err(cb)) r = bytes_concat(vm, ca, cb);
     if (!val_is_err(ca)) val_decref(ca);
     if (!val_is_err(cb)) val_decref(cb);
     return r;
   }
   if (op == B_ADD && (val_is_bytes_like(a) || val_is_bytes_like(b))) {
-    if (val_is_bytes_like(a) && val_is_bytes_like(b)) return bytes_concat(a, b);
+    if (val_is_bytes_like(a) && val_is_bytes_like(b)) return bytes_concat(vm, a, b);
     if (val_is_bytes_like(a)) return vm_raise(vm, EXC_TypeError, "can't concat %s to %s", val_type_name(vm, b), val_type_name(vm, a));
   }
   if (op == B_MUL && ((val_is_bytes_like(a) && (b.tag == V_INT || b.tag == V_BOOL)) ||
@@ -702,7 +745,7 @@ static Value builtin_binop(VM *vm, BinOp op, Value a, Value b, bool *handled) {
   }
   if (a.tag == V_OBJ && b.tag == V_OBJ && a.u.o->kind == b.u.o->kind && op == B_ADD &&
       (a.u.o->kind == K_STR || a.u.o->kind == K_LIST || a.u.o->kind == K_TUPLE)) {
-    return concat_seq(a, b);
+    return concat_seq(vm, a, b);
   }
   if (op == B_MUL) {
     if (a.tag == V_OBJ && (b.tag == V_INT || b.tag == V_BOOL) &&
@@ -736,12 +779,33 @@ static Value builtin_binop(VM *vm, BinOp op, Value a, Value b, bool *handled) {
   return VAL_ERR;
 }
 
+/* The user-defined method of a subclass of a built-in type wins over the built-in operation. Returns true with *out set
+ * (possibly V_ERR) when a method produced a result. */
+static bool user_binop(VM *vm, BinOp op, Value a, Value b, bool inplace, Value *out) {
+  bool found;
+  Value r;
+  if (inplace) {
+    r = call_special(vm, a, vm->ibinop_names[op], &b, 1, &found);
+    if (found && (val_is_err(r) || r.tag != V_OBJ || r.u.o != vm->not_implemented.u.o)) return *out = r, true;
+    if (found) val_decref(r);
+  }
+  r = call_special(vm, a, vm->binop_names[op], &b, 1, &found);
+  if (found && (val_is_err(r) || r.tag != V_OBJ || r.u.o != vm->not_implemented.u.o)) return *out = r, true;
+  if (found) val_decref(r);
+  r = call_special(vm, b, vm->rbinop_names[op], &a, 1, &found);
+  if (found && (val_is_err(r) || r.tag != V_OBJ || r.u.o != vm->not_implemented.u.o)) return *out = r, true;
+  if (found) val_decref(r);
+  return false;
+}
+
 Value val_binop(VM *vm, BinOp op, Value a, Value b, bool inplace) {
   bool handled;
-  if (inplace && val_is_obj(a, K_LIST) && op == B_ADD && val_is_obj(b, K_LIST)) {
-    List *x = as_list(a), *y = as_list(b);
-    size_t n = y->n;  /* y may be x */
-    for (size_t i = 0; i < n; i++) list_append(x, val_incref(y->items[i]));
+  if (obj_sub(a) || obj_sub(b)) {
+    Value ur;
+    if (user_binop(vm, op, a, b, inplace, &ur)) return ur;
+  }
+  if (inplace && val_is_obj(a, K_LIST) && op == B_ADD) {
+    if (list_extend(vm, as_list(a), b) < 0) return VAL_ERR;
     return val_incref(a);
   }
   if (inplace && val_is_obj(a, K_LIST) && op == B_MUL && (b.tag == V_INT || b.tag == V_BOOL)) {
@@ -825,7 +889,7 @@ Value val_unop(VM *vm, UnOp op, Value a) {
   if (a.tag == V_FLOAT) {
     if (op == U_NEG) return val_float(-a.u.d);
     if (op == U_POS) return val_float(a.u.d);
-  } else if (val_is_obj(a, K_INSTANCE)) {
+  } else if (val_is_obj(a, K_INSTANCE) || obj_sub(a)) {
     bool found;
     NameId id = op == U_NEG ? N_neg : (op == U_POS ? N_pos : N_invert);
     Value r = call_special(vm, a, vm->names[id], NULL, 0, &found);

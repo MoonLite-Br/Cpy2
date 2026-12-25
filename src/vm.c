@@ -26,6 +26,7 @@ static void define_builtin_name(VM *vm, const char *name, Value v) {
 }
 
 VM *vm_new(void) {
+  mem_refill();
   VM *vm = xcalloc(sizeof *vm);
   vm->exc = VAL_ERR;
   vm->handled = VAL_NONE;
@@ -254,7 +255,11 @@ Value vm_raise_obj(VM *vm, Value exc) {
 bool vm_exc_matches(VM *vm, Value exc, Value cls) {
   if (val_is_obj(cls, K_TUPLE)) {
     for (size_t i = 0; i < as_tuple(cls)->n; i++) {
-      if (vm_exc_matches(vm, exc, as_tuple(cls)->items[i])) return true;
+      if (vm->cdepth >= VM_CDEPTH_MAX) return false;  /* absurdly nested: the original exception keeps propagating */
+      vm->cdepth++;
+      bool m = vm_exc_matches(vm, exc, as_tuple(cls)->items[i]);
+      vm->cdepth--;
+      if (m) return true;
     }
     return false;
   }
@@ -429,7 +434,7 @@ static bool bool_of(VM *vm, Value v, int *out) {
  * so the string is owned only by the stack, then append in place.  Returns true with the result in sp[-2]. */
 static bool str_concat_in_place(Frame *f, Code *co, Value *slots, Value *sp, uint32_t next) {
   Value a = sp[-2], b = sp[-1];
-  if (!val_is_obj(a, K_STR) || !val_is_obj(b, K_STR) || a.u.o == b.u.o) return false;
+  if (!val_is_obj(a, K_STR) || !val_is_obj(b, K_STR) || a.u.o == b.u.o || a.u.o->has_sub || b.u.o->has_sub) return false;
   uint32_t narg = INSTR_ARG(next);
   if (a.u.o->rc == 2) {
     switch (INSTR_OP(next)) {
@@ -451,6 +456,20 @@ static bool str_concat_in_place(Frame *f, Code *co, Value *slots, Value *sp, uin
   if (a.u.o->rc != 1) return false;
   str_append_owned(&sp[-2], as_str(b));
   return true;
+}
+
+/* Work that waits for a safe point: cycle collection and reporting a failed allocation. */
+static int vm_safe_point(VM *vm) {
+  gc_collect();
+  bool full = mem_refill();
+  if (mem_low) {
+    mem_low = false;
+    if (!full) {
+      vm_raise(vm, EXC_MemoryError, "out of memory");
+      return -1;
+    }
+  }
+  return 0;
 }
 
 Value vm_run(VM *vm, Frame *entry) {
@@ -821,7 +840,7 @@ Value vm_run(VM *vm, Frame *entry) {
           default: r = val_incref(v); break;
         }
         if (val_is_err(r)) FAIL();
-        if (!(val_is_str(r) && (!spec || spec->len == 0))) {
+        if (!(val_is_str(r) && !r.u.o->has_sub && (!spec || spec->len == 0))) {
           Value formatted = val_format(vm, r, spec);
           val_decref(r);
           if (val_is_err(formatted)) FAIL();
@@ -962,7 +981,7 @@ Value vm_run(VM *vm, Frame *entry) {
       }
       case OP_FOR_ITER: {
         if (signal_pending_flag && signal_dispatch(vm) < 0) FAIL();
-        if (gc_pending) gc_collect();
+        if (gc_pending && vm_safe_point(vm) < 0) FAIL();
         Value v = val_next(vm, TOP());
         if (val_is_err(v)) {
           if (!val_is_err(vm->exc)) FAIL();
@@ -975,7 +994,7 @@ Value vm_run(VM *vm, Frame *entry) {
       }
       case OP_JUMP:
         if (signal_pending_flag && signal_dispatch(vm) < 0) FAIL();
-        if (gc_pending) gc_collect();
+        if (gc_pending && vm_safe_point(vm) < 0) FAIL();
         pc = arg;
         break;
       case OP_POP_JUMP_IF_FALSE: case OP_POP_JUMP_IF_TRUE: {
@@ -1020,7 +1039,7 @@ Value vm_run(VM *vm, Frame *entry) {
       }
       case OP_CALL: case OP_CALL_METHOD: case OP_CALL_KW: case OP_CALL_EX: {
         if (signal_pending_flag && signal_dispatch(vm) < 0) FAIL();
-        if (gc_pending) gc_collect();
+        if (gc_pending && vm_safe_point(vm) < 0) FAIL();
         Value *base;
         Value fnv;
         Value *args;

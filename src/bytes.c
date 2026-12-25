@@ -64,7 +64,11 @@ Value bytes_repr(const Bytes *b) {
   }
   char q = sq && !dq ? '"' : '\'';
   Buf out = {0};
-  if (b->base.kind == K_BYTEARRAY) buf_cstr(&out, "bytearray(");
+  if (b->base.kind == K_BYTEARRAY) {
+    Sub *sb = obj_sub(val_obj((Obj *)b));
+    buf_cstr(&out, sb && sb->cls ? sb->cls->name->data : "bytearray");
+    buf_putc(&out, '(');
+  }
   buf_putc(&out, 'b');
   buf_putc(&out, q);
   for (size_t i = 0; i < b->len; i++) {
@@ -91,8 +95,9 @@ Value bytes_repr(const Bytes *b) {
 
 /* ---- arithmetic ---- */
 
-Value bytes_concat(Value a, Value b) {
+Value bytes_concat(VM *vm, Value a, Value b) {
   Bytes *x = as_bytes(a), *y = as_bytes(b);
+  if (!mem_check(vm, x->len + y->len)) return VAL_ERR;
   Value out = bytes_new(NULL, x->len + y->len, x->base.kind == K_BYTEARRAY);
   memcpy(as_bytes(out)->data, x->data, x->len);
   memcpy(as_bytes(out)->data + x->len, y->data, y->len);
@@ -104,6 +109,7 @@ Value bytes_repeat(VM *vm, Value a, int64_t n) {
   bool mut = x->base.kind == K_BYTEARRAY;
   if (n <= 0 || x->len == 0) return bytes_new(NULL, 0, mut);
   if ((uint64_t)n > (SIZE_MAX / 4) / x->len) return vm_raise(vm, EXC_OverflowError, "repeated bytes are too long");
+  if (!mem_check(vm, x->len * (size_t)n)) return VAL_ERR;
   Value out = bytes_new(NULL, x->len * (size_t)n, mut);
   for (int64_t k = 0; k < n; k++) memcpy(as_bytes(out)->data + (size_t)k * x->len, x->data, x->len);
   return out;

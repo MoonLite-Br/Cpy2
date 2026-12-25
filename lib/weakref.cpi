@@ -12,7 +12,7 @@ __all__ = ['ref', 'proxy', 'getweakrefcount', 'getweakrefs', 'WeakKeyDictionary'
 
 
 class ref:
-    __slots__ = ()
+    __slots__ = ("_addr", "_callback", "_hash", "__weakref__")
     _unset = object()
 
     def __new__(cls, ob, callback=None):
@@ -178,7 +178,7 @@ def proxy(ob, callback=None):
 
 
 class WeakMethod(ref):
-    __slots__ = ()
+    __slots__ = ("_func_ref", "_alive")
 
     def __new__(cls, meth, callback=None):
         try:
@@ -365,7 +365,7 @@ class WeakSet:
 
 
 class KeyedRef(ref):
-    __slots__ = ()
+    __slots__ = ("key",)
 
     def __new__(type, ob, callback, key):
         self = ref.__new__(type, ob, callback)

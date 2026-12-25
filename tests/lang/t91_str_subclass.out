@@ -1,0 +1,13 @@
+S ABC! abc S('abc') 3 True True True
+True True True abcd str abcabc
+1 b bc ABC str abc abc abc str
+5 {'tag': 5}
+hi 3 P P
+Q! Q! Q! 99 True True
+B 6162? b'ab' 2 True b'abc' True 97
+BA 8 BA(b'xyz!')
+True
+ab str
+plus
+[S('a'), S('b')] pxq ['a', 'b']
+'z' zy 5 

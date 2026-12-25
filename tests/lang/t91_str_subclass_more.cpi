@@ -1,0 +1,56 @@
+import json, re, os, enum, collections
+class S(str):
+    pass
+s = S("hello")
+print(json.dumps({"k": s}), json.dumps(s))
+print(re.sub("l+", "L", s), re.match("h", s).group(), os.path.join(s, "x"))
+print("e" in s, s.startswith("he"), s.encode(), s.partition("l"), "%s-%r" % (s, s))
+d = {}
+d[s] = 1; d["hello"] += 1
+print(d, S("a") < S("b"), S("a") == S("a"), S("a") != "a", max(S("a"), S("c")))
+print(s.format(), "{}".format(s), "{:>8}".format(s), format(s, "<7") + "|", f"{s!r:>9}")
+print(list(s), tuple(S("ab")), set(S("aa")), sorted(S("cba")), S("a b").split(), S("x").center(5, "*"))
+print(int(S("42")), float(S("1.5")), bool(S("")), bool(S("a")), len(S("héllo")), S("héllo").encode())
+print(str.upper(s), str.__len__(s), s.__len__(), s.__class__, S.__mro__[1].__name__, S.__name__)
+class Color(str, enum.Enum):
+    RED = "red"
+    BLUE = "blue"
+print(Color.RED, Color.RED == "red", Color("blue"), Color.RED.value, isinstance(Color.RED, str), Color.RED.upper())
+class SE(enum.StrEnum):
+    A = "aa"
+print(SE.A, SE.A + "x", repr(SE.A), f"{SE.A}")
+class NS(collections.namedtuple("NS", "a b")):
+    pass
+print(NS(1, 2))
+class Path(str):
+    def __truediv__(self, o): return Path(self + "/" + o)
+    def __rtruediv__(self, o): return Path(o + "/" + self)
+p = Path("a") / "b" / "c"
+print(p, type(p).__name__, "z" / Path("q"))
+class Ci(str):
+    def __eq__(self, o): return self.lower() == str(o).lower()
+    def __hash__(self): return hash(self.lower())
+print(Ci("ABC") == "abc", {Ci("Key"): 1}.get(Ci("kEY")), Ci("a") != "A")
+class Ln(str):
+    def __len__(self): return 99
+print(len(Ln("a")), bool(Ln("")))
+class It(str):
+    def __iter__(self): return iter("zz")
+    def __contains__(self, x): return True
+    def __getitem__(self, i): return "G"
+print(list(It("abc")), "q" in It("abc"), It("abc")[0])
+class Bt(bytes):
+    def __repr__(self): return "BT"
+print(repr(Bt(b"x")), Bt(b"x") + b"y", Bt(b"abc")[1:], bytes(Bt(b"hi")), Bt(b"a").decode())
+x = S("abc"); y = x
+y += "d"
+print(x, y, type(y).__name__)
+class W(str):
+    __slots__ = ()
+print(W("w"), type(W("w")).__name__)
+print(S("a").__eq__("a"), S("a").__hash__() == hash("a"), S.__new__(S, "q"), S("a").__format__(""))
+for i in range(2000):
+    z = S("n%d" % i)
+    z.i = i
+big = S("x" * 100000)
+print(len(big), big[-1], len(big + big))

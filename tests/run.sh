@@ -86,6 +86,26 @@ if ! grep -q "$(printf '\001')" "$T/diag" && grep -q '\\x01' "$T/diag"; then pas
 if [ "$("$BIN" "$T/longname.cpi" 2>&1 | wc -c)" -lt 800 ]; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL  diag: long identifier error is long"; fi
 if [ "$("$BIN" -c 'import sys; print(sys.argv)' a b)" = "['-c', 'a', 'b']" ]; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL  cli: -c argv"; fi
 
+# --- out of memory ---
+# A capped address space; skipped where the binary cannot even start under it (ASan builds).
+if sh -c 'ulimit -v 300000 && "$0" -c "" && :' "$BIN" >/dev/null 2>&1; then
+  capped() { (ulimit -v 300000 && "$BIN" -c "$1"); }
+  expect_run "oom uncaught" 1 "MemoryError" capped 'x = []
+while True: x.append("a" * 10**6)'
+  for grow in 'x.append("a" * 10**6)' 'x.append([1, 2])' 'x.append("a" * 100)' 'x.append({len(x): 1})'; do
+    expect_run "oom caught: $grow" 0 "" capped "x = []
+try:
+    while True: $grow
+except MemoryError:
+    del x"
+  done
+  for big in 'list(range(10**9))' '[0] * 10**9' '"a" * 10**12' 'bytearray(10**10)' '"x".ljust(10**10)' '{i: i for i in range(10**9)}'; do
+    expect_run "oom single: $big" 1 "MemoryError" capped "$big"
+  done
+fi
+expect_run "traceback after output" 1 "" sh -c '[ "$("$0" -c "print(1)
+1/0" 2>&1 | head -1)" = 1 ] || exit 2; exit 1' "$BIN"
+
 # --- parser tests ---
 # tests/parse/NAME.cpi must dump (cpy2 --dump-ast) to NAME.ast; tests/parse/errors/NAME.cpi must fail with the
 # single line "LINE:COL: KIND: message" in NAME.err.  A few inputs that cannot be stored as clean text files

@@ -1,0 +1,5 @@
+add radd mul  True
+[9, 9] [9, 9] neg gi 42
+iadd
+tadd 7
+dor True

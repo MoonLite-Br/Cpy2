@@ -1051,6 +1051,7 @@ static Value construct(VM *vm, const CallArgs *a, bool mut) {
   if (src->tag == V_INT || src->tag == V_BOOL) {
     if (src->u.i < 0) return vm_raise(vm, EXC_ValueError, "negative count");
     if ((uint64_t)src->u.i > (SIZE_MAX / 4)) return vm_raise(vm, EXC_OverflowError, "cannot fit 'int' into an index-sized integer");
+    if (!mem_check(vm, (size_t)src->u.i)) return VAL_ERR;
     return bytes_new(NULL, (size_t)src->u.i, mut);
   }
   if (src->tag != V_OBJ) return vm_raise(vm, EXC_TypeError, "cannot convert '%s' object to bytes", val_type_name(vm, *src));
@@ -1080,8 +1081,15 @@ static Value construct(VM *vm, const CallArgs *a, bool mut) {
   return r;
 }
 
-static Value bytes_ctor(VM *vm, const CallArgs *a) { return construct(vm, a, false); }
-static Value bytearray_ctor(VM *vm, const CallArgs *a) { return construct(vm, a, true); }
+static Value m_getnewargs(VM *vm, const CallArgs *a) {
+  SELF("__getnewargs__");
+  Value t = tuple_new(1);
+  as_tuple(t)->items[0] = bytes_new(self->data, self->len, false);
+  return t;
+}
+
+static Value bytes_ctor(VM *vm, const CallArgs *a) { return new_for_class(a, construct(vm, a, false), vm->bytes_class); }
+static Value bytearray_ctor(VM *vm, const CallArgs *a) { return new_for_class(a, construct(vm, a, true), vm->bytearray_class); }
 
 void types_bytes_init(VM *vm) {
   static const MethodDef common[] = {
@@ -1098,7 +1106,7 @@ void types_bytes_init(VM *vm) {
   };
   register_methods(vm, vm->bytes_class, common, sizeof common / sizeof *common);
   register_methods(vm, vm->bytearray_class, common, sizeof common / sizeof *common);
-  static const MethodDef bytes_only[] = {{"__new__", bytes_ctor}, {"fromhex", m_bytes_fromhex}};
+  static const MethodDef bytes_only[] = {{"__new__", bytes_ctor}, {"fromhex", m_bytes_fromhex}, {"__getnewargs__", m_getnewargs}};
   static const MethodDef array_only[] = {
       {"__new__", bytearray_ctor}, {"fromhex", m_bytearray_fromhex}, {"append", m_append}, {"extend", m_extend},
       {"pop", m_pop},              {"insert", m_insert},             {"remove", m_remove}, {"clear", m_clear},

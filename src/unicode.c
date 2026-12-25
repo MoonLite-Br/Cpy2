@@ -2,70 +2,89 @@
 #include "unicode.h"
 #include <stddef.h>
 
+typedef struct { uint32_t lo, hi; int32_t delta; uint32_t step; } CaseDelta;
+typedef struct { uint32_t cp, n, out[3]; } CaseSpecial;
+typedef struct { uint32_t lo, hi; } CpRange;
+
+#include "unicode_case.h"
+
+#define COUNT(a) (sizeof(a) / sizeof *(a))
+
+static bool in_ranges(const CpRange *r, size_t n, uint32_t cp) {
+  size_t lo = 0, hi = n;
+  while (lo < hi) {
+    size_t mid = (lo + hi) / 2;
+    if (cp < r[mid].lo) hi = mid;
+    else if (cp > r[mid].hi) lo = mid + 1;
+    else return true;
+  }
+  return false;
+}
+
+static uint32_t apply_delta(const CaseDelta *r, size_t n, uint32_t cp) {
+  size_t lo = 0, hi = n;
+  while (lo < hi) {
+    size_t mid = (lo + hi) / 2;
+    if (cp < r[mid].lo) hi = mid;
+    else if (cp > r[mid].hi) lo = mid + 1;
+    else return (cp - r[mid].lo) % r[mid].step ? cp : (uint32_t)((int32_t)cp + r[mid].delta);
+  }
+  return cp;
+}
+
+static int full_map(const CaseSpecial *t, size_t n, uint32_t cp, uint32_t simple, uint32_t out[3]) {
+  size_t lo = 0, hi = n;
+  while (lo < hi) {
+    size_t mid = (lo + hi) / 2;
+    if (cp < t[mid].cp) hi = mid;
+    else if (cp > t[mid].cp) lo = mid + 1;
+    else {
+      for (uint32_t k = 0; k < t[mid].n; k++) out[k] = t[mid].out[k];
+      return (int)t[mid].n;
+    }
+  }
+  out[0] = simple;
+  return 1;
+}
+
 bool cp_is_lower(uint32_t cp) {
   if (cp < 0x80) return cp >= 'a' && cp <= 'z';
-  if (cp == 0xDF || cp == 0xB5) return true;
-  if (cp >= 0xE0 && cp <= 0xFF) return cp != 0xF7;
-  if (cp >= 0x100 && cp <= 0x137) return cp & 1;
-  if (cp >= 0x139 && cp <= 0x148) return !(cp & 1);
-  if (cp >= 0x14A && cp <= 0x177) return cp & 1;
-  if (cp == 0x17A || cp == 0x17C || cp == 0x17E) return true;
-  if (cp == 0x1A1 || cp == 0x1B0) return true;
-  if (cp >= 0x3AC && cp <= 0x3CE) return true;
-  if (cp >= 0x430 && cp <= 0x45F) return true;
-  if (cp >= 0x1EA0 && cp <= 0x1EF9) return cp & 1;
-  return false;
+  return in_ranges(range_lower, COUNT(range_lower), cp);
 }
 
 bool cp_is_upper(uint32_t cp) {
   if (cp < 0x80) return cp >= 'A' && cp <= 'Z';
-  if (cp >= 0xC0 && cp <= 0xDE) return cp != 0xD7;
-  if (cp >= 0x100 && cp <= 0x137) return !(cp & 1);
-  if (cp >= 0x139 && cp <= 0x148) return cp & 1;
-  if (cp >= 0x14A && cp <= 0x177) return !(cp & 1);
-  if (cp == 0x178 || cp == 0x179 || cp == 0x17B || cp == 0x17D) return true;
-  if (cp == 0x1A0 || cp == 0x1AF) return true;
-  if (cp >= 0x386 && cp <= 0x3AB) return cp != 0x387 && cp != 0x38B && cp != 0x38D && cp != 0x3A2;
-  if (cp >= 0x400 && cp <= 0x42F) return true;
-  if (cp >= 0x1EA0 && cp <= 0x1EF9) return !(cp & 1);
-  return false;
+  return in_ranges(range_upper, COUNT(range_upper), cp);
 }
+
+bool cp_is_title(uint32_t cp) { return cp >= 0x80 && in_ranges(range_title, COUNT(range_title), cp); }
+
+bool cp_is_cased(uint32_t cp) { return cp_is_lower(cp) || cp_is_upper(cp) || cp_is_title(cp); }
 
 uint32_t cp_upper(uint32_t cp) {
   if (cp < 0x80) return (cp >= 'a' && cp <= 'z') ? cp - 32 : cp;
-  if (cp == 0xB5) return 0x39C;
-  if (cp >= 0xE0 && cp <= 0xFE && cp != 0xF7) return cp - 32;
-  if (cp == 0xFF) return 0x178;
-  if (cp >= 0x100 && cp <= 0x137) return (cp & 1) ? cp - 1 : cp;
-  if (cp >= 0x139 && cp <= 0x148) return !(cp & 1) ? cp - 1 : cp;
-  if (cp >= 0x14A && cp <= 0x177) return (cp & 1) ? cp - 1 : cp;
-  if (cp == 0x17A || cp == 0x17C || cp == 0x17E) return cp - 1;
-  if (cp == 0x1A1 || cp == 0x1B0) return cp - 1;
-  if (cp == 0x3C2) return 0x3A3;
-  if (cp >= 0x3B1 && cp <= 0x3C9) return cp - 32;
-  if (cp >= 0x3AC && cp <= 0x3AF) return cp == 0x3AC ? 0x386 : cp - 37;
-  if (cp >= 0x430 && cp <= 0x44F) return cp - 32;
-  if (cp >= 0x450 && cp <= 0x45F) return cp - 80;
-  if (cp >= 0x1EA0 && cp <= 0x1EF9) return (cp & 1) ? cp - 1 : cp;
-  return cp;
+  return apply_delta(delta_upper, COUNT(delta_upper), cp);
 }
 
 uint32_t cp_lower(uint32_t cp) {
   if (cp < 0x80) return (cp >= 'A' && cp <= 'Z') ? cp + 32 : cp;
-  if (cp >= 0xC0 && cp <= 0xDE && cp != 0xD7) return cp + 32;
-  if (cp == 0x178) return 0xFF;
-  if (cp >= 0x100 && cp <= 0x137) return !(cp & 1) ? cp + 1 : cp;
-  if (cp >= 0x139 && cp <= 0x148) return (cp & 1) ? cp + 1 : cp;
-  if (cp >= 0x14A && cp <= 0x177) return !(cp & 1) ? cp + 1 : cp;
-  if (cp == 0x179 || cp == 0x17B || cp == 0x17D) return cp + 1;
-  if (cp == 0x1A0 || cp == 0x1AF) return cp + 1;
-  if (cp >= 0x391 && cp <= 0x3A9 && cp != 0x3A2) return cp + 32;
-  if (cp == 0x386) return 0x3AC;
-  if (cp >= 0x388 && cp <= 0x38A) return cp + 37;
-  if (cp >= 0x410 && cp <= 0x42F) return cp + 32;
-  if (cp >= 0x400 && cp <= 0x40F) return cp + 80;
-  if (cp >= 0x1EA0 && cp <= 0x1EF9) return !(cp & 1) ? cp + 1 : cp;
-  return cp;
+  return apply_delta(delta_lower, COUNT(delta_lower), cp);
+}
+
+int cp_full_upper(uint32_t cp, uint32_t out[3]) {
+  return full_map(special_upper, COUNT(special_upper), cp, cp_upper(cp), out);
+}
+
+int cp_full_lower(uint32_t cp, uint32_t out[3]) {
+  return full_map(special_lower, COUNT(special_lower), cp, cp_lower(cp), out);
+}
+
+int cp_full_title(uint32_t cp, uint32_t out[3]) {
+  return full_map(special_title, COUNT(special_title), cp, cp_upper(cp), out);
+}
+
+int cp_full_fold(uint32_t cp, uint32_t out[3]) {
+  return full_map(special_fold, COUNT(special_fold), cp, cp_lower(cp), out);
 }
 
 bool cp_is_alpha(uint32_t cp) {

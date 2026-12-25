@@ -1,0 +1,10 @@
+for s in ["straße", "İstanbul", "ΟΔΟΣ ΣΟΦΙΑΣ A'Σ", "they're 3rd ǅ ﬁx", "Tiếng Việt ĐẶNG"]:
+    for r in (s.upper(), s.lower(), s.casefold(), s.title(), s.capitalize(), s.swapcase()):
+        print(r, r.isupper(), r.islower())
+print(list(zip([1, 2], [3, 4], strict=True)))
+print(list(zip([1], [2, 3], strict=False)))
+for args in [([1, 2], [1]), ([1], [1, 2]), ([1], [1], []), ([1], [1], [1, 2])]:
+    try:
+        list(zip(*args, strict=True))
+    except ValueError as e:
+        print(e)

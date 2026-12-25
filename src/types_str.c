@@ -168,59 +168,82 @@ static Value m_endswith(VM *vm, const CallArgs *a) { return affix(vm, a, "endswi
 
 typedef uint32_t (*CaseFn)(uint32_t);
 
-static Value map_case(const Str *s, CaseFn fn) {
+typedef enum { CASE_UPPER, CASE_LOWER, CASE_FOLD, CASE_SWAP, CASE_CAPITALIZE, CASE_TITLE } CaseMode;
+
+/* Capital sigma lowers to the final form when a cased letter precedes it and none follows (apostrophes, periods and
+   other marks inside a word are skipped). */
+static bool case_ignorable(uint32_t cp) {
+  return cp == '\'' || cp == '.' || cp == ':' || cp == '^' || cp == '`' || cp == 0xAD || cp == 0xB7 || cp == 0x2019 ||
+         (cp >= 0x300 && cp <= 0x36F);
+}
+
+static bool final_sigma(const Str *s, size_t next, bool cased_before) {
+  if (!cased_before) return false;
+  while (next < s->len) {
+    uint32_t cp = u8_decode(s->data, s->len, &next);
+    if (!case_ignorable(cp)) return !cp_is_cased(cp);
+  }
+  return true;
+}
+
+static Value map_case(const Str *s, CaseMode mode) {
   Buf out = {0};
+  bool cased = false;  /* the last character that is not case-ignorable was cased (final sigma) */
+  bool in_word = false;  /* the previous character was cased (title) */
   for (size_t i = 0; i < s->len;) {
+    bool first = i == 0;
     uint32_t cp = u8_decode(s->data, s->len, &i);
-    char enc[4];
-    int n = u8_encode(fn(cp), enc);
-    buf_add(&out, enc, (size_t)n);
+    CaseMode m = mode;
+    if (mode == CASE_CAPITALIZE) m = first ? CASE_TITLE : CASE_LOWER;
+    else if (mode == CASE_TITLE && in_word) m = CASE_LOWER;
+    else if (mode == CASE_SWAP) m = cp_is_upper(cp) ? CASE_LOWER : CASE_UPPER;
+    uint32_t to[3] = {cp, 0, 0};
+    int n = 1;
+    if (mode == CASE_SWAP && !cp_is_upper(cp) && !cp_is_lower(cp)) n = 1;
+    else if (m == CASE_UPPER) n = cp_full_upper(cp, to);
+    else if (m == CASE_TITLE) n = cp_full_title(cp, to);
+    else if (m == CASE_FOLD) n = cp_full_fold(cp, to);
+    else if (cp == 0x3A3 && final_sigma(s, i, cased)) to[0] = 0x3C2;
+    else n = cp_full_lower(cp, to);
+    for (int k = 0; k < n; k++) {
+      char enc[4];
+      int len = u8_encode(to[k], enc);
+      buf_add(&out, enc, (size_t)len);
+    }
+    if (!case_ignorable(cp)) cased = cp_is_cased(cp);
+    in_word = cp_is_cased(cp);
   }
   return buf_to_str(&out);
 }
 
 static Value m_upper(VM *vm, const CallArgs *a) {
   SELF("upper");
-  return map_case(self, cp_upper);
+  return map_case(self, CASE_UPPER);
 }
 
 static Value m_lower(VM *vm, const CallArgs *a) {
   SELF("lower");
-  return map_case(self, cp_lower);
+  return map_case(self, CASE_LOWER);
 }
 
-static uint32_t swap_case(uint32_t cp) { return cp_is_upper(cp) ? cp_lower(cp) : cp_upper(cp); }
+static Value m_casefold(VM *vm, const CallArgs *a) {
+  SELF("casefold");
+  return map_case(self, CASE_FOLD);
+}
 
 static Value m_swapcase(VM *vm, const CallArgs *a) {
   SELF("swapcase");
-  return map_case(self, swap_case);
+  return map_case(self, CASE_SWAP);
 }
 
 static Value m_capitalize(VM *vm, const CallArgs *a) {
   SELF("capitalize");
-  Buf out = {0};
-  for (size_t i = 0; i < self->len;) {
-    uint32_t cp = u8_decode(self->data, self->len, &i);
-    char enc[4];
-    int n = u8_encode(out.len == 0 ? cp_upper(cp) : cp_lower(cp), enc);
-    buf_add(&out, enc, (size_t)n);
-  }
-  return buf_to_str(&out);
+  return map_case(self, CASE_CAPITALIZE);
 }
 
 static Value m_title(VM *vm, const CallArgs *a) {
   SELF("title");
-  Buf out = {0};
-  bool prev_alpha = false;
-  for (size_t i = 0; i < self->len;) {
-    uint32_t cp = u8_decode(self->data, self->len, &i);
-    bool alpha = cp_is_alpha(cp);
-    char enc[4];
-    int n = u8_encode(alpha ? (prev_alpha ? cp_lower(cp) : cp_upper(cp)) : cp, enc);
-    buf_add(&out, enc, (size_t)n);
-    prev_alpha = alpha;
-  }
-  return buf_to_str(&out);
+  return map_case(self, CASE_TITLE);
 }
 
 /* ---- classification ---- */
@@ -273,7 +296,7 @@ static Value case_test(const Str *s, bool upper) {
   bool seen = false;
   for (size_t i = 0; i < s->len;) {
     uint32_t cp = u8_decode(s->data, s->len, &i);
-    if (upper ? cp_is_lower(cp) : cp_is_upper(cp)) return val_bool(false);
+    if (cp_is_title(cp) || (upper ? cp_is_lower(cp) : cp_is_upper(cp))) return val_bool(false);
     if (upper ? cp_is_upper(cp) : cp_is_lower(cp)) seen = true;
   }
   return val_bool(seen);
@@ -421,6 +444,14 @@ static Value m_join(VM *vm, const CallArgs *a) {
   if (val_is_err(items)) return VAL_ERR;
   Buf out = {0};
   List *l = as_list(items);
+  size_t total = 0;
+  for (size_t i = 0; i < l->n; i++) {
+    if (val_is_str(l->items[i])) total += as_str(l->items[i])->len + self->len;
+  }
+  if (!mem_check(vm, 3 * total)) {  /* the growing buffer and the finished string */
+    val_decref(items);
+    return VAL_ERR;
+  }
   for (size_t i = 0; i < l->n; i++) {
     if (!val_is_str(l->items[i])) {
       vm_raise(vm, EXC_TypeError, "sequence item %zu: expected str instance, %s found", i, val_type_name(vm, l->items[i]));
@@ -523,6 +554,10 @@ static Value pad_impl(VM *vm, const CallArgs *a, const char *name, int mode) {
   size_t pad = total - self->nchars;
   size_t left = mode == 0 ? 0 : (mode == 1 ? pad : pad / 2 + (pad & total & 1));
   size_t right = pad - left;
+  if (pad > SIZE_MAX / 16 || !mem_check(vm, 3 * (pad * fl + self->len))) {
+    if (val_is_err(vm->exc)) vm_raise(vm, EXC_OverflowError, "padded string is too long");
+    return VAL_ERR;
+  }
   Buf out = {0};
   for (size_t i = 0; i < left; i++) buf_add(&out, fill, fl);
   buf_add(&out, self->data, self->len);
@@ -540,6 +575,10 @@ static Value m_zfill(VM *vm, const CallArgs *a) {
   if (a->npos != 2 || val_as_index(vm, a->pos[1], &width) < 0) return a->npos != 2 ? vm_raise(vm, EXC_TypeError, "zfill() takes exactly one argument") : VAL_ERR;
   if (width <= 0 || (size_t)width <= self->nchars) return val_incref(a->pos[0]);
   size_t pad = (size_t)width - self->nchars;
+  if (pad > SIZE_MAX / 16 || !mem_check(vm, 3 * (pad + self->len))) {
+    if (val_is_err(vm->exc)) vm_raise(vm, EXC_OverflowError, "padded string is too long");
+    return VAL_ERR;
+  }
   Buf out = {0};
   size_t skip = 0;
   if (self->len && (self->data[0] == '+' || self->data[0] == '-')) {
@@ -711,7 +750,7 @@ static Value m_maketrans(VM *vm, const CallArgs *a) {
 
 /* ---- constructor ---- */
 
-static Value str_new_fn(VM *vm, const CallArgs *a) {
+static Value str_new_inner(VM *vm, const CallArgs *a) {
   const Value *enc = a->npos > 2 ? &a->pos[2] : NULL, *errs = a->npos > 3 ? &a->pos[3] : NULL;
   Value *obj = a->npos > 1 ? (Value *)&a->pos[1] : NULL;
   for (size_t k = 0; k < a->nkw; k++) {
@@ -732,7 +771,7 @@ static Value str_new_fn(VM *vm, const CallArgs *a) {
       if (obj >= a->pos && obj < a->pos + a->npos) pos2[obj - a->pos] = conv;
       else kwv2[obj - a->kwv] = conv;
       CallArgs a2 = {pos2, a->npos, kwv2, a->kwn, a->nkw};
-      Value r = str_new_fn(vm, &a2);
+      Value r = str_new_inner(vm, &a2);
       val_decref(conv);
       free(pos2);
       free(kwv2);
@@ -757,6 +796,15 @@ static Value str_new_fn(VM *vm, const CallArgs *a) {
   return val_str(vm, *obj);
 }
 
+static Value m_getnewargs(VM *vm, const CallArgs *a) {
+  SELF("__getnewargs__");
+  Value t = tuple_new(1);
+  as_tuple(t)->items[0] = str_new(self->data, self->len);
+  return t;
+}
+
+static Value str_new_fn(VM *vm, const CallArgs *a) { return new_for_class(a, str_new_inner(vm, a), vm->str_class); }
+
 static Value m_len(VM *vm, const CallArgs *a) {
   SELF("__len__");
   return val_int((int64_t)self->nchars);
@@ -766,7 +814,7 @@ void types_str_init(VM *vm) {
   static const MethodDef defs[] = {
       {"find", m_find},          {"rfind", m_rfind},       {"index", m_index},       {"rindex", m_rindex},
       {"count", m_count},        {"replace", m_replace},   {"startswith", m_startswith}, {"endswith", m_endswith},
-      {"upper", m_upper},        {"lower", m_lower},       {"casefold", m_lower},    {"swapcase", m_swapcase},
+      {"upper", m_upper},        {"lower", m_lower},       {"casefold", m_casefold},    {"swapcase", m_swapcase},
       {"capitalize", m_capitalize}, {"title", m_title},    {"isalpha", m_isalpha},   {"isdigit", m_isdigit},
       {"isnumeric", m_isdigit},  {"isdecimal", m_isdigit}, {"isalnum", m_isalnum},   {"isspace", m_isspace}, {"isidentifier", m_isidentifier}, {"isascii", m_isascii},
       {"isupper", m_isupper},    {"islower", m_islower},   {"split", m_split},       {"rsplit", m_rsplit},
@@ -774,7 +822,7 @@ void types_str_init(VM *vm) {
       {"rstrip", m_rstrip},      {"removeprefix", m_removeprefix}, {"removesuffix", m_removesuffix},
       {"ljust", m_ljust},        {"rjust", m_rjust},       {"center", m_center},     {"zfill", m_zfill},
       {"partition", m_partition}, {"rpartition", m_rpartition}, {"format", m_format}, {"expandtabs", m_expandtabs}, {"translate", m_translate}, {"maketrans", m_maketrans},
-      {"__len__", m_len},        {"__new__", str_new_fn},
+      {"__len__", m_len},        {"__new__", str_new_fn},   {"__getnewargs__", m_getnewargs},
   };
   register_methods(vm, vm->str_class, defs, sizeof defs / sizeof *defs);
   register_classmethod(vm, vm->str_class, "maketrans");

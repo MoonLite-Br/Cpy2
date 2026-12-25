@@ -45,7 +45,8 @@ check-portable:
 	@for cc in gcc clang; do for uc in "" -funsigned-char; do \
 	  echo "== $$cc $$uc"; \
 	  $$cc -O2 -std=c11 -D_POSIX_C_SOURCE=200809L $(WARN) $$uc -o bin/cpy2-port $(SRC) -lm || exit 1; \
-	  CPY2=$(CURDIR)/bin/cpy2-port sh tests/run.sh | tail -1 || exit 1; \
+	  CPY2=$(CURDIR)/bin/cpy2-port sh tests/run.sh >bin/port.log 2>&1 || { cat bin/port.log; exit 1; }; \
+	  tail -1 bin/port.log; \
 	done; done
 
 lint:

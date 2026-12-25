@@ -34,6 +34,16 @@ def _instance_copy(x):
     return y
 
 
+def _value_copy(x):
+    """A copy of an instance of a user subclass of str, bytes or bytearray, with its attributes."""
+    cls = type(x)
+    if isinstance(x, bytearray):
+        y = cls.__new__(cls, bytes(x))
+    else:
+        y = cls.__new__(cls, *x.__getnewargs__())
+    return y
+
+
 def copy(x):
     cls = type(x)
     if cls in _ATOMIC or cls is complex_type:
@@ -66,6 +76,11 @@ def copy(x):
         return y
     if isinstance(x, tuple):
         return x
+    if isinstance(x, (str, bytes, bytearray)):
+        y = _value_copy(x)
+        if hasattr(x, '__dict__'):
+            y.__dict__.update(x.__dict__)
+        return y
     rv = getattr(cls, '__reduce_ex__', None)
     if hasattr(x, '__dict__') or hasattr(cls, '__slots__'):
         return _instance_copy(x)
@@ -121,6 +136,12 @@ def deepcopy(x, memo=None, _nil=[]):
             y = dc(x, memo)
         elif isinstance(x, (list, dict, set, tuple)):
             y = _deepcopy_container(x, memo)
+        elif isinstance(x, (str, bytes, bytearray)):
+            y = _value_copy(x)
+            memo[d] = y
+            if hasattr(x, '__dict__'):
+                for k, v in x.__dict__.items():
+                    y.__dict__[k] = deepcopy(v, memo)
         elif hasattr(x, '__dict__') or hasattr(cls, '__slots__'):
             y = object.__new__(cls)
             memo[d] = y

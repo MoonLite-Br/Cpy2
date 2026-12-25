@@ -217,7 +217,7 @@ struct Buf;
 int64_t bytes_hash(Bytes *b);
 int bytes_cmp(const Bytes *a, const Bytes *b);
 Value bytes_repr(const Bytes *b);
-Value bytes_concat(Value a, Value b);
+Value bytes_concat(VM *vm, Value a, Value b);
 Value bytes_repeat(VM *vm, Value a, int64_t n);
 void bytes_iadd(Value a, Value b);  /* bytearray += bytes-like, in place */
 Value bytes_getitem(VM *vm, Value obj, Value key);

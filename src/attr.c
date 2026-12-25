@@ -18,7 +18,7 @@ Class *class_of(VM *vm, Value v) {
     default: break;
   }
   switch (v.u.o->kind) {
-    case K_STR: return vm->str_class;
+    case K_STR: return v.u.o->has_sub ? ((Sub *)((char *)v.u.o - sizeof(Sub)))->cls : vm->str_class;
     case K_TUPLE: return ((Tuple *)v.u.o)->sub.cls ? ((Tuple *)v.u.o)->sub.cls : vm->tuple_class;
     case K_LIST: return ((List *)v.u.o)->sub.cls ? ((List *)v.u.o)->sub.cls : vm->list_class;
     case K_DICT: return ((Dict *)v.u.o)->sub.cls ? ((Dict *)v.u.o)->sub.cls : vm->dict_class;
@@ -35,8 +35,8 @@ Class *class_of(VM *vm, Value v) {
     case K_INSTANCE: return ((Instance *)v.u.o)->cls;
     case K_MODULE: return vm->module_class;
     case K_BIGINT: return vm->int_class;
-    case K_BYTES: return vm->bytes_class;
-    case K_BYTEARRAY: return vm->bytearray_class;
+    case K_BYTES: return v.u.o->has_sub ? ((Sub *)((char *)v.u.o - sizeof(Sub)))->cls : vm->bytes_class;
+    case K_BYTEARRAY: return v.u.o->has_sub ? ((Sub *)((char *)v.u.o - sizeof(Sub)))->cls : vm->bytearray_class;
   }
   return vm->object_class;
 }
@@ -144,6 +144,66 @@ int class_set_mro(VM *vm, Class *cls) {
   return 0;
 }
 
+/* The names listed in a __slots__ value: a string, or a tuple or list of strings. */
+static size_t slot_items(const Value *slots, const Value **items) {
+  if (val_is_obj(*slots, K_TUPLE)) {
+    *items = as_tuple(*slots)->items;
+    return as_tuple(*slots)->n;
+  }
+  if (val_is_obj(*slots, K_LIST)) {
+    *items = as_list(*slots)->items;
+    return as_list(*slots)->n;
+  }
+  *items = slots;
+  return val_is_str(*slots) ? 1 : 0;
+}
+
+static int class_apply_slots(VM *vm, Class *cls) {
+  Value slots = dict_get_cstr(cls->dict, "__slots__");
+  if (val_is_err(slots) || !(val_is_str(slots) || val_is_obj(slots, K_TUPLE) || val_is_obj(slots, K_LIST))) return 0;
+  const Value *items;
+  size_t n = slot_items(&slots, &items);
+  bool slotted = true;
+  for (size_t i = 0; i < n; i++) {
+    if (!val_is_str(items[i])) {
+      vm_raise(vm, EXC_TypeError, "__slots__ items must be strings, not '%s'", val_type_name(vm, items[i]));
+      return -1;
+    }
+    Str *s = as_str(items[i]);
+    if (strcmp(s->data, "__dict__") == 0) slotted = false;
+    else if (strcmp(s->data, "__weakref__") != 0 && !val_is_err(dict_get_str(cls->dict, s))) {
+      vm_raise(vm, EXC_ValueError, "'%s' in __slots__ conflicts with class variable", s->data);
+      return -1;
+    }
+  }
+  for (size_t i = 0; i < cls->bases->n; i++) {
+    Class *b = (Class *)cls->bases->items[i].u.o;
+    if (b != vm->object_class && !b->slotted) slotted = false;
+  }
+  cls->slotted = slotted;
+  return 0;
+}
+
+/* Whether a slotted class lists name, as written or as the private-name form _Class__name. */
+static bool slot_declared(const Class *cls, const Str *name) {
+  for (size_t i = 0; i < cls->nmro; i++) {
+    Value slots = dict_get_cstr(cls->mro[i]->dict, "__slots__");
+    if (val_is_err(slots)) continue;
+    const Value *items;
+    size_t n = slot_items(&slots, &items);
+    for (size_t k = 0; k < n; k++) {
+      if (!val_is_str(items[k])) continue;
+      const Str *s = as_str(items[k]);
+      if (str_eq(s, name)) return true;
+      if (s->len > 2 && s->data[0] == '_' && s->data[1] == '_' && name->len > s->len && name->data[0] == '_' &&
+          strcmp(name->data + name->len - s->len, s->data) == 0) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 Class *class_new(VM *vm, Str *name, Tuple *bases, Dict *dict) {
   Class *cls = obj_alloc(sizeof(Class), K_CLASS);
   cls->name = (Str *)val_incref(val_obj(name)).u.o;
@@ -158,6 +218,10 @@ Class *class_new(VM *vm, Str *name, Tuple *bases, Dict *dict) {
   if (!val_is_err(dict_get_cstr(cls->dict, "__del__"))) obj_del_possible = true;
   if (!val_is_err(dict_get_cstr(cls->dict, "__getattribute__"))) obj_getattribute_possible = true;
   if (class_set_mro(vm, cls) < 0) {
+    val_decref(val_obj(cls));
+    return NULL;
+  }
+  if (class_apply_slots(vm, cls) < 0) {
     val_decref(val_obj(cls));
     return NULL;
   }
@@ -453,6 +517,10 @@ static int raw_setattr(VM *vm, Value obj, Str *name, Value v) {
   if (!d) {
     vm_raise(vm, EXC_AttributeError, "'%s' object has no attribute '%s' and no __dict__ for setting new attributes",
              val_type_name(vm, obj), name->data);
+    return -1;
+  }
+  if (val_is_obj(obj, K_INSTANCE) && ((Instance *)obj.u.o)->cls->slotted && !slot_declared(((Instance *)obj.u.o)->cls, name)) {
+    vm_raise(vm, EXC_AttributeError, "'%s' object has no attribute '%s'", val_type_name(vm, obj), name->data);
     return -1;
   }
   return dict_set_str(d, name, v);

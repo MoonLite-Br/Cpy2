@@ -29,6 +29,13 @@ static inline void buf_add(Buf *b, const char *s, size_t n) {
   b->p[b->len] = '\0';
 }
 
+/* For loops whose output size the program controls: call before buf_add. False with MemoryError pending if the buffer
+   cannot grow by `more` bytes. */
+static inline bool buf_room(VM *vm, const Buf *b, size_t more) {
+  if (b->len + more + 1 <= b->cap) return true;
+  return mem_check(vm, 2 * (b->len + more + 1));
+}
+
 static inline void buf_cstr(Buf *b, const char *s) { buf_add(b, s, strlen(s)); }
 static inline void buf_putc(Buf *b, char c) { buf_add(b, &c, 1); }
 

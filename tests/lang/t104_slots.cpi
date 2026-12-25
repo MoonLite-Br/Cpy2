@@ -1,0 +1,41 @@
+class A:
+    __slots__ = ("v",)
+a = A(); a.v = 1
+try:
+    a.w = 2
+except AttributeError as e:
+    print(e)
+try:
+    setattr(a, "w", 2)
+except AttributeError:
+    print("setattr blocked")
+class B(A): pass
+b = B(); b.w = 3; print(b.w)
+class C(A): __slots__ = ("w",)
+c = C(); c.v = 1; c.w = 2
+try: c.z = 1
+except AttributeError: print("C blocked")
+class P:
+    __slots__ = ("__x",)
+    def __init__(self): self.__x = 5
+    def get(self): return self.__x
+print(P().get())
+try:
+    class D:
+        __slots__ = ("k",)
+        k = 1
+except ValueError as e: print(e)
+import copy
+print(copy.copy(c).w, copy.deepcopy(c).v)
+from dataclasses import dataclass
+@dataclass(slots=True)
+class E:
+    q: int = 3
+print(E().q)
+class F:
+    __slots__ = ("a","b")
+    @property
+    def p(self): return 1
+    @p.setter
+    def p(self, v): self.a = v
+f=F(); f.p=4; print(f.a)

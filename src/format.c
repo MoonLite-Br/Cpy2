@@ -112,6 +112,10 @@ static int parse_spec(VM *vm, const Str *s, Spec *sp) {
     sp->has_prec = true;
     while (i < len && p[i] >= '0' && p[i] <= '9') sp->prec = sp->prec * 10 + (p[i++] - '0');
   }
+  if (sp->has_width && (sp->width > SIZE_MAX / 32 || !mem_check(vm, 3 * sp->width * 4))) {
+    if (!val_is_err(vm->exc)) vm_raise(vm, EXC_MemoryError, "format width is too large");
+    return -1;
+  }
   if (i < len) sp->type = p[i++];
   if (i < len) {
     vm_raise(vm, EXC_ValueError, "Invalid format specifier");
@@ -483,6 +487,10 @@ Value str_percent(VM *vm, Str *fmt, Value args) {
       i++;
     } else {
       while (i < len && p[i] >= '0' && p[i] <= '9') width = width * 10 + (p[i++] - '0');
+    }
+    if (width > 0 && !mem_check(vm, 3 * (size_t)width + out.len)) {
+      buf_free(&out);
+      return VAL_ERR;
     }
     if (i < len && p[i] == '.') {
       i++;

@@ -1,0 +1,30 @@
+def nest(wrap, n=100000):
+    x = wrap(None)
+    for i in range(n):
+        x = wrap(x)
+    return x
+
+def check(name, f):
+    try:
+        f()
+    except RecursionError:
+        print(name, "RecursionError")
+
+for name, wrap in [("list", lambda x: [x]), ("tuple", lambda x: (x,)), ("dict", lambda x: {1: x})]:
+    a, b = nest(wrap), nest(wrap)
+    check(name + " ==", lambda: a == b)
+t = nest(lambda x: (x,))
+check("hash", lambda: hash(t))
+check("isinstance", lambda: isinstance(1, t))
+it = iter([1])
+for i in range(100000):
+    it = map(str, it)
+check("map chain", lambda: next(it))
+
+a = []
+a += (1, 2)
+a += "ab"
+a += range(2)
+a += a
+print(a)
+print(list(map(lambda *v: sum(v), *[[1]] * 12)))

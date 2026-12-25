@@ -264,18 +264,23 @@ static Value f_read(VM *vm, const CallArgs *a) {
   if (n < 0) {
     char tmp[4096];
     size_t got;
-    while ((got = fread(tmp, 1, sizeof tmp, f->fp)) > 0) buf_add(&b, tmp, got);
+    while ((got = fread(tmp, 1, sizeof tmp, f->fp)) > 0) {
+      if (!buf_room(vm, &b, got)) goto fail;
+      buf_add(&b, tmp, got);
+    }
   } else if (f->binary) {
     char tmp[4096];
     while (n > 0) {
       size_t want = (uint64_t)n < sizeof tmp ? (size_t)n : sizeof tmp;
       size_t got = fread(tmp, 1, want, f->fp);
       if (got == 0) break;
+      if (!buf_room(vm, &b, got)) goto fail;
       buf_add(&b, tmp, got);
       n -= (int64_t)got;
     }
   } else {
     for (int64_t chars = 0; chars < n && (c = fgetc(f->fp)) != EOF; chars++) {
+      if (!buf_room(vm, &b, 4)) goto fail;
       buf_putc(&b, (char)c);
       int extra = (c & 0xE0) == 0xC0 ? 1 : (c & 0xF0) == 0xE0 ? 2 : (c & 0xF8) == 0xF0 ? 3 : 0;
       while (extra-- > 0 && (c = fgetc(f->fp)) != EOF) buf_putc(&b, (char)c);
@@ -288,6 +293,9 @@ static Value f_read(VM *vm, const CallArgs *a) {
     return vm_raise_oserror(vm, err, NULL);
   }
   return file_result(f, &b);
+fail:
+  buf_free(&b);
+  return VAL_ERR;
 }
 
 static Value f_readline(VM *vm, const CallArgs *a) {

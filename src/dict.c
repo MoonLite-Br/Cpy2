@@ -17,11 +17,18 @@ Value set_new(void) { return val_obj(dict_alloc(K_SET)); }
 
 static size_t probe_start(const Dict *d, int64_t hash) { return (size_t)hash & (d->icap - 1); }
 
-static void rebuild(Dict *d, size_t min_entries) {
+/* False if a large table cannot be allocated; the dict is then unchanged. */
+static bool rebuild(Dict *d, size_t min_entries) {
   size_t ecap = 8;
   while (ecap < min_entries) ecap *= 2;
   size_t icap = ecap * 2;
-  DictEntry *entries = xmalloc(ecap * sizeof(DictEntry));
+  bool small = ecap * sizeof(DictEntry) < ((size_t)1 << 20);
+  DictEntry *entries = small ? xmalloc(ecap * sizeof(DictEntry)) : malloc(ecap * sizeof(DictEntry));
+  int32_t *index = !entries ? NULL : small ? xmalloc(icap * sizeof(int32_t)) : malloc(icap * sizeof(int32_t));
+  if (!index) {
+    free(entries);
+    return false;
+  }
   size_t n = 0;
   for (size_t i = 0; i < d->nentries; i++) {
     if (d->entries[i].key.tag != V_ERR) entries[n++] = d->entries[i];
@@ -32,13 +39,14 @@ static void rebuild(Dict *d, size_t min_entries) {
   d->ecap = ecap;
   d->icap = icap;
   d->nentries = n;
-  d->index = xmalloc(icap * sizeof(int32_t));
+  d->index = index;
   for (size_t i = 0; i < icap; i++) d->index[i] = IDX_EMPTY;
   for (size_t i = 0; i < n; i++) {
     size_t slot = probe_start(d, entries[i].hash);
     while (d->index[slot] != IDX_EMPTY) slot = (slot + 1) & (icap - 1);
     d->index[slot] = (int32_t)i;
   }
+  return true;
 }
 
 static bool keys_identical(Value a, Value b) {
@@ -65,7 +73,8 @@ static size_t lookup(VM *vm, Dict *d, Value key, int64_t hash, bool *found, bool
         *found = true;
         return slot;
       }
-      if (e->key.tag == V_OBJ && key.tag == V_OBJ && e->key.u.o->kind == K_STR && key.u.o->kind == K_STR) {
+      if (e->key.tag == V_OBJ && key.tag == V_OBJ && e->key.u.o->kind == K_STR && key.u.o->kind == K_STR &&
+          !e->key.u.o->has_sub && !key.u.o->has_sub) {
         if (str_eq(as_str(e->key), as_str(key))) {
           *found = true;
           return slot;
@@ -105,7 +114,7 @@ Value dict_get(VM *vm, Dict *d, Value key) {
 }
 
 static int insert(VM *vm, Dict *d, Value key, int64_t hash, Value value) {
-  if (d->icap == 0) rebuild(d, 8);
+  if (d->icap == 0) (void)rebuild(d, 8);  /* small: cannot fail */
   bool found, err;
   size_t slot = lookup(vm, d, key, hash, &found, &err);
   if (err) return -1;
@@ -117,7 +126,10 @@ static int insert(VM *vm, Dict *d, Value key, int64_t hash, Value value) {
     return 0;
   }
   if (d->nentries == d->ecap) {
-    rebuild(d, d->used * 2 + 1);
+    if (!rebuild(d, d->used * 2 + 1)) {
+      vm_raise(vm, EXC_MemoryError, "out of memory");
+      return -1;
+    }
     slot = probe_start(d, hash);
     while (d->index[slot] != IDX_EMPTY) slot = (slot + 1) & (d->icap - 1);
   }

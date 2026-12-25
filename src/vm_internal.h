@@ -47,5 +47,16 @@ void vm_error_restore(VM *vm, const ErrorState *st);
 Value exc_attr(Value exc, Str *name);               /* attribute of an exception instance's own dict; None when unset (borrowed) */
 
 #define VM_CDEPTH_MAX 2500
+/* Guard for C functions that recurse into user data (compare, hash, nested iterators...). Every successful enter needs
+   one leave. On failure RecursionError is pending. */
+static inline bool vm_enter_recursive(VM *vm, const char *where) {
+  if (vm->cdepth >= VM_CDEPTH_MAX) {
+    vm_raise(vm, EXC_RecursionError, "maximum recursion depth exceeded%s", where);
+    return false;
+  }
+  vm->cdepth++;
+  return true;
+}
+static inline void vm_leave_recursive(VM *vm) { vm->cdepth--; }
 
 #endif

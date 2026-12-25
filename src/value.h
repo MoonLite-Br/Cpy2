@@ -61,6 +61,7 @@ struct Obj {
   uint8_t gc_tracked;
   uint8_t weak;  /* weak references to this object exist (see mod_weakref.c) */
   uint8_t finalized;  /* __del__ has run (or was found absent): it never runs twice */
+  uint8_t has_sub;  /* a str/bytes/bytearray of a user subclass: a Sub block sits in memory just before the object */
 };
 
 /* Container objects are linked into the cycle collector's list (see gc.c). */
@@ -103,6 +104,9 @@ void gc_untrack(GcObj *o);
 void *xmalloc(size_t n);
 void *xcalloc(size_t n);
 void *xrealloc(void *p, size_t n);
+extern bool mem_low;                    /* an allocation failed: MemoryError is due */
+bool mem_refill(void);                  /* re-takes the spare blocks; false while memory is still short */
+bool mem_check(VM *vm, size_t bytes);   /* false with MemoryError pending if that much cannot be allocated */
 /* Allocates a zeroed object of `size` bytes with refcount 1; container kinds are tracked by the collector. */
 void *obj_alloc(size_t size, ObjKind kind);
 
@@ -137,7 +141,7 @@ typedef struct Str {
 
 bool str_append_owned(Value *a, const Str *b);  /* a's refcount must be 1; appends in place, may move *a */
 
-/* Set when a Python class derives from tuple/list/dict/set (or for frozenset): the real class and the instance attributes. */
+/* Set when a Python class derives from tuple/list/dict/set/str/bytes/bytearray (or for frozenset): the real class and the instance attributes. */
 typedef struct Sub {
   struct Class *cls;
   struct Dict *attrs;
@@ -229,6 +233,7 @@ typedef struct Class {
   struct Class **mro;
   size_t nmro;
   struct Class *meta;  /* metaclass, or NULL for plain `type` */
+  bool slotted;        /* it and every base but object declare __slots__ without "__dict__": no other attributes */
 } Class;
 
 typedef struct Instance {
@@ -290,7 +295,10 @@ static inline BigInt *as_big(Value v) { return (BigInt *)v.u.o; }
 
 /* ---- tuples and lists ---- */
 
-Sub *obj_sub(Value v);  /* the subclass slot of a tuple/list/dict/set, else NULL */
+Sub *obj_sub(Value v);  /* the subclass slot of a tuple/list/dict/set (or of a subclassed str/bytes/bytearray), else NULL */
+Value obj_as_subclass(Value v, struct Class *cls);
+/* The result of a built-in __new__(cls, ...) called for a user subclass: a copy that remembers cls (str/bytes/bytearray). */
+Value new_for_class(const struct CallArgs *a, Value r, struct Class *base);  /* takes v; a str/bytes/bytearray comes back as a copy that remembers cls */
 Value tuple_new(size_t n);  /* items zero-initialised to None: fill with tuple_set_item */
 static inline Tuple *as_tuple(Value v) { return (Tuple *)v.u.o; }
 Value list_new(size_t capacity);

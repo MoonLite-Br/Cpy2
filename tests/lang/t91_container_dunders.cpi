@@ -1,0 +1,23 @@
+class L(list):
+    def __add__(self, o): return "add"
+    def __radd__(self, o): return "radd"
+    def __mul__(self, n): return "mul"
+    def __contains__(self, x): return "contains"
+    def __iter__(self): return iter([9, 9])
+    def __iadd__(self, o): return "iadd"
+    def __neg__(self): return "neg"
+    def __getitem__(self, i): return "gi"
+    def __len__(self): return 42
+l = L([1])
+print(l + [2], [2] + l, l * 2, 2 * l if False else "", 5 in l)
+print(list(l), [x for x in l], -l, l[0], len(l))
+l += [3]
+print(l)
+class T(tuple):
+    def __add__(self, o): return "tadd"
+    def __hash__(self): return 7
+print(T((1,)) + (2,), hash(T((1,))))
+class D(dict):
+    def __or__(self, o): return "dor"
+    def __contains__(self, k): return True
+print(D() | {}, 3 in D())
