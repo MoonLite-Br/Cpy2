@@ -1,5 +1,6 @@
-# Cpy2
+[![cpy-logo-on-dark-2264w.png](https://i.postimg.cc/gjy7DsNj/cpy-logo-on-dark-2264w.png)](https://postimg.cc/XBJxNfM6)
 
+# Cpy2
 Cpy2 is an interpreter, written in C11, for a scripting language with Python-like syntax. Source files use the
 `.cpi` extension. It does not load `.py` files and does not promise to run code written for CPython.
 
