@@ -5,7 +5,7 @@ bad=0
 fail() { echo "lint: $*"; bad=1; }
 
 # 1. only known top-level entries: new top-level files/dirs need a deliberate edit here.
-allowed=".github .gitattributes .gitignore CHANGELOG.md LICENSE Makefile README.md SPEC.md bench docs lib src tests tools"
+allowed=".github .gitattributes .gitignore CHANGELOG.md LICENSE Makefile README.md SPEC.md bench docs lib scripts src tests tools"
 for e in $(git ls-files | cut -d/ -f1 | sort -u); do
   case " $allowed " in *" $e "*) ;; *) fail "unexpected top-level entry: $e" ;; esac
 done
