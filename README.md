@@ -8,9 +8,14 @@ Cpy2 is an interpreter, written in C11, for a scripting language with Python-lik
 This is a pre-release (2.0.0-dev). The language may still change between versions. There are known bugs that can
 crash the interpreter, so do not use it to run untrusted code or for anything you depend on.
 
+**Latest release:** [v2.0.0-dev.18](https://github.com/MoonLite-Br/Cpy2/releases/tag/v2.0.0-dev.18)
+(linux x86_64/arm64, Termux arm64, and `.deb` packages).
+
 ## Building
 
-You need a C11 compiler and `make`. There are no third-party libraries. On Termux, use `clang`.
+You need a C11 compiler and `make`. There are no third-party libraries. On Termux, use `clang` (same `make`
+flow as desktop). Prebuilt Termux arm64 binaries are on the [Releases](https://github.com/MoonLite-Br/Cpy2/releases)
+page if you do not want to compile on device.
 
 ```sh
 make          # builds bin/cpy2
@@ -21,7 +26,8 @@ With gcc, `make pgo` produces a faster build. It runs the programs in `bench/` t
 recompiles with it.
 
 The interpreter looks for its standard library in `../lib`, relative to the binary. If you move `bin/cpy2`, move
-`lib/` with it or add the library directory to `CPY2PATH`.
+`lib/` with it or add the library directory to `CPY2PATH`. Release binaries embed the standard library, so a
+standalone `cpy2-*.bin` does not need a separate `lib/` next to it.
 
 ## Running a program
 
