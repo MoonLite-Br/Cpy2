@@ -1,42 +1,113 @@
 # Cpy2
 
-A small scripting language with Python-inspired syntax, written in C11. Source files end in `.cpi`.
+Cpy2 is an interpreter, written in C11, for a scripting language with Python-like syntax. Source files use the
+`.cpi` extension. It does not load `.py` files and does not promise to run code written for CPython.
 
-> **Status: 2.0.0-dev.18.**
-> Mature 1.x: [Cpy](https://github.com/MoonLite-Br/Cpy).
+## Status
 
+This is a pre-release (2.0.0-dev). The language may still change between versions. There are known bugs that can
+crash the interpreter, so do not use it to run untrusted code or for anything you depend on.
 
-## Build and test
+## Building
+
+You need a C11 compiler and `make`. There are no third-party libraries. On Termux, use `clang`.
 
 ```sh
-make            # builds bin/cpy2
-make check      # runs the test-suite
-make check-asan # same, under AddressSanitizer + UBSan
-make lint       # repository hygiene gate
-make check-portable # gcc/clang x signed/unsigned char
-make check-gcstress  # ASan build collecting cycles at every safe point
+make          # builds bin/cpy2
+make check    # runs the tests
 ```
 
-Needs only a C11 compiler and `make` (works with `clang` on Termux).
+With gcc, `make pgo` produces a faster build. It runs the programs in `bench/` to collect a profile and then
+recompiles with it.
 
-## Layout
+The interpreter looks for its standard library in `../lib`, relative to the binary. If you move `bin/cpy2`, move
+`lib/` with it or add the library directory to `CPY2PATH`.
+
+## Running a program
+
+Save this as `hello.cpi`:
+
+```python
+import threading
+from dataclasses import dataclass
+
+
+@dataclass
+class Point:
+    x: int
+    y: int
+
+
+def squares(n):
+    for i in range(n):
+        yield i * i
+
+
+print(Point(2, 3))
+print(list(squares(5)))
+
+worker = threading.Thread(target=print, args=("hello from a thread",))
+worker.start()
+worker.join()
+```
+
+```console
+$ bin/cpy2 hello.cpi
+Point(x=2, y=3)
+[0, 1, 4, 9, 16]
+hello from a thread
+```
+
+To run a single line, use `-c`:
+
+```console
+$ bin/cpy2 -c 'print(2**100)'
+1267650600228229401496703205376
+```
+
+`bin/cpy2 -h` lists the other options and the exit codes.
+
+## Differences from Python
+
+Some that you are likely to run into:
+
+- There is no `eval` or `exec`.
+- `except*`, `asyncio.TaskGroup` and `os.fork` are missing.
+- Names such as `__x` inside a class are not mangled.
+- `int` and `float` cannot be subclassed.
+- TLS is not implemented, so `https` URLs raise `URLError`.
+- By default, Ctrl+C ends the process without raising `KeyboardInterrupt`, so `finally` blocks do not run.
+- Parts of the standard library are not written yet, including `csv`, `decimal`, `statistics`, `sqlite3` and
+  `concurrent.futures`.
+
+This list is not complete. Section 10 of [SPEC.md](SPEC.md) describes more limitations.
+
+## Source layout
 
 | Path | Contents |
 | --- | --- |
-| `SPEC.md` | language and runtime specification (source of truth) |
-| `src/` | the C implementation |
-| `lib/` | standard library written in `.cpi` |
-| `tests/lang/` | language tests: `tNN_name.cpi` with expected output `tNN_name.out` |
-| `tests/xfail.txt` | tests that must fail until their feature lands; the list only shrinks |
-| `bench/` | benchmarks |
-| `tools/` | repository tooling |
+| `SPEC.md` | language and runtime specification |
+| `src/` | interpreter and native modules, in C |
+| `lib/` | standard library, in `.cpi` |
+| `tests/lang/` | language tests; each `.cpi` file has a matching `.out` file |
+| `tests/xfail.txt` | tests that are expected to fail for now |
+| `bench/` | benchmark programs |
+| `tools/` | repository scripts |
 
-## Contributing rules
+## Contributing
 
-- Behaviour changes start in `SPEC.md`; every change comes with a test.
-- No work notes, scratch files, generated files or build products in the tree; `make lint` enforces it.
-- No `TODO` without an issue number, e.g. `TODO(#12)`.
-- CI must be green: Linux x86_64/arm64, sanitizers, Android NDK build.
-- `make check-portable` runs gcc and clang, with signed and unsigned `char` (ARM default), before you push.
+`SPEC.md` defines how the language should behave. To change behaviour, edit the spec first, and include a test with
+every change. When a test listed in `tests/xfail.txt` starts passing, remove it from the list.
 
-Licence: MIT (see `LICENSE`).
+Before you push, run:
+
+```sh
+make gate             # lint, tests, sanitizers, thread checks and fuzzing
+make check-portable   # needs gcc and clang
+```
+
+Do not commit build output or scratch files. A `TODO` needs an issue number, as in `TODO(#12)`.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
