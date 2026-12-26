@@ -31,6 +31,12 @@ def _instance_copy(x):
     d = getattr(x, '__dict__', None)
     if d is not None:
         y.__dict__.update(d)
+    for member in _members(cls):
+        try:
+            value = member.__get__(x)
+        except AttributeError:
+            continue
+        member.__set__(y, value)
     return y
 
 
@@ -149,16 +155,25 @@ def deepcopy(x, memo=None, _nil=[]):
             if state is not None:
                 for k, v in state.items():
                     y.__dict__[deepcopy(k, memo)] = deepcopy(v, memo)
-            for klass in cls.__mro__:
-                for slot in getattr(klass, '__slots__', ()):
-                    if hasattr(x, slot):
-                        setattr(y, slot, deepcopy(getattr(x, slot), memo))
+            for member in _members(cls):
+                try:
+                    value = member.__get__(x)
+                except AttributeError:
+                    continue
+                member.__set__(y, deepcopy(value, memo))
         else:
             raise Error('un(deep)copyable object of type %s' % cls)
     if y is not x:
         memo[d] = y
         _keep_alive(x, memo)
     return y
+
+
+def _members(cls):
+    for klass in cls.__mro__:
+        for attr in list(klass.__dict__.values()):
+            if type(attr).__name__ == 'member_descriptor':
+                yield attr
 
 
 def _deepcopy_container(x, memo):

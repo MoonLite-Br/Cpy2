@@ -534,7 +534,47 @@ static Value module_new_fn(VM *vm, const CallArgs *a) {
   return m;
 }
 
+/* ---- member descriptors (__slots__) ---- */
+
+static bool member_self(VM *vm, const CallArgs *a, const char *method, size_t n) {
+  if (args_count(vm, a, method, n, n + (strcmp(method, "__get__") == 0)) < 0) return false;
+  if (val_is_obj(a->pos[0], K_INSTANCE) && ((Instance *)a->pos[0].u.o)->cls == vm->member_class) return true;
+  vm_raise(vm, EXC_TypeError, "descriptor '%s' requires a 'member_descriptor' object", method);
+  return false;
+}
+
+static Value md_get(VM *vm, const CallArgs *a) {
+  if (!member_self(vm, a, "__get__", 2)) return VAL_ERR;
+  return a->pos[1].tag == V_NONE ? val_incref(a->pos[0]) : member_get(vm, a->pos[0], a->pos[1]);
+}
+
+static Value md_set(VM *vm, const CallArgs *a) {
+  if (!member_self(vm, a, "__set__", 3)) return VAL_ERR;
+  return member_set(vm, a->pos[0], a->pos[1], a->pos[2]) < 0 ? VAL_ERR : VAL_NONE;
+}
+
+static Value md_delete(VM *vm, const CallArgs *a) {
+  if (!member_self(vm, a, "__delete__", 2)) return VAL_ERR;
+  return member_set(vm, a->pos[0], a->pos[1], VAL_ERR) < 0 ? VAL_ERR : VAL_NONE;
+}
+
+static Value md_repr(VM *vm, const CallArgs *a) {
+  if (!member_self(vm, a, "__repr__", 1)) return VAL_ERR;
+  const Instance *d = (const Instance *)a->pos[0].u.o;
+  Value name = dict_get_cstr(d->dict, "__name__");
+  Buf b = {0};
+  buf_cstr(&b, "<member '");
+  buf_cstr(&b, as_str(name)->data);
+  buf_cstr(&b, "' of '");
+  buf_cstr(&b, ((const Class *)d->slots[0].u.o)->name->data);
+  buf_cstr(&b, "' objects>");
+  return buf_to_str(&b);
+}
+
 void types_object_init(VM *vm) {
+  static const MethodDef member_defs[] = {{"__get__", md_get}, {"__set__", md_set}, {"__delete__", md_delete},
+                                          {"__repr__", md_repr}};
+  register_methods(vm, vm->member_class, member_defs, sizeof member_defs / sizeof *member_defs);
   static const MethodDef object_defs[] = {{"__init__", o_init}, {"__repr__", o_repr}, {"__str__", o_str},
                                           {"__eq__", o_eq},     {"__ne__", o_ne},     {"__hash__", o_hash},
                                           {"__setattr__", o_setattr}, {"__delattr__", o_delattr}, {"__getattribute__", o_getattribute}, {"__new__", object_new_fn}};

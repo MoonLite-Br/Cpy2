@@ -228,7 +228,7 @@ def _make_init(cls, fs, frozen, has_post_init):
             if frozen:
                 setter(self, f.name, v)
             else:
-                self.__dict__[f.name] = v
+                setattr(self, f.name, v)
         if has_post_init:
             self.__post_init__(*initvars)
 
@@ -305,7 +305,8 @@ def _gt(a, b): return a > b
 def _ge(a, b): return a >= b
 
 
-def _process_class(cls, init, repr, eq, order, unsafe_hash, frozen, kw_only, match_args=True, slots=False):
+def _process_class(cls, init, repr, eq, order, unsafe_hash, frozen, kw_only, match_args=True, slots=False,
+                   weakref_slot=False):
     fields_map = {}
     for b in cls.__mro__[-1:0:-1]:
         base_fields = b.__dict__.get(_FIELDS)
@@ -396,13 +397,39 @@ def _process_class(cls, init, repr, eq, order, unsafe_hash, frozen, kw_only, mat
             cls.__doc__ = cls.__name__ + '(' + ', '.join(['%s' % f.name for f in real]) + ')'
         except (TypeError, AttributeError):
             pass
+    if slots:
+        cls = _add_slots(cls, real, frozen, weakref_slot)
+    elif weakref_slot:
+        raise TypeError('weakref_slot is True but slots is False')
     return cls
+
+
+def _add_slots(cls, fs, frozen, weakref_slot):
+    # __slots__ only takes effect when a class is created, so build the class again.
+    if '__slots__' in cls.__dict__:
+        raise TypeError('%s already specifies __slots__' % (cls.__name__,))
+    inherited = set()
+    for base in cls.__mro__[1:]:
+        inherited.update(base.__dict__.get('__slots__', ()))
+    names = [f.name for f in fs]
+    ns = dict(cls.__dict__)
+    ns['__slots__'] = tuple(n for n in names if n not in inherited)
+    if weakref_slot and '__weakref__' not in inherited:
+        ns['__slots__'] += ('__weakref__',)
+    for name in names:
+        ns.pop(name, None)
+    ns.pop('__dict__', None)
+    ns.pop('__weakref__', None)
+    new = type(cls)(cls.__name__, cls.__bases__, ns)
+    if frozen:
+        new.__setattr__, new.__delattr__ = _make_frozen(new, fs)
+    return new
 
 
 def dataclass(cls=None, /, *, init=True, repr=True, eq=True, order=False, unsafe_hash=False, frozen=False,
               match_args=True, kw_only=False, slots=False, weakref_slot=False):
     def wrap(c):
-        return _process_class(c, init, repr, eq, order, unsafe_hash, frozen, kw_only, match_args, slots)
+        return _process_class(c, init, repr, eq, order, unsafe_hash, frozen, kw_only, match_args, slots, weakref_slot)
 
     if cls is None:
         return wrap

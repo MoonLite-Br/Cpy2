@@ -7,6 +7,8 @@
 #include "ast.h"
 #include "version.h"
 #include "vm.h"
+#include "thread.h"
+#include <unistd.h>
 
 static int usage(FILE *out) {
   fputs("usage: cpy2 [options] [file.cpi [args...]]\n"
@@ -76,6 +78,10 @@ static int run(char *src, const char *name, int argc, char **argv) {
   vm_set_argv(vm, argc, argv);
   int rc = vm_run_source(vm, src, name);
   fflush(stdout);
+  if (thread_running_count() > 0) {  /* daemon threads are still inside the interpreter: leave without tearing it down */
+    io_flush_idle();  /* not fflush(NULL): that waits for a stream a daemon is blocked reading */
+    _exit(rc);
+  }
   vm_free(vm);
   free(src);
   return rc;

@@ -1,0 +1,29 @@
+import os, threading, time, subprocess
+
+# closing, flushing and positioning a file another thread is blocked reading must not stop the other threads
+path = '/tmp/cpy2_t114_%d' % os.getpid()
+subprocess.run(['mkfifo', path], check=True)
+wr = os.open(path, os.O_RDWR)
+f = open(path)
+got = []
+reader = threading.Thread(target=lambda: got.append(f.readline()))
+reader.start()
+time.sleep(0.1)
+start = time.monotonic()
+f.flush()
+f.close()
+print('closed', f.closed, time.monotonic() - start < 0.5)
+ticks = []
+for i in range(3):
+    time.sleep(0.05)
+    ticks.append(i)
+print('ticks', ticks)
+os.write(wr, b'late\n')
+reader.join()
+print('reader got', got)
+try:
+    f.readline()
+except ValueError:
+    print('read after close: ValueError')
+os.close(wr)
+os.remove(path)

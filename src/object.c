@@ -74,6 +74,13 @@ void *xrealloc(void *p, size_t n) {
   return q;
 }
 
+bool mem_short(VM *vm) {
+  if (!mem_low) return false;
+  mem_low = false;
+  vm_raise(vm, EXC_MemoryError, "out of memory");
+  return true;
+}
+
 bool mem_check(VM *vm, size_t bytes) {
   if (bytes < ((size_t)64 << 10)) return true;
   void *volatile p = malloc(bytes);  /* volatile: the compiler must not drop the malloc/free pair */
@@ -291,8 +298,12 @@ static void obj_free_now(Obj *o) {
     }
     case K_INSTANCE: {
       Instance *i = (Instance *)o;
-      val_decref(val_obj(i->cls));
-      val_decref(val_obj(i->dict));
+      Class *cls = i->cls;
+      if (i->dict) val_decref(val_obj(i->dict));
+      for (uint32_t k = 0; k < i->nslots; k++) {
+        if (!val_is_err(i->slots[k])) val_decref(i->slots[k]);
+      }
+      val_decref(val_obj(cls));
       break;
     }
     case K_MODULE: {
@@ -315,9 +326,15 @@ static void obj_free_now(Obj *o) {
  * outermost release returns, as CPython's "trashcan" does. A queued object has already left the cycle collector's
  * lists and told its weak references, so nothing can reach it while it waits. */
 #define FREE_DEPTH_MAX 100
-static int free_depth;
-static Obj **free_queue;
-static size_t free_queue_n, free_queue_cap;
+static _Thread_local int free_depth;  /* per thread: a finalizer may let another thread run in the middle of a release */
+static _Thread_local Obj **free_queue;
+static _Thread_local size_t free_queue_n, free_queue_cap;
+
+void gc_thread_exit(void) {
+  free(free_queue);
+  free_queue = NULL;
+  free_queue_cap = 0;
+}
 
 void obj_free(Obj *o) {
   if (free_depth >= FREE_DEPTH_MAX) {
@@ -533,9 +550,11 @@ Value bound_new(Value self, Value func) {
 }
 
 Value instance_new(Class *cls) {
-  Instance *i = obj_alloc(sizeof(Instance), K_INSTANCE);
+  Instance *i = obj_alloc(sizeof(Instance) + cls->nslots * sizeof(Value), K_INSTANCE);
   i->cls = (Class *)val_incref(val_obj(cls)).u.o;
-  i->dict = as_dict(dict_new());
+  i->dict = cls->no_dict ? NULL : as_dict(dict_new());
+  i->nslots = cls->nslots;
+  for (uint32_t k = 0; k < i->nslots; k++) i->slots[k] = VAL_ERR;
   return val_obj(i);
 }
 

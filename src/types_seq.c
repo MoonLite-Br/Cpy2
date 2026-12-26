@@ -64,9 +64,37 @@ static int merge_sort(VM *vm, SortItem *a, SortItem *tmp, size_t n) {
 }
 
 /* Sorts the items of `l` in place; key may be None/absent (VAL_NONE or VAL_ERR). */
+static int sort_items(VM *vm, List *l, Value key, bool reverse);
+
+/* __lt__, key= and other threads can reach the list while it is sorted. So its storage is taken away for the duration:
+ * they see an empty list, and whatever they put into it is dropped with a ValueError. */
 int list_sort(VM *vm, List *l, Value key, bool reverse) {
+  if (l->n < 2) return 0;
+  List work = *l;
+  l->items = NULL;
+  l->n = 0;
+  l->cap = 0;
+  int rc = sort_items(vm, &work, key, reverse);
+  Value *added = l->items;
+  size_t nadded = l->n;
+  l->items = work.items;
+  l->n = work.n;
+  l->cap = work.cap;
+  if (added) {
+    for (size_t i = 0; i < nadded; i++) val_decref(added[i]);
+    free(added);
+    if (rc == 0) {
+      vm_raise(vm, EXC_ValueError, "list modified during sort");
+      rc = -1;
+    }
+  }
+  return rc;
+}
+
+static int sort_items(VM *vm, List *l, Value key, bool reverse) {
   size_t n = l->n;
   if (n < 2) return 0;
+  if (!mem_check(vm, 2 * n * sizeof(SortItem))) return -1;
   SortItem *items = xmalloc(n * sizeof *items);
   SortItem *tmp = xmalloc(n * sizeof *tmp);
   bool use_key = !val_is_err(key) && key.tag != V_NONE;
@@ -274,6 +302,10 @@ static Value tuple_new_fn(VM *vm, const CallArgs *a) {
   if (val_is_obj(a->pos[1], K_TUPLE) && class_of(vm, a->pos[1]) == (Class *)a->pos[0].u.o) return val_incref(a->pos[1]);
   Value l = list_from_iterable(vm, a->pos[1]);
   if (val_is_err(l)) return l;
+  if (!mem_check(vm, as_list(l)->n * sizeof(Value))) {
+    val_decref(l);
+    return VAL_ERR;
+  }
   Value t = tuple_new(as_list(l)->n);
   for (size_t i = 0; i < as_list(l)->n; i++) as_tuple(t)->items[i] = val_incref(as_list(l)->items[i]);
   val_decref(l);
@@ -369,9 +401,14 @@ static Value d_setdefault(VM *vm, const CallArgs *a) {
 int dict_update_from(VM *vm, Dict *self, Value src) {
   if (val_is_obj(src, K_DICT)) {
     Dict *s = as_dict(src);
-    for (size_t i = 0; i < s->nentries; i++) {
-      if (s->entries[i].key.tag == V_ERR) continue;
-      if (dict_set(vm, self, s->entries[i].key, s->entries[i].value) < 0) return -1;
+    size_t pos = 0;
+    Value key, value;
+    int64_t hash;
+    while (dict_next_held(s, &pos, &key, &value, &hash)) {
+      int rc = dict_set(vm, self, key, value);
+      val_decref(key);
+      val_decref(value);
+      if (rc < 0) return -1;
     }
     return 0;
   }
@@ -631,20 +668,22 @@ Value set_combine(VM *vm, Value left, Value right, int op) {
   Dict *l = as_dict(left), *r = as_dict(rset);
   Value out = set_new();
   bool err = false;
-  for (size_t i = 0; i < l->nentries && !err; i++) {
-    DictEntry *e = &l->entries[i];
-    if (e->key.tag == V_ERR) continue;
-    DictEntry *f = dict_find(vm, r, e->key, e->hash, &err);
-    if (err) break;
-    bool keep = op == 0 || (op == 1 && f) || (op == 2 && !f) || (op == 3 && !f);
-    if (keep && dict_set(vm, as_dict(out), e->key, VAL_NONE) < 0) err = true;
+  size_t pos = 0;
+  Value key, value;
+  int64_t hash;
+  while (!err && dict_next_held(l, &pos, &key, &value, &hash)) {
+    DictEntry *f = dict_find(vm, r, key, hash, &err);
+    bool keep = !err && (op == 0 || (op == 1 && f) || (op == 2 && !f) || (op == 3 && !f));
+    if (keep && dict_set(vm, as_dict(out), key, VAL_NONE) < 0) err = true;
+    val_decref(key);
+    val_decref(value);
   }
-  for (size_t i = 0; i < r->nentries && !err && (op == 0 || op == 3); i++) {
-    DictEntry *e = &r->entries[i];
-    if (e->key.tag == V_ERR) continue;
-    DictEntry *f = dict_find(vm, l, e->key, e->hash, &err);
-    if (err) break;
-    if ((op == 0 || !f) && dict_set(vm, as_dict(out), e->key, VAL_NONE) < 0) err = true;
+  pos = 0;
+  while (!err && (op == 0 || op == 3) && dict_next_held(r, &pos, &key, &value, &hash)) {
+    DictEntry *f = dict_find(vm, l, key, hash, &err);
+    if (!err && (op == 0 || !f) && dict_set(vm, as_dict(out), key, VAL_NONE) < 0) err = true;
+    val_decref(key);
+    val_decref(value);
   }
   if (!val_is_err(tmp)) val_decref(tmp);
   if (err) {
@@ -694,14 +733,14 @@ static Value s_subset_impl(VM *vm, const CallArgs *a, const char *name, bool sup
   Dict *x = sup ? as_dict(other) : self;
   Dict *y = sup ? self : as_dict(other);
   bool result = true, err = false;
-  for (size_t i = 0; i < x->nentries && !err; i++) {
-    if (x->entries[i].key.tag == V_ERR) continue;
-    DictEntry *f = dict_find(vm, y, x->entries[i].key, x->entries[i].hash, &err);
-    if (err) break;
-    if (disjoint ? f != NULL : f == NULL) {
-      result = false;
-      break;
-    }
+  size_t pos = 0;
+  Value key, value;
+  int64_t hash;
+  while (result && !err && dict_next_held(x, &pos, &key, &value, &hash)) {
+    DictEntry *f = dict_find(vm, y, key, hash, &err);
+    if (!err && (disjoint ? f != NULL : f == NULL)) result = false;
+    val_decref(key);
+    val_decref(value);
   }
   val_decref(other);
   return err ? VAL_ERR : val_bool(result);

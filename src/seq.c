@@ -200,6 +200,7 @@ Value val_getitem_raw(VM *vm, Value obj, Value key) {
         if (val_is_obj(key, K_SLICE)) {
           int64_t a, b, st, cnt;
           if (slice_resolve(vm, (Slice *)key.u.o, n, &a, &b, &st, &cnt) < 0) return VAL_ERR;
+          if (!mem_check(vm, (size_t)cnt * sizeof(Value))) return VAL_ERR;
           Value out = is_list ? list_new((size_t)cnt) : tuple_new((size_t)cnt);
           for (int64_t k = 0; k < cnt; k++) {
             Value item = val_incref(items[a + k * st]);
@@ -222,13 +223,19 @@ Value val_getitem_raw(VM *vm, Value obj, Value key) {
         if (val_is_obj(key, K_SLICE)) {
           int64_t a, b, st, cnt;
           if (slice_resolve(vm, (Slice *)key.u.o, n, &a, &b, &st, &cnt) < 0) return VAL_ERR;
+          if (!mem_check(vm, 2 * s->len)) return VAL_ERR;
           if (st == 1) return cnt == 0 ? str_new("", 0) : str_substr(s, (size_t)a, (size_t)b);
+          if (!mem_check(vm, (size_t)cnt * sizeof(Value))) return VAL_ERR;
           Value parts = list_new((size_t)cnt);
           size_t total = 0;
           for (int64_t k = 0; k < cnt; k++) {
             Value c = str_char_at(s, (size_t)(a + k * st));
             total += as_str(c)->len;
             list_append(as_list(parts), c);
+            if (mem_short(vm)) {
+              val_decref(parts);
+              return VAL_ERR;
+            }
           }
           char *buf = xmalloc(total + 1);
           size_t off = 0;

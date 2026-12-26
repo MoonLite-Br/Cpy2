@@ -87,31 +87,41 @@ int cp_full_fold(uint32_t cp, uint32_t out[3]) {
   return full_map(special_fold, COUNT(special_fold), cp, cp_lower(cp), out);
 }
 
+#define IN(table) in_ranges(table, COUNT(table), cp)
+
 bool cp_is_alpha(uint32_t cp) {
   if (cp < 0x80) return (cp >= 'a' && cp <= 'z') || (cp >= 'A' && cp <= 'Z');
-  if (cp == 0xAA || cp == 0xB5 || cp == 0xBA) return true;
-  if (cp >= 0xC0 && cp <= 0x24F) return cp != 0xD7 && cp != 0xF7;
-  if (cp >= 0x370 && cp <= 0x3FF) return cp != 0x37E && cp != 0x387;
-  if (cp >= 0x400 && cp <= 0x481) return true;
-  if (cp >= 0x48A && cp <= 0x52F) return true;
-  if (cp >= 0x1E00 && cp <= 0x1EFF) return true;
-  if (cp >= 0x3040 && cp <= 0x30FF) return cp != 0x30FB;
-  if (cp >= 0x3400 && cp <= 0x9FFF) return true;
-  if (cp >= 0xAC00 && cp <= 0xD7A3) return true;
-  return false;
+  return IN(range_alpha);
 }
 
 bool cp_is_digit(uint32_t cp) {
-  /* Start code points of the Unicode Nd (decimal digit) blocks, each 10 long. */
-  static const uint32_t nd[] = {
-      0x0030, 0x0660, 0x06F0, 0x07C0, 0x0966, 0x09E6, 0x0A66, 0x0AE6, 0x0B66, 0x0BE6, 0x0C66, 0x0CE6, 0x0D66,
-      0x0DE6, 0x0E50, 0x0ED0, 0x0F20, 0x1040, 0x1090, 0x17E0, 0x1810, 0x1946, 0x19D0, 0x1A80, 0x1A90, 0x1B50,
-      0x1BB0, 0x1C40, 0x1C50, 0xA620, 0xA8D0, 0xA900, 0xA9D0, 0xA9F0, 0xAA50, 0xABF0, 0xFF10};
-  if (cp < 0x30) return false;
-  if (cp <= '9') return true;
-  for (size_t i = 1; i < sizeof nd / sizeof nd[0]; i++)
-    if (cp >= nd[i] && cp < nd[i] + 10) return true;
-  return false;
+  if (cp < 0x80) return cp >= '0' && cp <= '9';
+  return IN(range_digit);
+}
+
+bool cp_is_decimal(uint32_t cp) {
+  if (cp < 0x80) return cp >= '0' && cp <= '9';
+  return IN(range_decimal);
+}
+
+bool cp_is_numeric(uint32_t cp) {
+  if (cp < 0x80) return cp >= '0' && cp <= '9';
+  return IN(range_numeric);
+}
+
+bool cp_is_printable(uint32_t cp) {
+  if (cp < 0x80) return cp >= 0x20 && cp < 0x7F;
+  return IN(range_printable);
+}
+
+bool cp_is_id_start(uint32_t cp) {
+  if (cp < 0x80) return cp == '_' || cp_is_alpha(cp);
+  return IN(range_id_start);
+}
+
+bool cp_is_id_continue(uint32_t cp) {
+  if (cp < 0x80) return cp == '_' || cp_is_alpha(cp) || cp_is_digit(cp);
+  return IN(range_id_continue);
 }
 
 bool cp_is_space(uint32_t cp) {

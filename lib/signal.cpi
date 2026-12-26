@@ -1,6 +1,6 @@
 """signal - set handlers for asynchronous events.
 
-Handlers run between interpreter instructions in the main (only) thread, as in CPython. The default SIGINT
+Handlers run between interpreter instructions in the main thread, as in CPython. The default SIGINT
 behaviour is left to the operating system until a handler is installed (signal.default_int_handler raises
 KeyboardInterrupt)."""
 

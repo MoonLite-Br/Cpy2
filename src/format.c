@@ -110,7 +110,14 @@ static int parse_spec(VM *vm, const Str *s, Spec *sp) {
       return -1;
     }
     sp->has_prec = true;
-    while (i < len && p[i] >= '0' && p[i] <= '9') sp->prec = sp->prec * 10 + (p[i++] - '0');
+    while (i < len && p[i] >= '0' && p[i] <= '9') {
+      sp->prec = sp->prec * 10 + (p[i++] - '0');
+      if (sp->prec > 1 << 30) {
+        vm_raise(vm, EXC_ValueError, "precision too big");
+        return -1;
+      }
+    }
+    if (!mem_check(vm, 3 * (size_t)sp->prec + 512)) return -1;
   }
   if (sp->has_width && (sp->width > SIZE_MAX / 32 || !mem_check(vm, 3 * sp->width * 4))) {
     if (!val_is_err(vm->exc)) vm_raise(vm, EXC_MemoryError, "format width is too large");
@@ -483,10 +490,14 @@ Value str_percent(VM *vm, Str *fmt, Value args) {
         left = true;
         wi = -wi;
       }
+      if (wi > 1 << 30) goto too_big;
       width = (int)wi;
       i++;
     } else {
-      while (i < len && p[i] >= '0' && p[i] <= '9') width = width * 10 + (p[i++] - '0');
+      while (i < len && p[i] >= '0' && p[i] <= '9') {
+        if (width > (1 << 30) / 10) goto too_big;
+        width = width * 10 + (p[i++] - '0');
+      }
     }
     if (width > 0 && !mem_check(vm, 3 * (size_t)width + out.len)) {
       buf_free(&out);
@@ -502,10 +513,18 @@ Value str_percent(VM *vm, Str *fmt, Value args) {
           buf_free(&out);
           return VAL_ERR;
         }
+        if (wi > 1 << 30) goto too_big;
         prec = (int)wi;
         i++;
       } else {
-        while (i < len && p[i] >= '0' && p[i] <= '9') prec = prec * 10 + (p[i++] - '0');
+        while (i < len && p[i] >= '0' && p[i] <= '9') {
+          if (prec > (1 << 30) / 10) goto too_big;
+          prec = prec * 10 + (p[i++] - '0');
+        }
+      }
+      if (prec > 0 && !mem_check(vm, 3 * (size_t)prec + out.len)) {
+        buf_free(&out);
+        return VAL_ERR;
       }
     }
     while (i < len && (p[i] == 'l' || p[i] == 'h' || p[i] == 'L')) i++;
@@ -601,7 +620,7 @@ Value str_percent(VM *vm, Str *fmt, Value args) {
         break;
       }
       case 's': case 'r': case 'a': {
-        Value s = conv == 's' ? val_str(vm, arg) : val_repr(vm, arg);
+        Value s = conv == 's' ? val_str(vm, arg) : conv == 'a' ? val_ascii(vm, arg) : val_repr(vm, arg);
         if (val_is_err(s)) {
           status = -1;
           break;
@@ -615,7 +634,8 @@ Value str_percent(VM *vm, Str *fmt, Value args) {
           }
           slen = k;
         }
-        buf_add(&body, as_str(s)->data, slen);
+        if (buf_room(vm, &body, slen)) buf_add(&body, as_str(s)->data, slen);
+        else status = -1;
         val_decref(s);
         break;
       }
@@ -636,6 +656,11 @@ Value str_percent(VM *vm, Str *fmt, Value args) {
     sp.width = (size_t)width;
     sp.zero = zero && !left;
     sp.align = left ? '<' : 0;
+    if (!buf_room(vm, &out, body.len + (size_t)(width > 0 ? width : 0) + 8)) {
+      buf_free(&body);
+      buf_free(&out);
+      return VAL_ERR;
+    }
     emit_padded(&out, &sp, prefix, body.p ? body.p : "", body.len, '>', numeric);
     buf_free(&body);
     (void)start;
@@ -645,6 +670,9 @@ Value str_percent(VM *vm, Str *fmt, Value args) {
     return vm_raise(vm, EXC_TypeError, "not all arguments converted during string formatting");
   }
   return buf_to_str(&out);
+too_big:
+  buf_free(&out);
+  return vm_raise(vm, EXC_ValueError, "width or precision too big");
 }
 
 /* ---- str.format ---- */
@@ -657,6 +685,7 @@ typedef struct FmtState {
   size_t nkw;
   size_t next_auto;
   int mode;  /* 0 unknown, 1 automatic, 2 manual */
+  Value mapping;  /* format_map: names are looked up here; VAL_ERR for format() */
 } FmtState;
 
 static Value fmt_run(VM *vm, const char *p, size_t len, FmtState *st, int depth);
@@ -689,7 +718,15 @@ static Value fmt_field(VM *vm, const char *f, size_t flen, FmtState *st, int dep
   size_t k = 0;
   while (k < name_end && f[k] != '.' && f[k] != '[') k++;
   Value obj;
-  if (k == 0) {
+  Value found = VAL_ERR;  /* owned, from format_map */
+  if (!val_is_err(st->mapping)) {
+    if (k == 0 || (f[0] >= '0' && f[0] <= '9')) return vm_raise(vm, EXC_ValueError, "Format string contains positional fields%s", "");
+    Value nm = str_new(f, k);
+    found = val_getitem(vm, st->mapping, nm);
+    val_decref(nm);
+    if (val_is_err(found)) return VAL_ERR;
+    obj = found;
+  } else if (k == 0) {
     if (st->mode == 2) return vm_raise(vm, EXC_ValueError, "cannot switch from manual field specification to automatic field numbering");
     st->mode = 1;
     if (st->next_auto >= st->nargs) return vm_raise(vm, EXC_IndexError, "Replacement index %zu out of range for positional args tuple", st->next_auto);
@@ -713,7 +750,7 @@ static Value fmt_field(VM *vm, const char *f, size_t flen, FmtState *st, int dep
       return VAL_ERR;
     }
   }
-  Value cur = val_incref(obj);
+  Value cur = val_is_err(found) ? val_incref(obj) : found;
   while (k < name_end) {
     if (f[k] == '.') {
       size_t j = k + 1;
@@ -753,7 +790,7 @@ static Value fmt_field(VM *vm, const char *f, size_t flen, FmtState *st, int dep
   }
   Value converted = cur;
   if (conv == 'r' || conv == 'a') {
-    converted = val_repr(vm, cur);
+    converted = conv == 'a' ? val_ascii(vm, cur) : val_repr(vm, cur);
     val_decref(cur);
   } else if (conv == 's') {
     converted = val_str(vm, cur);
@@ -799,7 +836,8 @@ static Value fmt_run(VM *vm, const char *p, size_t len, FmtState *st, int depth)
         return vm_raise(vm, EXC_ValueError, "expected '}' before end of string");
       }
       Value piece = fmt_field(vm, p + i + 1, j - i - 2, st, depth);
-      if (val_is_err(piece)) {
+      if (val_is_err(piece) || !buf_room(vm, &out, as_str(piece)->len)) {
+        val_decref(piece);
         buf_free(&out);
         return VAL_ERR;
       }
@@ -823,6 +861,11 @@ static Value fmt_run(VM *vm, const char *p, size_t len, FmtState *st, int depth)
 }
 
 Value str_format_method(VM *vm, Str *fmt, Value *args, size_t nargs, Str **kwn, Value *kwv, size_t nkw) {
-  FmtState st = {args, nargs, kwn, kwv, nkw, 0, 0};
+  FmtState st = {args, nargs, kwn, kwv, nkw, 0, 0, VAL_ERR};
+  return fmt_run(vm, fmt->data, fmt->len, &st, 0);
+}
+
+Value str_format_map(VM *vm, Str *fmt, Value mapping) {
+  FmtState st = {NULL, 0, NULL, NULL, 0, 0, 0, mapping};
   return fmt_run(vm, fmt->data, fmt->len, &st, 0);
 }

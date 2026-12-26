@@ -1,0 +1,53 @@
+class A:
+    __slots__ = ('v', 'w')
+a = A()
+print(hasattr(a, '__dict__'), type(A.v).__name__, hasattr(A, 'v'))
+try: a.v
+except AttributeError as e: print('unset')
+a.v = 1; print(a.v, A.v.__get__(a))
+del a.v; print(hasattr(a, 'v'))
+try: del a.v
+except AttributeError: print('del unset')
+try: a.__dict__
+except AttributeError as e: print(e)
+try: vars(a)
+except TypeError as e: print(e)
+class B(A): pass
+b = B(); b.v = 1; b.z = 2; print(b.__dict__, b.v)
+class C: pass
+c = C(); c.__dict__ = {'q': 1}; print(c.q, vars(c))
+try: c.__dict__ = 5
+except TypeError as e: print(e)
+object.__setattr__(c, 'r', 2); print(c.r)
+object.__delattr__(c, 'r'); print(hasattr(c, 'r'))
+try: C.__dict__['x'] = 1
+except TypeError: print('proxy')
+class D: __slots__ = ('a',)
+class E: __slots__ = ('b',)
+try:
+    class F(D, E): pass
+except TypeError as e: print(e)
+class G(A):
+    __slots__ = ('u',)
+g = G(); g.u = 1; g.v = 2; print(g.u, g.v, hasattr(g, '__dict__'))
+class H(A): v = 'classvar'
+print(H().v)
+print('__dict__' in A.__dict__, 'v' in A.__dict__, sorted(x for x in dir(g) if not x.startswith('_')))
+from dataclasses import dataclass, FrozenInstanceError
+@dataclass(slots=True)
+class P:
+    x: int
+    y: int = 2
+p = P(1); print(p, hasattr(p, '__dict__'), P.__slots__)
+@dataclass(frozen=True, slots=True)
+class Q:
+    x: int
+try: Q(1).x = 2
+except FrozenInstanceError: print('frozen')
+import weakref
+try: weakref.ref(A())
+except TypeError as e: print(e)
+class W: __slots__ = ('__weakref__',)
+w = W(); r = weakref.ref(w); print(r() is w)
+import copy
+g2 = copy.deepcopy(g); print(g2.u, g2.v)

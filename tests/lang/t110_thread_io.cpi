@@ -1,0 +1,37 @@
+import threading, subprocess, socket, os, time
+
+def children():
+    p = subprocess.Popen(['sleep', '10'])
+    time.sleep(0.05)
+    p.terminate()
+    print('child stopped by signal', p.wait())
+    print(os.system('kill -TERM $$') != 0)
+t = threading.Thread(target=children); t.start(); t.join()
+
+p = subprocess.Popen(['sh', '-c', 'sleep 0.2; echo hi'], stdout=subprocess.PIPE)
+t = threading.Thread(target=lambda: print('read', p.stdout.readline())); t.start()
+ticks = 0
+while t.is_alive():
+    ticks += 1
+    time.sleep(0.02)
+print(ticks > 3, p.wait())
+
+srv = socket.socket(); srv.bind(('127.0.0.1', 0)); srv.listen(8)
+def serve():
+    for _ in range(5):
+        c, _addr = srv.accept()
+        with c:
+            c.sendall(c.recv(100).upper())
+s = threading.Thread(target=serve); s.start()
+out = []
+def client(i):
+    c = socket.socket()
+    c.connect(srv.getsockname())
+    c.sendall(('hi%d' % i).encode())
+    out.append(c.recv(100))
+    c.close()
+cs = [threading.Thread(target=client, args=(i,)) for i in range(5)]
+for t in cs: t.start()
+for t in cs: t.join()
+s.join(); srv.close()
+print(sorted(out))

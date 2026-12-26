@@ -65,6 +65,12 @@ for name, pred in (("upper", str.isupper), ("lower", str.islower),
     lines.append("static const CpRange range_%s[] = {" % name)
     lines += ["  {0x%X, 0x%X}," % r for r in ranges(pred)]
     lines.append("};")
+for name, pred in (("alpha", str.isalpha), ("decimal", str.isdecimal), ("digit", str.isdigit),
+                   ("numeric", str.isnumeric), ("printable", str.isprintable),
+                   ("id_start", str.isidentifier), ("id_continue", lambda c: ("a" + c).isidentifier())):
+    lines.append("static const CpRange range_%s[] = {" % name)
+    lines += ["  {0x%X, 0x%X}," % r for r in ranges(pred)]
+    lines.append("};")
 path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src", "unicode_case.h")
 with open(path, "w", newline="\n") as f:
     f.write("\n".join(lines) + "\n")

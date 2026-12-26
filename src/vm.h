@@ -143,7 +143,7 @@ struct VM {
   Class *type_class;
   Class *int_class, *float_class, *bool_class, *str_class, *list_class, *tuple_class, *dict_class;
   Class *set_class, *none_class, *range_class, *slice_class, *function_class, *builtin_class;
-  Class *file_class, *method_class, *cell_class, *code_class, *module_class, *iterator_class, *super_class, *generator_class, *bytes_class, *bytearray_class, *memoryview_class, *staticmethod_class, *classmethod_class, *property_class, *frozenset_class, *coroutine_class, *asyncgen_wrapped_class, *re_compiled_class, *traceback_class, *frame_class;
+  Class *file_class, *method_class, *cell_class, *code_class, *module_class, *iterator_class, *super_class, *generator_class, *bytes_class, *bytearray_class, *memoryview_class, *staticmethod_class, *classmethod_class, *property_class, *member_class, *frozenset_class, *coroutine_class, *asyncgen_wrapped_class, *re_compiled_class, *traceback_class, *frame_class;
   Class *exc_class[EXC_COUNT];
   Str *names[N_COUNT];
   Str *binop_names[13];   /* __add__ ... indexed by BinOp */
@@ -157,6 +157,8 @@ struct VM {
 
 VM *vm_new(void);
 void vm_free(VM *vm);
+void io_flush_idle(void);    /* flushes stdout, stderr and every open file that no thread is blocked reading */
+void vm_join_threads(VM *vm);  /* waits for the non-daemon threads started through threading */
 
 /* ---- errors ---- */
 
@@ -187,6 +189,7 @@ Value vm_run_code(VM *vm, Code *code, Dict *globals, Dict *locals);
 
 Class *class_of(VM *vm, Value v);                 /* borrowed */
 int val_truthy(VM *vm, Value v);                  /* 0/1, -1 on error */
+Value val_ascii(VM *vm, Value v);  /* repr with every non-ASCII character escaped */
 Value val_repr(VM *vm, Value v);
 Value val_repr_raw(VM *vm, Value v);  /* skips a user __repr__ on a container subclass */
 Value val_str(VM *vm, Value v);
@@ -230,6 +233,10 @@ bool iter_remaining(const Iter *it, int64_t *out);  /* items left in a builtin c
 /* Appends the bytes of a bytes-like object or an iterable of ints to out; -1 with an exception on failure. */
 int bytes_collect(VM *vm, Value src, struct Buf *out);
 int val_setattr_raw(VM *vm, Value obj, Str *name, Value v);  /* skips a user __setattr__ */
+/* __slots__ storage behind a member descriptor; member_set with VAL_ERR deletes. */
+Value member_get(VM *vm, Value member, Value obj);
+int member_set(VM *vm, Value member, Value obj, Value v);
+Value instance_field(const Instance *inst, const char *name);  /* borrowed, from the dict or a slot; VAL_ERR if unset */
 int val_delattr_raw(VM *vm, Value obj, Str *name);
 int val_setitem(VM *vm, Value obj, Value key, Value v);
 int val_delitem(VM *vm, Value obj, Value key);

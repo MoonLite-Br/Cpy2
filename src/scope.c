@@ -14,7 +14,10 @@ struct SymTable {
   CompileError *err;
   Arena *arena;  /* owns derived name strings */
   bool failed;
+  int depth;     /* of the tree walk: the compiler recurses over the same tree, so this bounds both */
 };
+
+#define MAX_TREE_DEPTH 10000
 
 static void fail(SymTable *st, int line, const char *fmt, const char *name) {
   if (st->failed) return;
@@ -153,6 +156,22 @@ typedef struct Walker {
 
 static void visit_expr(Walker *w, const Node *n);
 static void visit_stmts(Walker *w, NodeList l);
+static void visit_stmt(Walker *w, const Node *n);
+static void visit_pattern(Walker *w, const Node *n);
+static void visit_expr_node(Walker *w, const Node *n);
+static void visit_stmt_node(Walker *w, const Node *n);
+static void visit_pattern_node(Walker *w, const Node *n);
+
+/* Every recursion in the walk goes through one of the three functions below. */
+static bool enter(Walker *w, const Node *n) {
+  if (w->st->failed) return false;
+  if (w->st->depth >= MAX_TREE_DEPTH) {
+    fail(w->st, n->line, "too deeply nested%s", "");
+    return false;
+  }
+  w->st->depth++;
+  return true;
+}
 
 static void bind(Walker *w, const char *name) { scope_sym(w->cur, name)->flags |= SF_ASSIGN; }
 
@@ -206,7 +225,7 @@ static void visit_comprehension(Walker *w, const Node *n) {
   w->cur = outer;
 }
 
-static void visit_expr(Walker *w, const Node *n) {
+static void visit_expr_node(Walker *w, const Node *n) {
   if (!n) return;
   switch (n->kind) {
     case E_NONE: case E_TRUE: case E_FALSE: case E_ELLIPSIS: case E_INT: case E_FLOAT: case E_IMAG:
@@ -292,7 +311,7 @@ static void visit_expr(Walker *w, const Node *n) {
   }
 }
 
-static void visit_pattern(Walker *w, const Node *n) {
+static void visit_pattern_node(Walker *w, const Node *n) {
   switch (n->kind) {
     case P_VALUE: visit_expr(w, n->u.child); break;
     case P_CAPTURE: case P_STAR:
@@ -320,7 +339,7 @@ static void visit_pattern(Walker *w, const Node *n) {
   }
 }
 
-static void visit_stmt(Walker *w, const Node *n) {
+static void visit_stmt_node(Walker *w, const Node *n) {
   switch (n->kind) {
     case S_EXPR: case S_RETURN: visit_expr(w, n->u.child); break;
     case S_ASSIGN:
@@ -449,6 +468,24 @@ static void visit_stmt(Walker *w, const Node *n) {
     }
     default: break;
   }
+}
+
+static void visit_expr(Walker *w, const Node *n) {
+  if (!n || !enter(w, n)) return;
+  visit_expr_node(w, n);
+  w->st->depth--;
+}
+
+static void visit_pattern(Walker *w, const Node *n) {
+  if (!n || !enter(w, n)) return;
+  visit_pattern_node(w, n);
+  w->st->depth--;
+}
+
+static void visit_stmt(Walker *w, const Node *n) {
+  if (!n || !enter(w, n)) return;
+  visit_stmt_node(w, n);
+  w->st->depth--;
 }
 
 static void visit_stmts(Walker *w, NodeList l) {

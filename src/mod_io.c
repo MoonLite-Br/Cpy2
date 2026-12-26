@@ -4,22 +4,34 @@
 #include <string.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#include <time.h>
 
 #include "buf.h"
 #include "types.h"
+#include "thread.h"
 #include "vm_internal.h"
 
 typedef struct File {
   Iter it;
   FILE *fp;
   bool readable, writable, closed, owned, binary;  /* owned: fclose() on close; the std streams are only flushed */
+  /* A read of a pipe or terminal runs without the GIL and holds the FILE's own lock, so while busy > 0 no stdio call
+   * that takes that lock may be made under the GIL: writers wait (wait_idle), close is left to the last reader. */
+  int busy;
+  bool close_pending;
+  struct File *prev, *next;  /* every live file, for io_flush_idle */
   Str *name;
   Str *mode;
 } File;
 
+static File *open_files;  /* guarded by the GIL */
+
 static void file_fin(Iter *it) {
   File *f = (File *)it;
   if (f->fp && !f->closed && f->owned) fclose(f->fp);
+  if (f->prev) f->prev->next = f->next;
+  else open_files = f->next;
+  if (f->next) f->next->prev = f->prev;
   val_decref(val_obj(f->name));
   val_decref(val_obj(f->mode));
 }
@@ -73,6 +85,10 @@ static Value file_make(VM *vm, FILE *fp, const char *name, const char *mode, boo
   f->owned = owned;
   f->name = (Str *)str_from_cstr(name).u.o;
   f->mode = (Str *)str_from_cstr(mode).u.o;
+  f->prev = NULL;
+  f->next = open_files;
+  if (open_files) open_files->prev = f;
+  open_files = f;
   return val_obj(f);
 }
 
@@ -238,10 +254,67 @@ static bool check_open(VM *vm, File *f, bool need_read, bool need_write) {
   return true;
 }
 
+/* Reading a pipe or terminal can block for ever, so the GIL is released around it; regular files are read holding it. */
+static bool may_block(const File *f) {
+  struct stat st;
+  return fstat(fileno(f->fp), &st) == 0 && !S_ISREG(st.st_mode);
+}
+
+static void begin_read(File *f, bool blocking) {
+  if (blocking) f->busy++;
+}
+
+static void end_read(File *f, bool blocking) {
+  if (!blocking || --f->busy > 0 || !f->close_pending) return;
+  f->close_pending = false;
+  fclose(f->fp);
+}
+
+/* Waits, without the GIL, until no thread is inside a blocking read of f. -1 with an exception pending. */
+static int wait_idle(VM *vm, const File *f) {
+  while (f->busy > 0) {
+    if (signal_pending_flag && signal_dispatch(vm) < 0) return -1;
+    struct timespec ms = {0, 1000000};
+    thread_allow_begin(vm);
+    nanosleep(&ms, NULL);
+    thread_allow_end(vm);
+  }
+  if (!f->closed) return 0;
+  vm_raise(vm, EXC_ValueError, "I/O operation on closed file.%s", "");
+  return -1;
+}
+
+void io_flush_idle(void) {
+  for (File *f = open_files; f; f = f->next) {
+    if (!f->closed && !f->busy && f->writable) fflush(f->fp);
+  }
+  fflush(stdout);
+  fflush(stderr);
+}
+
+static int read_char(VM *vm, File *f, bool blocking) {
+  if (!blocking) return fgetc(f->fp);
+  thread_allow_begin(vm);
+  int c = fgetc(f->fp);
+  thread_allow_end(vm);
+  return c;
+}
+
+static size_t read_block(VM *vm, File *f, bool blocking, char *buf, size_t n) {
+  if (!blocking) return fread(buf, 1, n, f->fp);
+  thread_allow_begin(vm);
+  size_t got = fread(buf, 1, n, f->fp);
+  thread_allow_end(vm);
+  return got;
+}
+
 static Value file_readline(VM *vm, File *f, int64_t limit) {
+  if (f->closed) return vm_raise(vm, EXC_ValueError, "I/O operation on closed file.%s", "");
+  bool blocking = may_block(f);
+  begin_read(f, blocking);
   Buf b = {0};
   int c;
-  while ((limit < 0 || (int64_t)b.len < limit) && (c = fgetc(f->fp)) != EOF) {
+  while ((limit < 0 || (int64_t)b.len < limit) && (c = read_char(vm, f, blocking)) != EOF) {
     buf_putc(&b, (char)c);
     if (c == '\n') break;
   }
@@ -249,8 +322,10 @@ static Value file_readline(VM *vm, File *f, int64_t limit) {
     int err = errno;
     clearerr(f->fp);
     buf_free(&b);
+    end_read(f, blocking);
     return vm_raise_oserror(vm, err, NULL);
   }
+  end_read(f, blocking);
   return file_result(f, &b);
 }
 
@@ -261,10 +336,12 @@ static Value f_read(VM *vm, const CallArgs *a) {
   if (a->npos == 2 && a->pos[1].tag != V_NONE && val_as_index(vm, a->pos[1], &n) < 0) return VAL_ERR;
   Buf b = {0};
   int c;
+  bool blocking = may_block(f);
+  begin_read(f, blocking);
   if (n < 0) {
     char tmp[4096];
     size_t got;
-    while ((got = fread(tmp, 1, sizeof tmp, f->fp)) > 0) {
+    while ((got = read_block(vm, f, blocking, tmp, sizeof tmp)) > 0) {
       if (!buf_room(vm, &b, got)) goto fail;
       buf_add(&b, tmp, got);
     }
@@ -272,29 +349,32 @@ static Value f_read(VM *vm, const CallArgs *a) {
     char tmp[4096];
     while (n > 0) {
       size_t want = (uint64_t)n < sizeof tmp ? (size_t)n : sizeof tmp;
-      size_t got = fread(tmp, 1, want, f->fp);
+      size_t got = read_block(vm, f, blocking, tmp, want);
       if (got == 0) break;
       if (!buf_room(vm, &b, got)) goto fail;
       buf_add(&b, tmp, got);
       n -= (int64_t)got;
     }
   } else {
-    for (int64_t chars = 0; chars < n && (c = fgetc(f->fp)) != EOF; chars++) {
+    for (int64_t chars = 0; chars < n && (c = read_char(vm, f, blocking)) != EOF; chars++) {
       if (!buf_room(vm, &b, 4)) goto fail;
       buf_putc(&b, (char)c);
       int extra = (c & 0xE0) == 0xC0 ? 1 : (c & 0xF0) == 0xE0 ? 2 : (c & 0xF8) == 0xF0 ? 3 : 0;
-      while (extra-- > 0 && (c = fgetc(f->fp)) != EOF) buf_putc(&b, (char)c);
+      while (extra-- > 0 && (c = read_char(vm, f, blocking)) != EOF) buf_putc(&b, (char)c);
     }
   }
   if (ferror(f->fp)) {
     int err = errno;
     clearerr(f->fp);
     buf_free(&b);
+    end_read(f, blocking);
     return vm_raise_oserror(vm, err, NULL);
   }
+  end_read(f, blocking);
   return file_result(f, &b);
 fail:
   buf_free(&b);
+  end_read(f, blocking);
   return VAL_ERR;
 }
 
@@ -339,6 +419,7 @@ static Value f_write(VM *vm, const CallArgs *a) {
     len = as_str(a->pos[1])->len;
     count = as_str(a->pos[1])->nchars;
   }
+  if (wait_idle(vm, f) < 0) return VAL_ERR;
   if (f->fp == stderr) fflush(stdout);
   if (len && fwrite(data, 1, len, f->fp) != len) return vm_raise_oserror(vm, errno, NULL);
   return val_int((int64_t)count);
@@ -359,6 +440,11 @@ static Value f_writelines(VM *vm, const CallArgs *a) {
       val_decref(it);
       return VAL_ERR;
     }
+    if (wait_idle(vm, f) < 0) {
+      val_decref(line);
+      val_decref(it);
+      return VAL_ERR;
+    }
     if (f->binary) fwrite(as_bytes(line)->data, 1, as_bytes(line)->len, f->fp);
     else fwrite(as_str(line)->data, 1, as_str(line)->len, f->fp);
     val_decref(line);
@@ -370,18 +456,24 @@ static Value f_writelines(VM *vm, const CallArgs *a) {
 static Value f_flush(VM *vm, const CallArgs *a) {
   File *f = self_file(vm, a, "flush");
   if (!f || !check_open(vm, f, false, false)) return VAL_ERR;
+  if (f->busy && !f->writable) return VAL_NONE;  /* nothing to flush, and the reader holds the FILE lock */
+  if (wait_idle(vm, f) < 0) return VAL_ERR;
   fflush(f->fp);
   return VAL_NONE;
+}
+
+static void close_file(File *f) {
+  if (f->closed) return;
+  f->closed = true;
+  if (f->busy) f->close_pending = f->owned;
+  else if (f->owned) fclose(f->fp);
+  else fflush(f->fp);
 }
 
 static Value f_close(VM *vm, const CallArgs *a) {
   File *f = self_file(vm, a, "close");
   if (!f) return VAL_ERR;
-  if (!f->closed) {
-    if (f->owned) fclose(f->fp);
-    else fflush(f->fp);
-    f->closed = true;
-  }
+  close_file(f);
   return VAL_NONE;
 }
 
@@ -394,11 +486,7 @@ static Value f_enter(VM *vm, const CallArgs *a) {
 static Value f_exit(VM *vm, const CallArgs *a) {
   File *f = self_file(vm, a, "__exit__");
   if (!f) return VAL_ERR;
-  if (!f->closed) {
-    if (f->owned) fclose(f->fp);
-    else fflush(f->fp);
-    f->closed = true;
-  }
+  close_file(f);
   return val_bool(false);
 }
 
@@ -423,6 +511,7 @@ static Value f_seek(VM *vm, const CallArgs *a) {
   if (val_as_index(vm, a->pos[1], &off) < 0) return VAL_ERR;
   if (a->npos == 3 && val_as_index(vm, a->pos[2], &whence) < 0) return VAL_ERR;
   if (whence < 0 || whence > 2) return vm_raise(vm, EXC_ValueError, "invalid whence (%lld, should be 0, 1 or 2)", (long long)whence);
+  if (wait_idle(vm, f) < 0) return VAL_ERR;
   if (fseek(f->fp, (long)off, whence == 0 ? SEEK_SET : whence == 1 ? SEEK_CUR : SEEK_END) != 0) return vm_raise_oserror(vm, errno, NULL);
   return val_int(ftell(f->fp));
 }
@@ -430,6 +519,7 @@ static Value f_seek(VM *vm, const CallArgs *a) {
 static Value f_tell(VM *vm, const CallArgs *a) {
   File *f = self_file(vm, a, "tell");
   if (!f || !check_open(vm, f, false, false)) return VAL_ERR;
+  if (wait_idle(vm, f) < 0) return VAL_ERR;
   long p = ftell(f->fp);
   return p < 0 ? vm_raise_oserror(vm, errno, NULL) : val_int(p);
 }
@@ -438,6 +528,7 @@ static Value f_truncate(VM *vm, const CallArgs *a) {
   File *f = self_file(vm, a, "truncate");
   if (!f || args_count(vm, a, "truncate", 1, 2) < 0 || !check_open(vm, f, false, false)) return VAL_ERR;
   if (!f->writable) return vm_raise(vm, EXC_OSError, "File not open for writing%s", "");
+  if (wait_idle(vm, f) < 0) return VAL_ERR;
   int64_t size = ftell(f->fp);
   if (a->npos == 2 && !val_is_none(a->pos[1]) && val_as_index(vm, a->pos[1], &size) < 0) return VAL_ERR;
   if (size < 0) return vm_raise(vm, EXC_ValueError, "negative size value %lld", (long long)size);

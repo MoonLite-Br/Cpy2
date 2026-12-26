@@ -38,7 +38,7 @@ static bool weakrefable(const Obj *o) {
 
 static Obj *addr_of_ref(VM *vm, Value ref) {
   if (!val_is_obj(ref, K_INSTANCE)) return NULL;
-  Value a = dict_get_cstr(((Instance *)ref.u.o)->dict, "_addr");
+  Value a = instance_field((Instance *)ref.u.o, "_addr");
   if (val_is_err(a) || a.tag != V_INT) return NULL;
   (void)vm;
   return (Obj *)(uintptr_t)a.u.i;
@@ -48,7 +48,7 @@ static Obj *addr_of_ref(VM *vm, Value ref) {
 static Value wr_register(VM *vm, const CallArgs *a) {
   if (args_count(vm, a, "_register", 2, 2) < 0) return VAL_ERR;
   Value t = a->pos[0];
-  if (t.tag != V_OBJ || !weakrefable(t.u.o))
+  if (t.tag != V_OBJ || !weakrefable(t.u.o) || (t.u.o->kind == K_INSTANCE && ((Instance *)t.u.o)->cls->no_weakref))
     return vm_raise(vm, EXC_TypeError, "cannot create weak reference to '%s' object", val_type_name(vm, t));
   if (!val_is_obj(a->pos[1], K_INSTANCE)) return vm_raise(vm, EXC_TypeError, "bad weak reference%s", "");
   weak_vm = vm;
@@ -126,7 +126,7 @@ void weakref_target_dying(Obj *o) {
     WNode *n = dead;
     dead = n->next;
     if (run) {
-      Value cb = dict_get_cstr(((Instance *)n->ref.u.o)->dict, "_callback");
+      Value cb = instance_field((Instance *)n->ref.u.o, "_callback");
       if (!val_is_err(cb) && cb.tag != V_NONE) {
         Value r = vm_call1(vm, cb, n->ref);
         if (val_is_err(r)) {

@@ -6,6 +6,7 @@
 
 #include "types.h"
 #include "vm_internal.h"
+#include "thread.h"
 
 /* _poll([(fd, events), ...], timeout_ms or -1) -> [(fd, revents), ...] for the ready descriptors. A signal that
  * arrives meanwhile runs its Python handler, then the wait resumes with the time that is left. */
@@ -38,7 +39,9 @@ static Value sel_poll(VM *vm, const CallArgs *a) {
       int64_t spent = (int64_t)(now.tv_sec - start.tv_sec) * 1000 + (now.tv_nsec - start.tv_nsec) / 1000000;
       left = timeout > spent ? timeout - spent : 0;
     }
+    thread_allow_begin(vm);
     rc = poll(fds, (nfds_t)n, (int)left);
+    thread_allow_end(vm);
     if (rc >= 0 || errno != EINTR) break;
     if (signal_pending_flag && signal_dispatch(vm) < 0) {
       free(fds);

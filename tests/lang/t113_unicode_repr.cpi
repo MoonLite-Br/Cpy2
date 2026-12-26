@@ -1,0 +1,21 @@
+for s in ["ก", "ɐ", "²", "Ⅻ", "½", "١", "a1", "_x", "x·", "℘", "ǅ", "Hello World", "Hello world", "", "a\x80", "à b", "\u200b", "tiếng Việt"]:
+    print(s.isalpha(), s.isdigit(), s.isdecimal(), s.isnumeric(), s.isalnum(), s.isidentifier(), s.isprintable(), s.istitle(), repr(s), ascii(s))
+print(ascii("à€𝄞"), "%a" % "é", f"{'é'!a}", "{!a}".format("é"), ascii(["ñ", 1]))
+print(repr(chr(128)), repr("\xad\u2028\ue000"))
+class M(dict):
+    def __missing__(self, k):
+        return '<' + k + '>'
+print("{a} {b:>5}".format_map(M(a=1)))
+try:
+    "{}".format_map({})
+except ValueError as e:
+    print(e)
+eg = ExceptionGroup("boom", [ValueError(1), TypeError(2), ExceptionGroup("in", [KeyError(3)])])
+print(eg, type(eg).__name__, isinstance(eg, Exception), eg.message, len(eg.exceptions))
+m, r = eg.split((ValueError, KeyError))
+print(m, "|", r)
+print(type(BaseExceptionGroup("x", [ValueError()])).__name__)
+try:
+    raise eg
+except ExceptionGroup as g:
+    print("caught", g.subgroup(TypeError).exceptions)

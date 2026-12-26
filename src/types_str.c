@@ -110,6 +110,16 @@ static Value m_replace(VM *vm, const CallArgs *a) {
   if (!nw) return VAL_ERR;
   int64_t limit = -1;
   if (a->npos == 4 && val_as_index(vm, a->pos[3], &limit) < 0) return VAL_ERR;
+  if (nw->len > old->len) {  /* a growing replacement: size the result before building it */
+    size_t count = old->len ? 0 : self->len + 1;
+    for (size_t at = 0; old->len && (at = find_bytes(self->data, at, self->len, old->data, old->len)) != SIZE_MAX; at += old->len) {
+      count++;
+    }
+    if (limit >= 0 && (size_t)limit < count) count = (size_t)limit;
+    if (!mem_check(vm, 3 * (self->len + count * (nw->len - old->len)))) return VAL_ERR;
+  } else if (!mem_check(vm, 3 * self->len)) {
+    return VAL_ERR;
+  }
   Buf out = {0};
   size_t i = 0;
   int64_t done = 0;
@@ -250,7 +260,7 @@ static Value m_title(VM *vm, const CallArgs *a) {
 
 typedef bool (*CpPred)(uint32_t);
 
-static bool is_alnum(uint32_t cp) { return cp_is_alpha(cp) || cp_is_digit(cp); }
+static bool is_alnum(uint32_t cp) { return cp_is_alpha(cp) || cp_is_digit(cp) || cp_is_numeric(cp); }
 
 static Value all_chars(const Str *s, CpPred pred) {
   if (s->len == 0) return val_bool(false);
@@ -258,6 +268,42 @@ static Value all_chars(const Str *s, CpPred pred) {
     if (!pred(u8_decode(s->data, s->len, &i))) return val_bool(false);
   }
   return val_bool(true);
+}
+
+static Value m_isnumeric(VM *vm, const CallArgs *a) {
+  SELF("isnumeric");
+  return all_chars(self, cp_is_numeric);
+}
+
+static Value m_isdecimal(VM *vm, const CallArgs *a) {
+  SELF("isdecimal");
+  return all_chars(self, cp_is_decimal);
+}
+
+static Value m_isprintable(VM *vm, const CallArgs *a) {
+  SELF("isprintable");
+  for (size_t i = 0; i < self->len;) {
+    if (!cp_is_printable(u8_decode(self->data, self->len, &i))) return val_bool(false);
+  }
+  return val_bool(true);
+}
+
+static Value m_istitle(VM *vm, const CallArgs *a) {
+  SELF("istitle");
+  bool cased = false, any = false;
+  for (size_t i = 0; i < self->len;) {
+    uint32_t cp = u8_decode(self->data, self->len, &i);
+    if (cp_is_upper(cp) || cp_is_title(cp)) {
+      if (cased) return val_bool(false);
+      cased = any = true;
+    } else if (cp_is_lower(cp)) {
+      if (!cased) return val_bool(false);
+      any = true;
+    } else {
+      cased = false;
+    }
+  }
+  return val_bool(any);
 }
 
 static Value m_isalpha(VM *vm, const CallArgs *a) {
@@ -277,7 +323,7 @@ static Value m_isidentifier(VM *vm, const CallArgs *a) {
   if (self->len == 0) return val_bool(false);
   for (size_t i = 0, first = 1; i < self->len; first = 0) {
     uint32_t cp = u8_decode(self->data, self->len, &i);
-    bool ok = cp == '_' || cp_is_alpha(cp) || (!first && cp_is_digit(cp));
+    bool ok = first ? cp_is_id_start(cp) : cp_is_id_continue(cp);
     if (!ok) return val_bool(false);
   }
   return val_bool(true);
@@ -340,18 +386,29 @@ static Value m_split_impl(VM *vm, const CallArgs *a, const char *name, bool righ
         if (cp_is_space(cp)) break;
         i = j;
       }
+      if (mem_short(vm)) {
+        free(rng);
+        val_decref(out);
+        return VAL_ERR;
+      }
       if (n == cap) {
         cap *= 2;
-        rng = xrealloc(rng, cap * 2 * sizeof *rng);
+        size_t *grown = realloc(rng, cap * 2 * sizeof *rng);
+        if (!grown) {
+          free(rng);
+          val_decref(out);
+          return vm_raise(vm, EXC_MemoryError, "out of memory");
+        }
+        rng = grown;
       }
       rng[2 * n] = start;
       rng[2 * n + 1] = i;
       n++;
     }
     if (maxsplit < 0 || (size_t)maxsplit >= n) {
-      for (size_t k = 0; k < n; k++) list_append(as_list(out), sub(self, rng[2 * k], rng[2 * k + 1]));
+      for (size_t k = 0; k < n && !mem_low; k++) list_append(as_list(out), sub(self, rng[2 * k], rng[2 * k + 1]));
     } else if (!right) {
-      for (size_t k = 0; k < (size_t)maxsplit; k++) list_append(as_list(out), sub(self, rng[2 * k], rng[2 * k + 1]));
+      for (size_t k = 0; k < (size_t)maxsplit && !mem_low; k++) list_append(as_list(out), sub(self, rng[2 * k], rng[2 * k + 1]));
       size_t rest = rng[2 * maxsplit];
       size_t end = self->len;
       while (end > rest) {  /* trailing whitespace is stripped from the remainder */
@@ -365,7 +422,7 @@ static Value m_split_impl(VM *vm, const CallArgs *a, const char *name, bool righ
     } else {
       size_t first = n - (size_t)maxsplit;
       list_append(as_list(out), sub(self, rng[0], rng[2 * (first - 1) + 1]));
-      for (size_t k = first; k < n; k++) list_append(as_list(out), sub(self, rng[2 * k], rng[2 * k + 1]));
+      for (size_t k = first; k < n && !mem_low; k++) list_append(as_list(out), sub(self, rng[2 * k], rng[2 * k + 1]));
     }
     free(rng);
     return out;
@@ -409,6 +466,10 @@ static Value m_split_impl(VM *vm, const CallArgs *a, const char *name, bool righ
   }
   for (size_t k = as_list(parts)->n; k-- > 0;) list_append(as_list(out), val_incref(as_list(parts)->items[k]));
   val_decref(parts);
+  if (mem_short(vm)) {
+    val_decref(out);
+    return VAL_ERR;
+  }
   return out;
 }
 
@@ -422,6 +483,10 @@ static Value m_splitlines(VM *vm, const CallArgs *a) {
   Value out = list_new(8);
   size_t start = 0;
   for (size_t i = 0; i < self->len;) {
+    if (mem_short(vm)) {
+      val_decref(out);
+      return VAL_ERR;
+    }
     char c = self->data[i];
     if (c == '\n' || c == '\r') {
       size_t eol = i + 1;
@@ -613,6 +678,12 @@ static Value partition_impl(VM *vm, const CallArgs *a, const char *name, bool ri
 static Value m_partition(VM *vm, const CallArgs *a) { return partition_impl(vm, a, "partition", false); }
 static Value m_rpartition(VM *vm, const CallArgs *a) { return partition_impl(vm, a, "rpartition", true); }
 
+static Value m_format_map(VM *vm, const CallArgs *a) {
+  SELF("format_map");
+  if (a->npos != 2 || a->nkw) return vm_raise(vm, EXC_TypeError, "format_map() takes exactly one argument%s", "");
+  return str_format_map(vm, self, a->pos[1]);
+}
+
 static Value m_format(VM *vm, const CallArgs *a) {
   SELF("format");
   return str_format_method(vm, self, a->pos + 1, a->npos - 1, a->kwn, a->kwv, a->nkw);
@@ -628,6 +699,11 @@ static Value m_expandtabs(VM *vm, const CallArgs *a) {
     char c = self->data[i];
     if (c == '\t') {
       size_t n = tab > 0 ? (size_t)tab - col % (size_t)tab : 0;
+      if (tab > INT32_MAX || !buf_room(vm, &out, n)) {
+        buf_free(&out);
+        if (val_is_err(vm->exc)) vm_raise(vm, EXC_OverflowError, "tab size is too large");
+        return VAL_ERR;
+      }
       buf_fill(&out, ' ', n);
       col += n;
     } else {
@@ -646,6 +722,10 @@ static Value m_translate(VM *vm, const CallArgs *a) {
   for (size_t i = 0; i < self->len;) {
     size_t start = i;
     uint32_t cp = u8_decode(self->data, self->len, &i);
+    if (out.len + 64 > out.cap && !mem_check(vm, 2 * out.len)) {
+      buf_free(&out);
+      return VAL_ERR;
+    }
     Value key = val_int((int64_t)cp);
     Value r = val_getitem(vm, a->pos[1], key);
     if (val_is_err(r)) {
@@ -668,6 +748,11 @@ static Value m_translate(VM *vm, const CallArgs *a) {
       int n = u8_encode((uint32_t)r.u.i, enc);
       buf_add(&out, enc, (size_t)n);
     } else if (val_is_str(r)) {
+      if (!buf_room(vm, &out, as_str(r)->len)) {
+        val_decref(r);
+        buf_free(&out);
+        return VAL_ERR;
+      }
       buf_add(&out, as_str(r)->data, as_str(r)->len);
       val_decref(r);
     } else {
@@ -816,7 +901,8 @@ void types_str_init(VM *vm) {
       {"count", m_count},        {"replace", m_replace},   {"startswith", m_startswith}, {"endswith", m_endswith},
       {"upper", m_upper},        {"lower", m_lower},       {"casefold", m_casefold},    {"swapcase", m_swapcase},
       {"capitalize", m_capitalize}, {"title", m_title},    {"isalpha", m_isalpha},   {"isdigit", m_isdigit},
-      {"isnumeric", m_isdigit},  {"isdecimal", m_isdigit}, {"isalnum", m_isalnum},   {"isspace", m_isspace}, {"isidentifier", m_isidentifier}, {"isascii", m_isascii},
+      {"isnumeric", m_isnumeric}, {"isdecimal", m_isdecimal},
+      {"isprintable", m_isprintable}, {"istitle", m_istitle}, {"format_map", m_format_map}, {"isalnum", m_isalnum},   {"isspace", m_isspace}, {"isidentifier", m_isidentifier}, {"isascii", m_isascii},
       {"isupper", m_isupper},    {"islower", m_islower},   {"split", m_split},       {"rsplit", m_rsplit},
       {"splitlines", m_splitlines}, {"join", m_join},      {"strip", m_strip},       {"lstrip", m_lstrip},
       {"rstrip", m_rstrip},      {"removeprefix", m_removeprefix}, {"removesuffix", m_removesuffix},

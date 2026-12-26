@@ -10,6 +10,7 @@
 
 #include "types.h"
 #include "vm_internal.h"
+#include "thread.h"
 
 /* Converts a list of str into a NULL-terminated char* array (pointers into the Str objects, which the list keeps alive). */
 static char **str_array(VM *vm, Value list, const char *what) {
@@ -63,6 +64,9 @@ static void child_exec(char **argv, char **envp, const char *cwd, const int fds[
     for (int fd = 3; fd < mx; fd++)
       if (fd != errfd) close(fd);
   }
+  sigset_t none;  /* a thread other than the main one has signals blocked; the program must not */
+  sigemptyset(&none);
+  sigprocmask(SIG_SETMASK, &none, NULL);
   if (cwd && chdir(cwd) != 0) {
     stage = 'C';
     goto fail;
@@ -212,8 +216,10 @@ static Value px_waitpid(VM *vm, const CallArgs *a) {
   if (val_as_index(vm, a->pos[0], &pid) < 0 || val_as_index(vm, a->pos[1], &opt) < 0) return VAL_ERR;
   int st = 0;
   pid_t r;
+  thread_allow_begin(vm);
   do r = waitpid((pid_t)pid, &st, (int)opt);
   while (r < 0 && errno == EINTR);
+  thread_allow_end(vm);
   if (r < 0) return vm_raise_oserror(vm, errno, NULL);
   Value t = tuple_new(2);
   as_tuple(t)->items[0] = val_int(r);
@@ -255,8 +261,10 @@ static Value px_poll(VM *vm, const CallArgs *a) {
     p[i].events = (short)ev;
   }
   int r;
-  do r = poll(p, (nfds_t)l->n, (int)to);
+  thread_allow_begin(vm);
+  do r = poll(p, (nfds_t)l->n, (int)to);  /* l is not used again: another thread may change it */
   while (r < 0 && errno == EINTR);
+  thread_allow_end(vm);
   if (r < 0) {
     int e = errno;
     free(p);

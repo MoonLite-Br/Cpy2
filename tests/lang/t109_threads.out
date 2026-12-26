@@ -1,0 +1,17 @@
+40000 False
+spinner saw the flag
+True
+100 328350
+[True] True
+[0, 2]
+[0, 1, 2] False
+other thread gets it: False
+child has x: False
+main
+timer fired
+handled KeyError
+handled ValueError
+[3000, 3000, 3000, 3000]
+['[1]', '[1]', '[1]', '[1]']
+main done
+late thread done

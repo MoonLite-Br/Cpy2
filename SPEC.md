@@ -46,8 +46,9 @@ Equality, hashing and ordering follow one consistent rule: objects that compare 
 4. Generators and coroutines are frames that can be suspended and resumed; they need no separate stack.
 5. Memory: reference counting plus a cycle collector that is part of the object model from the first commit. Finalizers run
    at most once.
-6. There are no threads yet: `threading` is a single-threaded stand-in (`Thread.start()` raises `RuntimeError`). The
-   planned model is OS threads under a global interpreter lock. `asyncio` runs on the VM.
+6. Threads are OS threads under one global interpreter lock: one thread runs Cpy2 code at a time, a waiter gets the lock
+   within about 5 ms, and blocking calls (sleep, lock waits, sockets, pipes, `input`, child processes) release it.
+   Signal handlers run in the main thread. The program ends when every non-daemon thread has. `asyncio` runs on the VM.
 
 ## 5. Modules and packages
 
@@ -95,15 +96,21 @@ Language and runtime, as of 2.0.0-dev. Items marked (2.0) are planned for the 2.
 
 - Dict views follow the dict but iterating one never raises `RuntimeError` for a size change; `.mapping` is the dict.
 - No `eval`/`exec`; `memoryview` has one dimension and covers `bytes` and `bytearray` only; no lone surrogates or
-  `surrogateescape`; `object.__setattr__` is missing.
+  `surrogateescape`.
 - `__del__` follows CPython except that only the `__main__` namespace is emptied at exit.
 - Built-in `int` and `float` cannot be subclassed, so `IntEnum`/`IntFlag` members are not `int` instances. (`str`, `bytes`
   and `bytearray` can: such objects carry a `Sub` block in front of the object, as the list/tuple/dict/set subclasses do.)
 - Big integers use schoolbook multiplication.
-- `__slots__` only rejects undeclared attributes: instances still have a `__dict__`, no memory is saved and there are no
-  member descriptors on the class.
+- `__slots__` follows Python: fixed storage, member descriptors, no `__dict__` unless a base or the list provides one.
+  Slotted subclasses of the built-in value and container types only accept the declared names.
+- Private names (`__x`) are not mangled. `except*` is not parsed. `bytes % args`, `bytes.expandtabs` and `os.fdopen` are missing.
+- Source nested more than 10000 levels deep (a very long `a+b+...` or `elif` chain) is rejected.
+- `asyncio` and `contextvars` state is shared by all threads: use one event loop, in one thread. Regular files are read and
+  written holding the lock, and so is a `write` to a full pipe through a file object. No `_thread`-level `interrupt_main`,
+  `threading.settrace` or `setprofile`.
+- One import lock for all modules: a module that, while being imported, waits for a thread that imports deadlocks.
 - C recursion over user data (comparison, hashing, nested iterators) stops with `RecursionError` at 2500 levels.
-- No threads; there is no `os.fork`; no TLS, so `https` URLs raise `URLError` (2.0).
+- There is no `os.fork`; no TLS, so `https` URLs raise `URLError` (2.0).
 - The cycle collector does not reach cycles that pass through a suspended generator frame.
 - The parser stops at the first syntax error (multi-error recovery needs the parser refactor of phase 7).
 - `match`: a sequence subject is copied to a list before its items are matched, and mapping-key expressions are
@@ -120,5 +127,5 @@ Language and runtime, as of 2.0.0-dev. Items marked (2.0) are planned for the 2.
 | Memory | refcount + built-in cycle collector | keeps deterministic destruction and the FFI model |
 | Exceptions | VM handler tables | no `setjmp`, no `-Wclobbered` |
 | `str` / `bytes` | UTF-8 `str` with code-point index, real `bytes` | no latin-1 bridge at the native boundary |
-| Concurrency (planned) | OS threads with a GIL; `asyncio` on the same VM | correctness first |
+| Concurrency | OS threads with a GIL; `asyncio` on the same VM | correctness first |
 | Platforms | Linux x86_64 and arm64, Android/Termux arm64 required; macOS best effort; Windows after 2.0 | matches CI and the author's devices |

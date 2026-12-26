@@ -259,6 +259,7 @@ static Value i_to_bytes(VM *vm, const CallArgs *a) {
   while (mlen > 0 && mag[mlen - 1] == 0) mlen--;
   Value out = VAL_ERR;
   size_t L = (size_t)length;
+  if (length > 0 && !mem_check(vm, 2 * L)) goto done;
   if (neg && !sgn) {
     vm_raise(vm, EXC_OverflowError, "can't convert negative int to unsigned%s", "");
     goto done;

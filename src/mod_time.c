@@ -8,6 +8,7 @@
 
 #include "types.h"
 #include "vm_internal.h"
+#include "thread.h"
 
 static double clock_s(clockid_t id) {
   struct timespec ts;
@@ -43,7 +44,11 @@ static Value t_sleep(VM *vm, const CallArgs *a) {
   if (s < 0) return vm_raise(vm, EXC_ValueError, "sleep length must be non-negative%s", "");
   struct timespec ts = {(time_t)s, (long)((s - (double)(time_t)s) * 1e9)};
   fflush(stdout);
-  while (nanosleep(&ts, &ts) != 0 && errno == EINTR) {
+  for (;;) {
+    thread_allow_begin(vm);
+    int rc = nanosleep(&ts, &ts);
+    thread_allow_end(vm);
+    if (rc == 0 || errno != EINTR) break;
     if (signal_pending_flag && signal_dispatch(vm) < 0) return VAL_ERR;
   }
   return VAL_NONE;

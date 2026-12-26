@@ -21,6 +21,11 @@ int cp_full_title(uint32_t cp, uint32_t out[3]);
 int cp_full_fold(uint32_t cp, uint32_t out[3]);
 bool cp_is_alpha(uint32_t cp);
 bool cp_is_digit(uint32_t cp);
+bool cp_is_decimal(uint32_t cp);
+bool cp_is_numeric(uint32_t cp);
+bool cp_is_printable(uint32_t cp);
+bool cp_is_id_start(uint32_t cp);
+bool cp_is_id_continue(uint32_t cp);
 bool cp_is_space(uint32_t cp);
 
 #endif

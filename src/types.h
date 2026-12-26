@@ -65,6 +65,7 @@ void builtins_funcs_init(VM *vm);
 
 /* format.c */
 Value str_percent(VM *vm, Str *fmt, Value args);
+Value str_format_map(VM *vm, Str *fmt, Value mapping);
 Value str_format_method(VM *vm, Str *fmt, Value *args, size_t nargs, Str **kwn, Value *kwv, size_t nkw);
 Value int_to_base(VM *vm, int64_t v, int base, const char *prefix, bool upper);
 size_t utf8_count_chars(const char *s, size_t len);

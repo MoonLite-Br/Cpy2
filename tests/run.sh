@@ -99,6 +99,16 @@ try:
 except MemoryError:
     del x"
   done
+  expect_run 'oom size 0' 1 "MemoryError" capped '"%.*f" % (10**9, 1.5)'
+  expect_run 'oom size 1' 1 "MemoryError" capped 'format(1.5, ".1000000000f")'
+  expect_run 'oom size 2' 1 "MemoryError" capped '"\t".expandtabs(2000000000)'
+  expect_run 'oom size 3' 1 "MemoryError" capped 'x = [1] * 10**6; x *= 10**6'
+  expect_run 'oom size 4' 1 "MemoryError" capped 'b"a".center(10**10)'
+  expect_run 'oom size 5' 1 "MemoryError" capped '(1).to_bytes(10**10, "big")'
+  expect_run 'oom size 6' 1 "MemoryError" capped 's = "a" * 10**7; s.replace("a", s)'
+  expect_run 'oom size 7' 1 "MemoryError" capped 'x = "a " * 20000000; x.split()'
+  expect_run 'oom size 8' 1 "MemoryError" capped 'l = [1] * 8000000; t = tuple(l); u = sorted(l); v = l[::-1]'
+  expect_run 'oom size 9' 1 "MemoryError" capped 's = "a" * 50000000; "%s%s%s%s" % (s, s, s, s)'
   for big in 'list(range(10**9))' '[0] * 10**9' '"a" * 10**12' 'bytearray(10**10)' '"x".ljust(10**10)' '{i: i for i in range(10**9)}'; do
     expect_run "oom single: $big" 1 "MemoryError" capped "$big"
   done

@@ -105,6 +105,8 @@ void *xmalloc(size_t n);
 void *xcalloc(size_t n);
 void *xrealloc(void *p, size_t n);
 extern bool mem_low;                    /* an allocation failed: MemoryError is due */
+void gc_thread_exit(void);               /* releases the calling thread's deallocation queue */
+bool mem_short(VM *vm);                 /* for loops in C: true with MemoryError pending once memory has run out */
 bool mem_refill(void);                  /* re-takes the spare blocks; false while memory is still short */
 bool mem_check(VM *vm, size_t bytes);   /* false with MemoryError pending if that much cannot be allocated */
 /* Allocates a zeroed object of `size` bytes with refcount 1; container kinds are tracked by the collector. */
@@ -233,13 +235,18 @@ typedef struct Class {
   struct Class **mro;
   size_t nmro;
   struct Class *meta;  /* metaclass, or NULL for plain `type` */
-  bool slotted;        /* it and every base but object declare __slots__ without "__dict__": no other attributes */
+  uint32_t nslots;     /* __slots__ storage in each instance, inherited slots first */
+  bool no_dict;        /* it and every base but object declare __slots__ without "__dict__" */
+  bool no_weakref;     /* likewise for "__weakref__": instances cannot be weakly referenced */
+  bool slot_only;      /* a slotted subclass of str, list, dict...: only the names in __slots__ can be attributes */
 } Class;
 
 typedef struct Instance {
   GcObj gc;
   Class *cls;
-  Dict *dict;
+  Dict *dict;          /* NULL when cls->no_dict */
+  uint32_t nslots;
+  Value slots[];       /* V_ERR = not set */
 } Instance;
 
 typedef struct ModuleObj {
@@ -320,6 +327,9 @@ Value dict_get_str(Dict *d, Str *key);
 Value dict_get_cstr(Dict *d, const char *key);  /* borrowed; V_ERR when missing */
 int dict_set_str(Dict *d, Str *key, Value value);  /* borrows */
 void dict_clear(Dict *d);
+/* The safe way to walk a dict or set while calling into Cpy2 code (which may change it): returns the next entry with
+ * new references to key and value, both of which the caller releases. */
+bool dict_next_held(const Dict *d, size_t *pos, Value *key, Value *value, int64_t *hash);
 
 /* ---- classes, instances, functions ---- */
 

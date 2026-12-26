@@ -650,6 +650,9 @@ Value big_binop(VM *vm, BinOp op, Value av, Value bv) {
   View a, b;
   view_of(av, &a);
   view_of(bv, &b);
+  size_t limbs = a.n + b.n;  /* working space and result, a few times over */
+  if (op == B_LSHIFT && !b.neg && b.n == 1) limbs += b.d[0] / 32;
+  if (!mem_check(vm, limbs * 3 * sizeof(uint32_t))) return VAL_ERR;
   switch (op) {
     case B_ADD: return signed_add(&a, a.neg, &b, b.neg);
     case B_SUB: return signed_add(&a, a.neg, &b, !b.neg);

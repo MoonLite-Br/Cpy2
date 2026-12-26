@@ -159,6 +159,19 @@ static Value m_replace(VM *vm, const CallArgs *a) {
   if (get_needle(vm, a->pos[1], &old, false) < 0 || get_needle(vm, a->pos[2], &nw, false) < 0) return VAL_ERR;
   int64_t limit = -1;
   if (a->npos > 3 && val_as_index(vm, a->pos[3], &limit) < 0) return VAL_ERR;
+  if (nw.n > old.n) {  /* a growing replacement: an upper bound on the result */
+    size_t count = old.n ? 0 : self->len + 1;
+    for (size_t at = 0; old.n && at + old.n <= self->len;) {
+      if (memcmp(self->data + at, old.p, old.n) == 0) {
+        count++;
+        at += old.n;
+      } else {
+        at++;
+      }
+    }
+    if (limit >= 0 && (size_t)limit < count) count = (size_t)limit;
+    if (!mem_check(vm, 3 * (self->len + count * (nw.n - old.n)))) return VAL_ERR;
+  }
   Buf out = {0};
   size_t i = 0;
   int64_t done = 0;
@@ -461,6 +474,7 @@ static Value just_impl(VM *vm, const CallArgs *a, const char *name, int mode) {
     fill = nd.p[0];
   }
   if (w <= (int64_t)self->len) return mk(self, self->data, self->len);
+  if (!mem_check(vm, (size_t)w)) return VAL_ERR;
   size_t pad = (size_t)w - self->len;
   size_t lp = mode == 0 ? 0 : mode == 1 ? pad : pad / 2 + (pad & (size_t)w & 1);
   Value r = mk(self, NULL, (size_t)w);
@@ -480,6 +494,7 @@ static Value m_zfill(VM *vm, const CallArgs *a) {
   int64_t w;
   if (val_as_index(vm, a->pos[1], &w) < 0) return VAL_ERR;
   if (w <= (int64_t)self->len) return mk(self, self->data, self->len);
+  if (!mem_check(vm, (size_t)w)) return VAL_ERR;
   size_t pad = (size_t)w - self->len;
   Value r = mk(self, NULL, (size_t)w);
   unsigned char *p = as_bytes(r)->data;

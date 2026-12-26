@@ -4,6 +4,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "unicode.h"
+#include "types.h"
 #include "bigint.h"
 #include "buf.h"
 #include "vm.h"
@@ -100,6 +102,34 @@ Value float_repr(double d) {
 
 /* ---- strings ---- */
 
+static void escape_cp(Buf *b, uint32_t cp) {
+  char tmp[16];
+  if (cp <= 0xFF) snprintf(tmp, sizeof tmp, "\\x%02x", (unsigned)cp);
+  else if (cp <= 0xFFFF) snprintf(tmp, sizeof tmp, "\\u%04x", (unsigned)cp);
+  else snprintf(tmp, sizeof tmp, "\\U%08x", (unsigned)cp);
+  buf_cstr(b, tmp);
+}
+
+Value val_ascii(VM *vm, Value v) {
+  Value r = val_repr(vm, v);
+  if (val_is_err(r)) return r;
+  const Str *s = as_str(r);
+  Buf b = {0};
+  for (size_t i = 0; i < s->len;) {
+    if (!buf_room(vm, &b, 16)) {
+      buf_free(&b);
+      val_decref(r);
+      return VAL_ERR;
+    }
+    size_t start = i;
+    uint32_t cp = u8_decode(s->data, s->len, &i);
+    if (cp < 0x80) buf_add(&b, s->data + start, 1);
+    else escape_cp(&b, cp);
+  }
+  val_decref(r);
+  return buf_to_str(&b);
+}
+
 static void repr_str_into(Buf *b, const Str *s) {
   bool has_single = memchr(s->data, '\'', s->len) != NULL;
   bool has_double = memchr(s->data, '"', s->len) != NULL;
@@ -121,6 +151,12 @@ static void repr_str_into(Buf *b, const Str *s) {
     } else if (c < 0x20 || c == 0x7f) {
       snprintf(tmp, sizeof tmp, "\\x%02x", c);
       buf_cstr(b, tmp);
+    } else if (c >= 0x80) {
+      size_t next = i;
+      uint32_t cp = u8_decode(s->data, s->len, &next);
+      if (cp_is_printable(cp)) buf_add(b, s->data + i, next - i);
+      else escape_cp(b, cp);
+      i = next - 1;
     } else {
       buf_add(b, (const char *)&c, 1);
     }
@@ -130,11 +166,16 @@ static void repr_str_into(Buf *b, const Str *s) {
 
 /* ---- generic repr ---- */
 
-static Value repr_items(VM *vm, Value *items, size_t n, const char *open, const char *close, bool trailing_comma) {
+static Value repr_items(VM *vm, Value seq, const char *open, const char *close, bool trailing_comma) {
+  bool is_list = seq.u.o->kind == K_LIST;
   Buf b = {0};
   buf_cstr(&b, open);
-  for (size_t i = 0; i < n; i++) {
-    Value r = val_repr(vm, items[i]);
+  size_t i = 0;
+  for (;; i++) {  /* a __repr__ may change the list */
+    if (i >= (is_list ? as_list(seq)->n : as_tuple(seq)->n)) break;
+    Value item = val_incref(is_list ? as_list(seq)->items[i] : as_tuple(seq)->items[i]);
+    Value r = val_repr(vm, item);
+    val_decref(item);
     if (val_is_err(r)) {
       free(b.p);
       return r;
@@ -148,7 +189,7 @@ static Value repr_items(VM *vm, Value *items, size_t n, const char *open, const 
     buf_add(&b, as_str(r)->data, as_str(r)->len);
     val_decref(r);
   }
-  if (trailing_comma && n == 1) buf_cstr(&b, ",");
+  if (trailing_comma && i == 1) buf_cstr(&b, ",");
   buf_cstr(&b, close);
   return buf_to_str(&b);
 }
@@ -157,11 +198,14 @@ static Value repr_dict(VM *vm, Dict *d) {
   Buf b = {0};
   buf_cstr(&b, "{");
   bool first = true;
-  for (size_t i = 0; i < d->nentries; i++) {
-    DictEntry *e = &d->entries[i];
-    if (e->key.tag == V_ERR) continue;
-    Value k = val_repr(vm, e->key);
-    Value v = val_is_err(k) ? VAL_ERR : val_repr(vm, e->value);
+  size_t pos = 0;
+  Value key, value;
+  int64_t hash;
+  while (dict_next_held(d, &pos, &key, &value, &hash)) {
+    Value k = val_repr(vm, key);
+    Value v = val_is_err(k) ? VAL_ERR : val_repr(vm, value);
+    val_decref(key);
+    val_decref(value);
     if (val_is_err(k) || val_is_err(v)) {
       val_decref(k);
       free(b.p);
@@ -196,10 +240,13 @@ static Value repr_set(VM *vm, Dict *d) {
   }
   buf_cstr(&b, "{");
   bool first = true;
-  for (size_t i = 0; i < d->nentries; i++) {
-    DictEntry *e = &d->entries[i];
-    if (e->key.tag == V_ERR) continue;
-    Value k = val_repr(vm, e->key);
+  size_t pos = 0;
+  Value key, value;
+  int64_t hash;
+  while (dict_next_held(d, &pos, &key, &value, &hash)) {
+    Value k = val_repr(vm, key);
+    val_decref(key);
+    val_decref(value);
     if (val_is_err(k)) {
       free(b.p);
       return k;
@@ -268,8 +315,8 @@ static Value repr_impl(VM *vm, Value v, bool use_hook) {
         }
         case K_BIGINT: r = big_to_str(v, 10, "", false); break;
         case K_BYTES: case K_BYTEARRAY: r = bytes_repr(as_bytes(v)); break;
-        case K_TUPLE: r = repr_items(vm, as_tuple(v)->items, as_tuple(v)->n, "(", ")", true); break;
-        case K_LIST: r = repr_items(vm, as_list(v)->items, as_list(v)->n, "[", "]", false); break;
+        case K_TUPLE: r = repr_items(vm, v, "(", ")", true); break;
+        case K_LIST: r = repr_items(vm, v, "[", "]", false); break;
         case K_DICT: r = repr_dict(vm, as_dict(v)); break;
         case K_SET: r = repr_set(vm, as_dict(v)); break;
         case K_RANGE: {

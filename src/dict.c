@@ -59,11 +59,26 @@ static bool keys_identical(Value a, Value b) {
   }
 }
 
+bool dict_next_held(const Dict *d, size_t *pos, Value *key, Value *value, int64_t *hash) {
+  while (*pos < d->nentries) {
+    const DictEntry *e = &d->entries[(*pos)++];
+    if (e->key.tag == V_ERR) continue;
+    *key = val_incref(e->key);
+    *value = val_incref(e->value);
+    *hash = e->hash;
+    return true;
+  }
+  return false;
+}
+
 /* Returns the index slot holding the key, or the empty slot where it would go (found = false). */
 static size_t lookup(VM *vm, Dict *d, Value key, int64_t hash, bool *found, bool *err) {
   *found = false;
   *err = false;
-  size_t slot = probe_start(d, hash);
+  size_t slot;
+restart:
+  if (d->icap == 0) (void)rebuild(d, 8);  /* first use, or cleared by an __eq__ below: small, cannot fail */
+  slot = probe_start(d, hash);
   for (;;) {
     int32_t ix = d->index[slot];
     if (ix == IDX_EMPTY) return slot;
@@ -80,7 +95,16 @@ static size_t lookup(VM *vm, Dict *d, Value key, int64_t hash, bool *found, bool
           return slot;
         }
       } else if (e->key.tag != V_INT || key.tag != V_INT) {
-        int eq = val_eq(vm, e->key, key);
+        /* __eq__ may change this very dict: hold the key and start over if the table moved. */
+        Value held = val_incref(e->key);
+        const DictEntry *entries = d->entries;
+        const int32_t *index = d->index;
+        int eq = val_eq(vm, held, key);
+        val_decref(held);
+        if (eq >= 0 && (d->entries != entries || d->index != index || d->index[slot] != ix ||
+                        d->entries[ix].key.tag != held.tag || d->entries[ix].key.u.o != held.u.o)) {
+          goto restart;
+        }
         if (eq < 0) {
           *err = true;
           return slot;

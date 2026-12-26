@@ -1,4 +1,6 @@
 /* mod_posix.c - the posix module: thin wrappers over POSIX system calls, used by lib/os.cpi and friends. */
+#include <pthread.h>
+#include <signal.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -17,6 +19,7 @@
 #include "bytes.h"
 #include "types.h"
 #include "vm_internal.h"
+#include "thread.h"
 
 extern char **environ;
 
@@ -367,9 +370,12 @@ static Value px_read(VM *vm, const CallArgs *a) {
   int64_t fd, n;
   if (val_as_index(vm, a->pos[0], &fd) < 0 || val_as_index(vm, a->pos[1], &n) < 0) return VAL_ERR;
   if (n < 0) return vm_raise(vm, EXC_ValueError, "negative buffersize in read%s", "");
+  if (!mem_check(vm, 2 * (size_t)n)) return VAL_ERR;
   uint8_t *buf = xmalloc((size_t)n + 1);
+  thread_allow_begin(vm);
   ssize_t got = read((int)fd, buf, (size_t)n);
   int err = errno;
+  thread_allow_end(vm);
   Value r = got < 0 ? vm_raise_oserror(vm, err, NULL) : bytes_new(buf, (size_t)got, false);
   free(buf);
   return r;
@@ -383,8 +389,13 @@ static Value px_write(VM *vm, const CallArgs *a) {
     return vm_raise(vm, EXC_TypeError, "a bytes-like object is required, not '%s'", val_type_name(vm, a->pos[1]));
   }
   Bytes *b = as_bytes(a->pos[1]);
-  ssize_t n = write((int)fd, b->data, b->len);
-  return n < 0 ? vm_raise_oserror(vm, errno, NULL) : val_int((int64_t)n);
+  Value pin = bytes_new(b->data, b->len, false);  /* a bytearray may change while the GIL is free */
+  thread_allow_begin(vm);
+  ssize_t n = write((int)fd, as_bytes(pin)->data, as_bytes(pin)->len);
+  int err = errno;
+  thread_allow_end(vm);
+  val_decref(pin);
+  return n < 0 ? vm_raise_oserror(vm, err, NULL) : val_int((int64_t)n);
 }
 
 static Value px_lseek(VM *vm, const CallArgs *a) {
@@ -479,6 +490,7 @@ static Value px_urandom(VM *vm, const CallArgs *a) {
   int64_t n;
   if (val_as_index(vm, a->pos[0], &n) < 0) return VAL_ERR;
   if (n < 0) return vm_raise(vm, EXC_ValueError, "negative argument not allowed%s", "");
+  if (!mem_check(vm, 2 * (size_t)n)) return VAL_ERR;
   uint8_t *buf = xmalloc((size_t)n + 1);
   int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
   size_t got = 0;
@@ -519,7 +531,13 @@ static Value px_strerror(VM *vm, const CallArgs *a) {
 static Value px_system(VM *vm, const CallArgs *a) {
   if (args_count(vm, a, "system", 1, 1) < 0) return VAL_ERR;
   PATH(c, 0, "system")
+  sigset_t none, old;  /* see posix_proc.c: the new program must not inherit a thread's blocked signals */
+  sigemptyset(&none);
+  thread_allow_begin(vm);
+  pthread_sigmask(SIG_SETMASK, &none, &old);
   int rc = system(c);
+  pthread_sigmask(SIG_SETMASK, &old, NULL);
+  thread_allow_end(vm);
   PATH_DONE(c);
   return val_int(rc);
 }

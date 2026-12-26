@@ -15,6 +15,7 @@
 
 #include "types.h"
 #include "vm_internal.h"
+#include "thread.h"
 
 #ifndef MSG_NOSIGNAL
 #define MSG_NOSIGNAL 0
@@ -22,7 +23,9 @@
 
 #define RETRY_ON_EINTR(vm, call, rc)                                       \
   do {                                                                     \
+    thread_allow_begin(vm);                                                \
     rc = (call);                                                           \
+    thread_allow_end(vm);                                                  \
     if (rc >= 0 || errno != EINTR) break;                                  \
     if (signal_pending_flag && signal_dispatch(vm) < 0) return VAL_ERR;    \
   } while (1)
@@ -196,8 +199,11 @@ static Value s_connect(VM *vm, const CallArgs *a) {
   struct sockaddr_storage ss;
   socklen_t len;
   if (arg_fd(vm, a, 0, &fd) < 0 || arg_int(vm, a, 1, &fam) < 0 || addr_from_py(vm, fam, a->pos[2], &ss, &len) < 0) return VAL_ERR;
+  thread_allow_begin(vm);
   int rc = connect(fd, (struct sockaddr *)&ss, len);
-  return val_int(rc < 0 ? errno : 0);
+  int err = errno;
+  thread_allow_end(vm);
+  return val_int(rc < 0 ? err : 0);
 }
 
 static Value s_bind(VM *vm, const CallArgs *a) {
@@ -237,10 +243,13 @@ static Value s_send(VM *vm, const CallArgs *a) {
   int fd, flags;
   if (arg_fd(vm, a, 0, &fd) < 0 || arg_int(vm, a, 2, &flags) < 0) return VAL_ERR;
   if (!val_is_bytes_like(a->pos[1])) return vm_raise(vm, EXC_TypeError, "a bytes-like object is required, not '%s'", val_type_name(vm, a->pos[1]));
-  Bytes *b = as_bytes(a->pos[1]);
+  Value pin = bytes_new(as_bytes(a->pos[1])->data, as_bytes(a->pos[1])->len, false);
+  Bytes *b = as_bytes(pin);
   ssize_t n;
   RETRY_ON_EINTR(vm, send(fd, b->data, b->len, flags | MSG_NOSIGNAL), n);
-  return n < 0 ? os_error(vm) : val_int((int64_t)n);
+  Value out = n < 0 ? os_error(vm) : val_int((int64_t)n);
+  val_decref(pin);
+  return out;
 }
 
 static Value s_recv(VM *vm, const CallArgs *a) {
@@ -252,7 +261,9 @@ static Value s_recv(VM *vm, const CallArgs *a) {
   unsigned char *buf = xmalloc((size_t)want + 1);
   ssize_t n;
   for (;;) {
+    thread_allow_begin(vm);
     n = recv(fd, buf, (size_t)want, flags);
+    thread_allow_end(vm);
     if (n >= 0 || errno != EINTR) break;
     if (signal_pending_flag && signal_dispatch(vm) < 0) {
       free(buf);
@@ -275,10 +286,13 @@ static Value s_sendto(VM *vm, const CallArgs *a) {
   socklen_t len;
   if (arg_fd(vm, a, 0, &fd) < 0 || arg_int(vm, a, 2, &flags) < 0 || arg_int(vm, a, 3, &fam) < 0 || addr_from_py(vm, fam, a->pos[4], &ss, &len) < 0) return VAL_ERR;
   if (!val_is_bytes_like(a->pos[1])) return vm_raise(vm, EXC_TypeError, "a bytes-like object is required, not '%s'", val_type_name(vm, a->pos[1]));
-  Bytes *b = as_bytes(a->pos[1]);
+  Value pin = bytes_new(as_bytes(a->pos[1])->data, as_bytes(a->pos[1])->len, false);
+  Bytes *b = as_bytes(pin);
   ssize_t n;
   RETRY_ON_EINTR(vm, sendto(fd, b->data, b->len, flags | MSG_NOSIGNAL, (struct sockaddr *)&ss, len), n);
-  return n < 0 ? os_error(vm) : val_int((int64_t)n);
+  Value out = n < 0 ? os_error(vm) : val_int((int64_t)n);
+  val_decref(pin);
+  return out;
 }
 
 static Value s_recvfrom(VM *vm, const CallArgs *a) {
@@ -293,7 +307,9 @@ static Value s_recvfrom(VM *vm, const CallArgs *a) {
   ssize_t n;
   for (;;) {
     len = sizeof ss;
+    thread_allow_begin(vm);
     n = recvfrom(fd, buf, (size_t)want, flags, (struct sockaddr *)&ss, &len);
+    thread_allow_end(vm);
     if (n >= 0 || errno != EINTR) break;
     if (signal_pending_flag && signal_dispatch(vm) < 0) {
       free(buf);
@@ -420,7 +436,9 @@ static Value s_getaddrinfo(VM *vm, const CallArgs *a) {
   hints.ai_socktype = type;
   hints.ai_protocol = proto;
   hints.ai_flags = flags;
+  thread_allow_begin(vm);
   int rc = getaddrinfo(host, service, &hints, &res);
+  thread_allow_end(vm);
   Value out = tuple_new(2);
   if (rc != 0) {
     as_tuple(out)->items[0] = val_int(rc);

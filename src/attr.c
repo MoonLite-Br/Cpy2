@@ -158,33 +158,49 @@ static size_t slot_items(const Value *slots, const Value **items) {
   return val_is_str(*slots) ? 1 : 0;
 }
 
-static int class_apply_slots(VM *vm, Class *cls) {
-  Value slots = dict_get_cstr(cls->dict, "__slots__");
-  if (val_is_err(slots) || !(val_is_str(slots) || val_is_obj(slots, K_TUPLE) || val_is_obj(slots, K_LIST))) return 0;
-  const Value *items;
-  size_t n = slot_items(&slots, &items);
-  bool slotted = true;
-  for (size_t i = 0; i < n; i++) {
-    if (!val_is_str(items[i])) {
-      vm_raise(vm, EXC_TypeError, "__slots__ items must be strings, not '%s'", val_type_name(vm, items[i]));
-      return -1;
-    }
-    Str *s = as_str(items[i]);
-    if (strcmp(s->data, "__dict__") == 0) slotted = false;
-    else if (strcmp(s->data, "__weakref__") != 0 && !val_is_err(dict_get_str(cls->dict, s))) {
-      vm_raise(vm, EXC_ValueError, "'%s' in __slots__ conflicts with class variable", s->data);
-      return -1;
+/* Instances of these are not K_INSTANCE objects, so they cannot hold slots. */
+static bool builtin_layout(VM *vm, const Class *cls) {
+  for (size_t i = 1; i < cls->nmro; i++) {
+    const Class *c = cls->mro[i];
+    if (c == vm->str_class || c == vm->bytes_class || c == vm->bytearray_class || c == vm->list_class ||
+        c == vm->tuple_class || c == vm->dict_class || c == vm->set_class || c == vm->frozenset_class ||
+        c == vm->type_class) {
+      return true;
     }
   }
-  for (size_t i = 0; i < cls->bases->n; i++) {
-    Class *b = (Class *)cls->bases->items[i].u.o;
-    if (b != vm->object_class && !b->slotted) slotted = false;
-  }
-  cls->slotted = slotted;
-  return 0;
+  return false;
 }
 
-/* Whether a slotted class lists name, as written or as the private-name form _Class__name. */
+static void add_member(VM *vm, Class *cls, Str *name, uint32_t index) {
+  Value m = instance_new(vm->member_class);
+  Instance *d = (Instance *)m.u.o;
+  d->slots[0] = val_incref(val_obj(cls));
+  d->slots[1] = val_int(index);
+  Value key = str_from_cstr("__name__");
+  dict_set_str(d->dict, as_str(key), val_obj(name));
+  val_decref(key);
+  dict_set_str(cls->dict, name, m);
+  val_decref(m);
+}
+
+static void set_slot_only(VM *vm, Class *cls) {
+  Value slots = dict_get_cstr(cls->dict, "__slots__");
+  if (val_is_err(slots)) return;
+  const Value *items;
+  size_t n = slot_items(&slots, &items);
+  for (size_t i = 0; i < n; i++) {
+    if (val_is_str(items[i]) && strcmp(as_str(items[i])->data, "__dict__") == 0) return;
+  }
+  for (size_t i = 0; i < cls->bases->n; i++) {
+    const Class *b = (const Class *)cls->bases->items[i].u.o;
+    bool builtin = b == vm->object_class || b == vm->list_class || b == vm->dict_class || b == vm->str_class ||
+                   b == vm->tuple_class || b == vm->set_class || b == vm->frozenset_class || b == vm->bytes_class ||
+                   b == vm->bytearray_class;
+    if (!builtin && !b->slot_only && !b->no_dict) return;
+  }
+  cls->slot_only = true;
+}
+
 static bool slot_declared(const Class *cls, const Str *name) {
   for (size_t i = 0; i < cls->nmro; i++) {
     Value slots = dict_get_cstr(cls->mro[i]->dict, "__slots__");
@@ -192,16 +208,115 @@ static bool slot_declared(const Class *cls, const Str *name) {
     const Value *items;
     size_t n = slot_items(&slots, &items);
     for (size_t k = 0; k < n; k++) {
-      if (!val_is_str(items[k])) continue;
-      const Str *s = as_str(items[k]);
-      if (str_eq(s, name)) return true;
-      if (s->len > 2 && s->data[0] == '_' && s->data[1] == '_' && name->len > s->len && name->data[0] == '_' &&
-          strcmp(name->data + name->len - s->len, s->data) == 0) {
-        return true;
-      }
+      if (val_is_str(items[k]) && str_eq(as_str(items[k]), name)) return true;
     }
   }
   return false;
+}
+
+/* Lays out the instance: the slots of the base with the most of them first, then one member descriptor per name. */
+static int class_apply_slots(VM *vm, Class *cls) {
+  if (!vm->member_class) return 0;
+  if (builtin_layout(vm, cls)) {  /* not K_INSTANCE: the values live in the attribute dict, restricted to the names */
+    if (cls != vm->type_class && !class_is_subclass(cls, vm->type_class)) set_slot_only(vm, cls);
+    return 0;
+  }
+  const Class *layout = NULL;
+  for (size_t i = 0; i < cls->bases->n; i++) {
+    const Class *b = (const Class *)cls->bases->items[i].u.o;
+    if (b->nslots && (!layout || b->nslots > layout->nslots)) layout = b;
+  }
+  for (size_t i = 0; i < cls->bases->n; i++) {
+    Class *b = (Class *)cls->bases->items[i].u.o;
+    if (b->nslots && !class_is_subclass((Class *)(uintptr_t)layout, b)) {
+      vm_raise(vm, EXC_TypeError, "multiple bases have instance lay-out conflict%s", "");
+      return -1;
+    }
+  }
+  cls->nslots = layout ? layout->nslots : 0;
+  Value slots = dict_get_cstr(cls->dict, "__slots__");
+  if (val_is_err(slots) || !(val_is_str(slots) || val_is_obj(slots, K_TUPLE) || val_is_obj(slots, K_LIST))) return 0;
+  const Value *items;
+  size_t n = slot_items(&slots, &items);
+  bool no_dict = true, no_weakref = true;
+  for (size_t i = 0; i < cls->bases->n; i++) {
+    const Class *b = (const Class *)cls->bases->items[i].u.o;
+    if (b == vm->object_class) continue;
+    no_dict = no_dict && b->no_dict;
+    no_weakref = no_weakref && b->no_weakref;
+  }
+  for (size_t i = 0; i < n; i++) {
+    if (!val_is_str(items[i])) {
+      vm_raise(vm, EXC_TypeError, "__slots__ items must be strings, not '%s'", val_type_name(vm, items[i]));
+      return -1;
+    }
+    Str *s = as_str(items[i]);
+    if (strcmp(s->data, "__dict__") == 0) {
+      no_dict = false;
+      continue;
+    }
+    if (strcmp(s->data, "__weakref__") == 0) {
+      no_weakref = false;
+      continue;
+    }
+    if (!val_is_err(dict_get_str(cls->dict, s))) {
+      vm_raise(vm, EXC_ValueError, "'%s' in __slots__ conflicts with class variable", s->data);
+      return -1;
+    }
+    add_member(vm, cls, s, cls->nslots++);
+  }
+  cls->no_dict = no_dict;
+  cls->no_weakref = no_weakref;
+  return 0;
+}
+
+static bool is_member(VM *vm, Value v) { return val_is_obj(v, K_INSTANCE) && ((Instance *)v.u.o)->cls == vm->member_class; }
+
+/* The storage a member descriptor names inside obj; NULL with TypeError pending if obj is not of its class. */
+static Value *member_slot(VM *vm, Value member, Value obj) {
+  const Instance *d = (const Instance *)member.u.o;
+  Class *owner = (Class *)d->slots[0].u.o;
+  if (val_is_obj(obj, K_INSTANCE) && class_is_subclass(((Instance *)obj.u.o)->cls, owner)) {
+    return &((Instance *)obj.u.o)->slots[d->slots[1].u.i];
+  }
+  vm_raise(vm, EXC_TypeError, "descriptor for '%s' objects doesn't apply to a '%s' object", owner->name->data,
+           val_type_name(vm, obj));
+  return NULL;
+}
+
+Value member_get(VM *vm, Value member, Value obj) {
+  Value *slot = member_slot(vm, member, obj);
+  if (!slot) return VAL_ERR;
+  if (!val_is_err(*slot)) return val_incref(*slot);
+  Value name = dict_get_cstr(((Instance *)member.u.o)->dict, "__name__");
+  return vm_raise(vm, EXC_AttributeError, "'%s' object has no attribute '%s'", val_type_name(vm, obj), as_str(name)->data);
+}
+
+/* v = VAL_ERR deletes. */
+int member_set(VM *vm, Value member, Value obj, Value v) {
+  Value *slot = member_slot(vm, member, obj);
+  if (!slot) return -1;
+  Value old = *slot;
+  if (val_is_err(v) && val_is_err(old)) {
+    Value name = dict_get_cstr(((Instance *)member.u.o)->dict, "__name__");
+    vm_raise(vm, EXC_AttributeError, "'%s' object has no attribute '%s'", val_type_name(vm, obj), as_str(name)->data);
+    return -1;
+  }
+  *slot = val_is_err(v) ? v : val_incref(v);
+  if (!val_is_err(old)) val_decref(old);  /* last: a finalizer may look at the slot */
+  return 0;
+}
+
+Value instance_field(const Instance *inst, const char *name) {
+  if (inst->dict) {
+    Value v = dict_get_cstr(inst->dict, name);
+    if (!val_is_err(v)) return v;
+  }
+  Value m = class_lookup_cstr(inst->cls, name);
+  if (val_is_obj(m, K_INSTANCE) && ((Instance *)m.u.o)->nslots == 2 && val_is_obj(((Instance *)m.u.o)->slots[0], K_CLASS)) {
+    return inst->slots[((Instance *)m.u.o)->slots[1].u.i];
+  }
+  return VAL_ERR;
 }
 
 Class *class_new(VM *vm, Str *name, Tuple *bases, Dict *dict) {
@@ -252,7 +367,8 @@ static Value user_descr_method(Value v, const char *method) {
 
 /* Data descriptors (property, or a class with __set__/__delete__) win over the instance dict. */
 static bool is_data_descr(VM *vm, Value v) {
-  return is_property(vm, v) || !val_is_err(user_descr_method(v, "__set__")) || !val_is_err(user_descr_method(v, "__delete__"));
+  return is_property(vm, v) || is_member(vm, v) || !val_is_err(user_descr_method(v, "__set__")) ||
+         !val_is_err(user_descr_method(v, "__delete__"));
 }
 
 static bool name_is(Str *name, const char *s) { return name->len == strlen(s) && memcmp(name->data, s, name->len) == 0; }
@@ -286,13 +402,24 @@ Str *attr_name_arg(VM *vm, Value v) {
  * class's __getattr__ for a miss (the part of the lookup that does not belong to object.__getattribute__). */
 static Value instance_getattr(VM *vm, Value obj, Instance *inst, Str *name, bool fallback) {
   Value cv = class_lookup(inst->cls, name);
-  if (!val_is_err(cv) && is_data_descr(vm, cv)) return descr_get(vm, cv, obj, inst->cls);
-  Value v = dict_get_str(inst->dict, name);
+  if (!val_is_err(cv) && is_data_descr(vm, cv)) {
+    Value r = descr_get(vm, cv, obj, inst->cls);
+    if (val_is_err(r) && fallback && is_member(vm, cv) &&
+        vm_exc_matches(vm, vm->exc, val_obj(vm->exc_class[EXC_AttributeError]))) {
+      Value ga = class_lookup(inst->cls, vm->names[N_getattr]);  /* an unset slot falls back to __getattr__ */
+      if (!val_is_err(ga)) {
+        vm_clear_error(vm);
+        return vm_call2(vm, ga, obj, val_obj(name));
+      }
+    }
+    return r;
+  }
+  Value v = inst->dict ? dict_get_str(inst->dict, name) : VAL_ERR;
   if (!val_is_err(v)) return val_incref(v);
   v = cv;
   if (!val_is_err(v)) return descr_get(vm, v, obj, inst->cls);
   if (name_is(name, "__class__")) return val_incref(val_obj(inst->cls));
-  if (name_is(name, "__dict__")) return val_incref(val_obj(inst->dict));
+  if (name_is(name, "__dict__") && inst->dict) return val_incref(val_obj(inst->dict));
   if (name_is(name, "__doc__")) return VAL_NONE;
   if (fallback) {
     Value ga = class_lookup(inst->cls, vm->names[N_getattr]);
@@ -339,7 +466,11 @@ Value val_getattr(VM *vm, Value obj, Str *name) {
     if (name_is(name, "__module__")) return str_from_cstr("builtins");  /* native classes have no module in their dict */
     if (name_is(name, "__qualname__")) return val_incref(val_obj(cls->name));
     if (name_is(name, "__bases__")) return val_incref(val_obj(cls->bases));
-    if (name_is(name, "__dict__")) return val_incref(val_obj(cls->dict));
+    if (name_is(name, "__dict__")) {  /* read-only, as in CPython */
+      Value proxy = vm_lazy_name(vm, "__mappingproxy__");
+      if (val_is_err(proxy)) return VAL_ERR;
+      return vm_call1(vm, proxy, val_obj(cls->dict));
+    }
     if (name_is(name, "__mro__")) {
       Value t = tuple_new(cls->nmro);
       for (size_t i = 0; i < cls->nmro; i++) as_tuple(t)->items[i] = val_incref(val_obj(cls->mro[i]));
@@ -415,7 +546,7 @@ Value val_getattr(VM *vm, Value obj, Str *name) {
   }
   if (name_is(name, "__dict__")) {
     Sub *sb = obj_sub(obj);
-    if (sb && sb->cls) {
+    if (sb && sb->cls && !sb->cls->slot_only) {
       if (!sb->attrs) sb->attrs = (Dict *)dict_new().u.o;
       return val_incref(val_obj(sb->attrs));
     }
@@ -497,11 +628,23 @@ static bool is_func_special(Str *name) {
   return name_is(name, "__name__") || name_is(name, "__qualname__") || name_is(name, "__doc__") || name_is(name, "__module__");
 }
 
+static int set_instance_dict(VM *vm, Instance *inst, Value v) {
+  if (!val_is_obj(v, K_DICT)) {
+    vm_raise(vm, EXC_TypeError, "__dict__ must be set to a dictionary, not a '%s'", val_type_name(vm, v));
+    return -1;
+  }
+  Value old = val_obj(inst->dict);
+  inst->dict = (Dict *)val_incref(v).u.o;
+  val_decref(old);
+  return 0;
+}
+
 static int raw_setattr(VM *vm, Value obj, Str *name, Value v) {
   if (val_is_obj(obj, K_FUNC) && is_func_special(name)) return func_set_special(vm, as_func(obj), name, v);
   if (val_is_obj(obj, K_INSTANCE) || (obj_sub(obj) && obj_sub(obj)->cls)) {
     Value cv = class_lookup(class_of(vm, obj), name);
     if (!val_is_err(cv) && is_property(vm, cv)) return descr_set(vm, cv, obj, v, false);
+    if (!val_is_err(cv) && is_member(vm, cv)) return member_set(vm, cv, obj, v);
     Value us = val_is_err(cv) ? VAL_ERR : user_descr_method(cv, "__set__");
     if (!val_is_err(us)) {
       Value args[3] = {cv, obj, v};
@@ -513,14 +656,21 @@ static int raw_setattr(VM *vm, Value obj, Str *name, Value v) {
   }
   if (val_is_obj(obj, K_CLASS) && strcmp(name->data, "__del__") == 0) obj_del_possible = true;
   if (val_is_obj(obj, K_CLASS) && strcmp(name->data, "__getattribute__") == 0) obj_getattribute_possible = true;
-  Dict *d = writable_dict(obj);
-  if (!d) {
-    vm_raise(vm, EXC_AttributeError, "'%s' object has no attribute '%s' and no __dict__ for setting new attributes",
-             val_type_name(vm, obj), name->data);
+  if (val_is_obj(obj, K_INSTANCE) && ((Instance *)obj.u.o)->dict && name_is(name, "__dict__")) {
+    return set_instance_dict(vm, (Instance *)obj.u.o, v);
+  }
+  const Sub *sb = obj_sub(obj);
+  if (sb && sb->cls && sb->cls->slot_only && !slot_declared(sb->cls, name)) {
+    attr_error(vm, obj, name);
     return -1;
   }
-  if (val_is_obj(obj, K_INSTANCE) && ((Instance *)obj.u.o)->cls->slotted && !slot_declared(((Instance *)obj.u.o)->cls, name)) {
-    vm_raise(vm, EXC_AttributeError, "'%s' object has no attribute '%s'", val_type_name(vm, obj), name->data);
+  Dict *d = writable_dict(obj);
+  if (!d) {
+    if (val_is_obj(obj, K_INSTANCE)) attr_error(vm, obj, name);
+    else {
+      vm_raise(vm, EXC_AttributeError, "'%s' object has no attribute '%s' and no __dict__ for setting new attributes",
+               val_type_name(vm, obj), name->data);
+    }
     return -1;
   }
   return dict_set_str(d, name, v);
@@ -530,6 +680,7 @@ static int raw_delattr(VM *vm, Value obj, Str *name) {
   if (val_is_obj(obj, K_INSTANCE) || (obj_sub(obj) && obj_sub(obj)->cls)) {
     Value cv = class_lookup(class_of(vm, obj), name);
     if (!val_is_err(cv) && is_property(vm, cv)) return descr_set(vm, cv, obj, VAL_NONE, true);
+    if (!val_is_err(cv) && is_member(vm, cv)) return member_set(vm, cv, obj, VAL_ERR);
     Value ud = val_is_err(cv) ? VAL_ERR : user_descr_method(cv, "__delete__");
     if (!val_is_err(ud)) {
       Value args[2] = {cv, obj};
@@ -538,6 +689,12 @@ static int raw_delattr(VM *vm, Value obj, Str *name) {
       val_decref(r);
       return 0;
     }
+  }
+  if (val_is_obj(obj, K_INSTANCE) && ((Instance *)obj.u.o)->dict && name_is(name, "__dict__")) {
+    Value empty = dict_new();  /* as in CPython, the next access sees a fresh dict */
+    int rc = set_instance_dict(vm, (Instance *)obj.u.o, empty);
+    val_decref(empty);
+    return rc;
   }
   Dict *d = writable_dict(obj);
   if (!d) {

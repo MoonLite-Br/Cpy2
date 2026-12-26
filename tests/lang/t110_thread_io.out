@@ -1,0 +1,5 @@
+child stopped by signal -15
+True
+read b'hi\n'
+True 0
+[b'HI0', b'HI1', b'HI2', b'HI3', b'HI4']

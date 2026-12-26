@@ -1,0 +1,4 @@
+closed True True
+ticks [0, 1, 2]
+reader got ['late\n']
+read after close: ValueError

@@ -98,7 +98,8 @@ static void gc_traverse(Obj *o, GcVisit fn, void *ctx) {
     case K_INSTANCE: {
       Instance *i = (Instance *)o;
       visit_obj(i->cls, fn, ctx);
-      visit_obj(i->dict, fn, ctx);
+      if (i->dict) visit_obj(i->dict, fn, ctx);
+      for (uint32_t k = 0; k < i->nslots; k++) visit_value(i->slots[k], fn, ctx);
       break;
     }
     case K_MODULE: visit_obj(((ModuleObj *)o)->dict, fn, ctx); break;
@@ -126,6 +127,15 @@ static void gc_clear(Obj *o) {
     case K_DICT:
     case K_SET: dict_clear((Dict *)o); break;
     case K_CELL: val_set(&((Cell *)o)->value, VAL_NONE); break;
+    case K_INSTANCE: {
+      Instance *i = (Instance *)o;
+      for (uint32_t k = 0; k < i->nslots; k++) {
+        Value old = i->slots[k];
+        i->slots[k] = VAL_ERR;
+        if (!val_is_err(old)) val_decref(old);
+      }
+      break;
+    }
     case K_BOUND:
       val_set(&((Bound *)o)->self, VAL_NONE);
       val_set(&((Bound *)o)->func, VAL_NONE);

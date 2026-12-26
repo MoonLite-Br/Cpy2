@@ -165,7 +165,7 @@ int val_truthy(VM *vm, Value v) {
 
 /* ---- equality and comparison ---- */
 
-static int seq_compare(VM *vm, Value *a, size_t na, Value *b, size_t nb, CmpOp op);
+static int seq_compare(VM *vm, Value a, Value b, CmpOp op);
 
 /* Three-way comparison for ordering of numbers. */
 static int num_cmp(Value a, Value b) {
@@ -200,25 +200,29 @@ static bool dict_equal(VM *vm, Dict *a, Dict *b, bool *err) {
 static bool dict_equal_items(VM *vm, Dict *a, Dict *b, bool *err) {
   *err = false;
   if (a->used != b->used) return false;
-  for (size_t i = 0; i < a->nentries; i++) {
-    DictEntry *e = &a->entries[i];
-    if (e->key.tag == V_ERR) continue;
-    DictEntry *f = dict_find(vm, b, e->key, e->hash, err);
-    if (*err) return false;
-    if (!f) return false;
-    if (a->gc.base.kind == K_DICT) {
-      int eq = val_eq(vm, e->value, f->value);
-      if (eq < 0) {
-        *err = true;
-        return false;
-      }
-      if (!eq) return false;
+  size_t pos = 0;
+  Value key, value;
+  int64_t hash;
+  bool equal = true;
+  while (equal && dict_next_held(a, &pos, &key, &value, &hash)) {
+    DictEntry *f = dict_find(vm, b, key, hash, err);
+    if (*err || !f) {
+      equal = false;
+    } else if (a->gc.base.kind == K_DICT) {
+      Value other = val_incref(f->value);
+      int eq = val_eq(vm, value, other);
+      val_decref(other);
+      if (eq < 0) *err = true;
+      equal = eq > 0;
     }
+    val_decref(key);
+    val_decref(value);
   }
-  return true;
+  return equal;
 }
 
 /* Result of an equality/ordering test: 0/1, -1 error, or -2 when the types do not support the operation. */
+
 static int compare_builtin(VM *vm, Value a, Value b, CmpOp op) {
   if (val_is_obj(a, K_BIGINT) || val_is_obj(b, K_BIGINT)) {
     bool fa = a.tag == V_FLOAT, fb = b.tag == V_FLOAT;
@@ -248,10 +252,10 @@ static int compare_builtin(VM *vm, Value a, Value b, CmpOp op) {
   if (ka == K_STR && kb == K_STR) return cmp_result(str_cmp(as_str(a), as_str(b)), op);
   if (val_is_bytes_like(a) && val_is_bytes_like(b)) return cmp_result(bytes_cmp(as_bytes(a), as_bytes(b)), op);
   if (ka == K_TUPLE && kb == K_TUPLE) {
-    return seq_compare(vm, as_tuple(a)->items, as_tuple(a)->n, as_tuple(b)->items, as_tuple(b)->n, op);
+    return seq_compare(vm, a, b, op);
   }
   if (ka == K_LIST && kb == K_LIST) {
-    return seq_compare(vm, as_list(a)->items, as_list(a)->n, as_list(b)->items, as_list(b)->n, op);
+    return seq_compare(vm, a, b, op);
   }
   if ((ka == K_DICT && kb == K_DICT) || (ka == K_SET && kb == K_SET)) {
     if (op != C_EQ && op != C_NE) {
@@ -261,11 +265,15 @@ static int compare_builtin(VM *vm, Value a, Value b, CmpOp op) {
       Dict *small = lt ? x : y, *big = lt ? y : x;  /* small must be contained in big */
       if (small->used > big->used || (small->used == big->used && (op == C_LT || op == C_GT))) return 0;
       bool err = false;
-      for (size_t i = 0; i < small->nentries; i++) {
-        DictEntry *e = &small->entries[i];
-        if (e->key.tag == V_ERR) continue;
-        if (!dict_find(vm, big, e->key, e->hash, &err)) return err ? -1 : 0;
+      size_t pos = 0;
+      Value key, value;
+      int64_t hash;
+      while (dict_next_held(small, &pos, &key, &value, &hash)) {
+        bool found = dict_find(vm, big, key, hash, &err) != NULL;
+        val_decref(key);
+        val_decref(value);
         if (err) return -1;
+        if (!found) return 0;
       }
       return 1;
     }
@@ -286,35 +294,43 @@ static int compare_builtin(VM *vm, Value a, Value b, CmpOp op) {
   return -2;
 }
 
-static int seq_compare_items(VM *vm, Value *a, size_t na, Value *b, size_t nb, CmpOp op);
-
-static int seq_compare(VM *vm, Value *a, size_t na, Value *b, size_t nb, CmpOp op) {
-  if (!vm_enter_recursive(vm, " in comparison")) return -1;
-  int r = seq_compare_items(vm, a, na, b, nb, op);
-  vm_leave_recursive(vm);
-  return r;
+/* A list can change under an __eq__, so its size and storage are read again for every element. */
+static size_t seq_view(Value s, Value **items) {
+  if (s.u.o->kind == K_LIST) {
+    *items = as_list(s)->items;
+    return as_list(s)->n;
+  }
+  *items = as_tuple(s)->items;
+  return as_tuple(s)->n;
 }
 
 /* Compares lists/tuples element by element (equality first, then the first differing pair). */
-static int seq_compare_items(VM *vm, Value *a, size_t na, Value *b, size_t nb, CmpOp op) {
-  size_t n = na < nb ? na : nb;
-  size_t i = 0;
-  for (; i < n; i++) {
-    int eq = val_eq(vm, a[i], b[i]);
-    if (eq < 0) return -1;
-    if (!eq) break;
+static int seq_compare_items(VM *vm, Value a, Value b, CmpOp op) {
+  Value *x, *y;
+  for (size_t i = 0;; i++) {
+    size_t na = seq_view(a, &x), nb = seq_view(b, &y);
+    if (i >= na || i >= nb) return cmp_result(na < nb ? -1 : (na > nb ? 1 : 0), op);
+    Value p = val_incref(x[i]), q = val_incref(y[i]);
+    int eq = val_eq(vm, p, q);
+    int result = -2;  /* equal so far */
+    if (eq < 0) result = -1;
+    else if (!eq && (op == C_EQ || op == C_NE)) result = op == C_NE;
+    else if (!eq) {
+      Value r = val_compare(vm, p, q, op);
+      result = val_is_err(r) ? -1 : r.tag == V_BOOL ? (int)r.u.i : val_truthy(vm, r);
+      val_decref(r);
+    }
+    val_decref(p);
+    val_decref(q);
+    if (result != -2) return result;
   }
-  if (i == n) {
-    int c = na < nb ? -1 : (na > nb ? 1 : 0);
-    return cmp_result(c, op);
-  }
-  if (op == C_EQ) return 0;
-  if (op == C_NE) return 1;
-  Value r = val_compare(vm, a[i], b[i], op);
-  if (val_is_err(r)) return -1;
-  int t = r.tag == V_BOOL ? (int)r.u.i : val_truthy(vm, r);
-  val_decref(r);
-  return t;
+}
+
+static int seq_compare(VM *vm, Value a, Value b, CmpOp op) {
+  if (!vm_enter_recursive(vm, " in comparison")) return -1;
+  int r = seq_compare_items(vm, a, b, op);
+  vm_leave_recursive(vm);
+  return r;
 }
 
 Value val_compare(VM *vm, Value a, Value b, CmpOp op) {
@@ -800,7 +816,7 @@ static bool user_binop(VM *vm, BinOp op, Value a, Value b, bool inplace, Value *
 
 Value val_binop(VM *vm, BinOp op, Value a, Value b, bool inplace) {
   bool handled;
-  if (obj_sub(a) || obj_sub(b)) {
+  if ((a.tag == V_OBJ && obj_sub(a)) || (b.tag == V_OBJ && obj_sub(b))) {
     Value ur;
     if (user_binop(vm, op, a, b, inplace, &ur)) return ur;
   }
@@ -815,6 +831,12 @@ Value val_binop(VM *vm, BinOp op, Value a, Value b, bool inplace) {
       for (size_t i = 0; i < cnt; i++) val_decref(x->items[i]);
       x->n = 0;
     } else {
+      if (cnt && b.u.i > 1) {
+        if ((uint64_t)b.u.i > SIZE_MAX / sizeof(Value) / cnt / 2 || !mem_check(vm, cnt * (size_t)b.u.i * sizeof(Value))) {
+          if (val_is_err(vm->exc)) vm_raise(vm, EXC_MemoryError, "out of memory");
+          return VAL_ERR;
+        }
+      }
       for (int64_t k = 1; k < b.u.i; k++) {
         for (size_t i = 0; i < cnt; i++) list_append(x, val_incref(x->items[i]));
       }

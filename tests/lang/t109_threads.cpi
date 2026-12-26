@@ -1,0 +1,135 @@
+import threading, queue, time, sys
+
+# counters under a lock
+total = 0
+lock = threading.Lock()
+def work():
+    global total
+    for i in range(5000):
+        with lock:
+            total += 1
+ts = [threading.Thread(target=work) for _ in range(8)]
+for t in ts: t.start()
+for t in ts: t.join()
+print(total, any(t.is_alive() for t in ts))
+
+# threads really interleave: a busy loop does not stop the other from running
+flag = []
+def spin():
+    while not flag:
+        pass
+    print("spinner saw the flag")
+t = threading.Thread(target=spin); t.start()
+time.sleep(0.02); flag.append(1); t.join()
+
+# sleeping releases the lock on the interpreter
+start = time.monotonic()
+ts = [threading.Thread(target=time.sleep, args=(0.2,)) for _ in range(20)]
+for t in ts: t.start()
+for t in ts: t.join()
+print(time.monotonic() - start < 2)
+
+# queue, producer and consumers
+q = queue.Queue(maxsize=5)
+out = []
+def consume():
+    while True:
+        item = q.get()
+        if item is None:
+            break
+        out.append(item * item)
+        q.task_done()
+    q.task_done()
+cs = [threading.Thread(target=consume) for _ in range(3)]
+for t in cs: t.start()
+for i in range(100): q.put(i)
+for _ in cs: q.put(None)
+q.join()
+for t in cs: t.join()
+print(len(out), sum(out))
+
+# event, condition, semaphore, barrier, rlock, local, timer
+ev = threading.Event()
+res = []
+t = threading.Thread(target=lambda: res.append(ev.wait(5))); t.start(); ev.set(); t.join()
+print(res, ev.wait(0))
+sem = threading.Semaphore(2)
+inside = [0, 0]
+def limited():
+    with sem:
+        with lock:
+            inside[0] += 1
+            inside[1] = max(inside)
+        time.sleep(0.01)
+        with lock:
+            inside[0] -= 1
+ts = [threading.Thread(target=limited) for _ in range(6)]
+for t in ts: t.start()
+for t in ts: t.join()
+print(inside)
+b = threading.Barrier(3)
+got = []
+ts = [threading.Thread(target=lambda: got.append(b.wait())) for _ in range(3)]
+for t in ts: t.start()
+for t in ts: t.join()
+print(sorted(got), b.broken)
+r = threading.RLock()
+with r:
+    with r:
+        t = threading.Thread(target=lambda: print("other thread gets it:", r.acquire(False))); t.start(); t.join()
+loc = threading.local()
+loc.x = "main"
+def use_local():
+    print("child has x:", hasattr(loc, "x"))
+    loc.x = "child"
+t = threading.Thread(target=use_local); t.start(); t.join()
+print(loc.x)
+tm = threading.Timer(0.01, lambda: print("timer fired")); tm.start(); tm.join()
+tm = threading.Timer(5, lambda: print("never")); tm.start(); tm.cancel(); tm.join()
+
+# exceptions stay in their own thread
+def boom():
+    try:
+        raise KeyError("inner")
+    except KeyError:
+        time.sleep(0.01)
+        print("handled", sys.exc_info()[0].__name__)
+def other():
+    try:
+        raise ValueError("x")
+    except ValueError:
+        time.sleep(0.02)
+        print("handled", sys.exc_info()[0].__name__)
+a, b = threading.Thread(target=boom), threading.Thread(target=other)
+a.start(); b.start(); a.join(); b.join()
+
+# allocation and cycle collection from several threads
+def churn(n):
+    keep = []
+    for i in range(3000):
+        x = [i]; x.append(x)
+        keep.append({i: str(i)})
+    res.append(len(keep))
+res = []
+ts = [threading.Thread(target=churn, args=(i,)) for i in range(4)]
+for t in ts: t.start()
+for t in ts: t.join()
+print(res)
+
+# importing from two threads at once
+mods = []
+def imp():
+    import json
+    mods.append(json.dumps([1]))
+ts = [threading.Thread(target=imp) for _ in range(4)]
+for t in ts: t.start()
+for t in ts: t.join()
+print(mods)
+
+# a daemon does not keep the program alive; a normal thread is waited for
+threading.Thread(target=time.sleep, args=(30,), daemon=True).start()
+def late():
+    time.sleep(0.05)
+    print("late thread done")
+threading.Thread(target=late).start()
+print("main done")

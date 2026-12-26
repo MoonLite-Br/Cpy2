@@ -8,6 +8,7 @@
 #include "buf.h"
 #include "types.h"
 #include "vm_internal.h"
+#include "thread.h"
 
 __extension__ typedef __int128 i128;
 
@@ -208,7 +209,9 @@ static Value b_input(VM *vm, const CallArgs *a) {
   fflush(stdout);
   char *line = NULL;
   size_t cap = 0;
+  thread_allow_begin(vm);
   ssize_t n = getline(&line, &cap, stdin);
+  thread_allow_end(vm);
   if (n < 0) {
     free(line);
     return vm_raise(vm, EXC_EOFError, "EOF when reading a line");
@@ -604,6 +607,11 @@ static Value b_ord(VM *vm, const CallArgs *a) {
   return val_int(u8_decode(s->data, s->len, &i));
 }
 
+static Value b_ascii(VM *vm, const CallArgs *a) {
+  if (args_count(vm, a, "ascii", 1, 1) < 0) return VAL_ERR;
+  return val_ascii(vm, a->pos[0]);
+}
+
 static Value b_repr(VM *vm, const CallArgs *a) {
   if (args_count(vm, a, "repr", 1, 1) < 0) return VAL_ERR;
   return val_repr(vm, a->pos[0]);
@@ -786,7 +794,7 @@ static Value b_dir(VM *vm, const CallArgs *a) {
         }
         return l;
       }
-      rc = dir_collect(vm, nd, ((Instance *)x.u.o)->dict);
+      if (((Instance *)x.u.o)->dict) rc = dir_collect(vm, nd, ((Instance *)x.u.o)->dict);
     } else if (val_is_obj(x, K_MODULE)) {
       rc = dir_collect(vm, nd, ((ModuleObj *)x.u.o)->dict);
     }
@@ -1176,7 +1184,7 @@ void builtins_funcs_init(VM *vm) {
       {"pow", b_pow},           {"round", b_round},     {"sum", b_sum},         {"min", b_min},
       {"max", b_max},           {"any", b_any},         {"all", b_all},         {"hex", b_hex},
       {"bin", b_bin},           {"oct", b_oct},         {"chr", b_chr},         {"ord", b_ord},
-      {"repr", b_repr},         {"ascii", b_repr},      {"format", b_format},   {"len", b_len},
+      {"repr", b_repr},         {"ascii", b_ascii},      {"format", b_format},   {"len", b_len},
       {"id", b_id},             {"hash", b_hash},       {"isinstance", b_isinstance}, {"issubclass", b_issubclass},
       {"callable", b_callable}, {"vars", b_vars}, {"getattr", b_getattr}, {"__import__", b_import}, {"hasattr", b_hasattr}, {"setattr", b_setattr},
       {"delattr", b_delattr},   {"iter", b_iter},       {"next", b_next},       {"enumerate", b_enumerate},

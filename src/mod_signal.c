@@ -10,6 +10,7 @@
 #include <unistd.h>
 
 #include "types.h"
+#include "thread.h"
 #include "vm_internal.h"
 
 #define NSIG_MAX 65
@@ -40,6 +41,7 @@ static void ensure_table(void) {
 
 /* Runs the Python handlers of the signals that arrived. Returns -1 with vm->exc set if one raised. */
 int signal_dispatch(VM *vm) {
+  if (!thread_is_main()) return 0;  /* handlers run in the main thread; the flag stays set for it */
   signal_pending_flag = 0;
   for (int s = 1; s < NSIG_MAX; s++) {
     if (!pending[s]) continue;

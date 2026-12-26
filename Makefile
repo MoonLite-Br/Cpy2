@@ -1,7 +1,7 @@
 CC      ?= cc
 WARN    := -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Werror
 CFLAGS  ?= -O2
-CFLAGS  += -std=c11 -D_POSIX_C_SOURCE=200809L $(WARN)
+CFLAGS  += -pthread -std=c11 -D_POSIX_C_SOURCE=200809L $(WARN)
 SRC     := $(sort $(wildcard src/*.c))
 BIN     := bin/cpy2
 LDFLAGS += -lm
@@ -20,14 +20,13 @@ asan: CFLAGS := -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer
 asan: BIN := bin/cpy2-asan
 asan:
 	@mkdir -p bin
-	python3 tools/gen_stdlib.py
-	$(CC) $(CFLAGS) -std=c11 -D_POSIX_C_SOURCE=200809L $(WARN) -o bin/cpy2-asan $(SRC) $(LDFLAGS)
+	$(CC) $(CFLAGS) -pthread -std=c11 -D_POSIX_C_SOURCE=200809L $(WARN) -o bin/cpy2-asan $(SRC) $(LDFLAGS)
 
 # Stress build: a collection at every safe point, under ASan; finds objects the collector frees while still in use
 gcstress: CFLAGS := -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -DGC_STRESS
 gcstress:
 	@mkdir -p bin
-	$(CC) $(CFLAGS) -std=c11 -D_POSIX_C_SOURCE=200809L $(WARN) -o bin/cpy2-gcstress $(SRC) $(LDFLAGS)
+	$(CC) $(CFLAGS) -pthread -std=c11 -D_POSIX_C_SOURCE=200809L $(WARN) -o bin/cpy2-gcstress $(SRC) $(LDFLAGS)
 
 check-gcstress: gcstress
 	@CPY2=$(CURDIR)/bin/cpy2-gcstress ASAN_OPTIONS=detect_leaks=1 sh tests/run.sh
@@ -44,7 +43,7 @@ check-portable:
 	@mkdir -p bin
 	@for cc in gcc clang; do for uc in "" -funsigned-char; do \
 	  echo "== $$cc $$uc"; \
-	  $$cc -O2 -std=c11 -D_POSIX_C_SOURCE=200809L $(WARN) $$uc -o bin/cpy2-port $(SRC) -lm || exit 1; \
+	  $$cc -O2 -pthread -std=c11 -D_POSIX_C_SOURCE=200809L $(WARN) $$uc -o bin/cpy2-port $(SRC) -lm || exit 1; \
 	  CPY2=$(CURDIR)/bin/cpy2-port sh tests/run.sh >bin/port.log 2>&1 || { cat bin/port.log; exit 1; }; \
 	  tail -1 bin/port.log; \
 	done; done
@@ -56,3 +55,30 @@ clean:
 	rm -rf bin build
 
 .PHONY: all asan gcstress check-gcstress check check-asan check-portable lint clean
+
+# Data races between threads; only the threading tests exercise them.
+check-tsan:
+	@mkdir -p bin
+	$(CC) -O1 -g -fsanitize=thread -pthread -std=c11 -D_POSIX_C_SOURCE=200809L $(WARN) -o bin/cpy2-tsan $(SRC) $(LDFLAGS)
+	@cd tests/lang && for t in t*_thread*.cpi; do \
+	  TSAN_OPTIONS=halt_on_error=1 ../../bin/cpy2-tsan $$t >/dev/null || { echo "FAIL $$t"; exit 1; }; echo "ok   $$t"; done
+
+# gcc profile-guided build, trained on bench/ (so benchmark figures from it flatter it a little). clang needs an extra
+# llvm-profdata merge step, not covered here.
+pgo:
+	@mkdir -p bin
+	@rm -rf bin/prof
+	$(CC) $(CFLAGS) -fprofile-generate=$(CURDIR)/bin/prof -o $(BIN) $(SRC) $(LDFLAGS)
+	@for b in bench/*.cpi; do $(BIN) $$b >/dev/null || exit 1; done
+	$(CC) $(CFLAGS) -fprofile-use=$(CURDIR)/bin/prof -o $(BIN) $(SRC) $(LDFLAGS)
+
+# Containers changed from inside their elements' dunder methods, under ASan
+fuzz: asan
+	@python3 tools/fuzz_mutation.py $(CURDIR)/bin/cpy2-asan
+
+# Everything that has to pass before a merge
+gate:
+	@$(MAKE) -s lint && $(MAKE) -s check && $(MAKE) -s check-asan && $(MAKE) -s check-gcstress && \
+	  $(MAKE) -s check-tsan && $(MAKE) -s fuzz && echo "gate: all passed"
+
+.PHONY: pgo fuzz gate

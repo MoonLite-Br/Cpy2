@@ -6,6 +6,8 @@
 
 #include "opcode.h"
 #include "vm_internal.h"
+#include "thread.h"
+#include <time.h>
 
 /* ---- construction ---- */
 
@@ -87,6 +89,8 @@ VM *vm_new(void) {
   vm->staticmethod_class = make_class(vm, "staticmethod", obj);
   vm->classmethod_class = make_class(vm, "classmethod", obj);
   vm->property_class = make_class(vm, "property", obj);
+  vm->member_class = make_class(vm, "member_descriptor", obj);
+  vm->member_class->nslots = 2;  /* owner class, index into the instance's slots */
   vm->frozenset_class = make_class(vm, "frozenset", obj);
   Class *nit = make_class(vm, "NotImplementedType", obj);
   vm->not_implemented = instance_new(nit);
@@ -313,6 +317,9 @@ static const LazyName lazy_names[] = {
   {"__dict_keys__", "_dictviews", "dict_keys"},   {"__dict_values__", "_dictviews", "dict_values"},
   {"__dict_items__", "_dictviews", "dict_items"},  {"memoryview", "_memoryview", "memoryview"},
   {"__generic_alias__", "_genericalias", "GenericAlias"},
+  {"__mappingproxy__", "types", "MappingProxyType"},
+  {"ExceptionGroup", "_exceptiongroup", "ExceptionGroup"},
+  {"BaseExceptionGroup", "_exceptiongroup", "BaseExceptionGroup"},
 };
 
 static Value lazy_builtin(VM *vm, Str *name) {
@@ -460,6 +467,8 @@ static bool str_concat_in_place(Frame *f, Code *co, Value *slots, Value *sp, uin
 
 /* Work that waits for a safe point: cycle collection and reporting a failed allocation. */
 static int vm_safe_point(VM *vm) {
+  if (atomic_load(&gil_drop_request)) thread_yield(vm);
+  if (!gc_pending) return 0;
   gc_collect();
   bool full = mem_refill();
   if (mem_low) {
@@ -618,7 +627,8 @@ Value vm_run(VM *vm, Frame *entry) {
         Str *name = NAMEOF(arg);
         Value m = VAL_ERR;
         if (!obj_getattribute_possible && (obj.tag != V_OBJ || (obj.u.o->kind != K_CLASS && obj.u.o->kind != K_MODULE))) {
-          bool shadowed = val_is_obj(obj, K_INSTANCE) && !val_is_err(dict_get_str(((Instance *)obj.u.o)->dict, name));
+          bool shadowed = val_is_obj(obj, K_INSTANCE) && ((Instance *)obj.u.o)->dict &&
+                          !val_is_err(dict_get_str(((Instance *)obj.u.o)->dict, name));
           if (!shadowed && class_of(vm, obj) != vm->super_class) m = class_lookup(class_of(vm, obj), name);
         }
         if (!val_is_err(m) && (val_is_obj(m, K_FUNC) || val_is_obj(m, K_BUILTIN))) {
@@ -755,6 +765,7 @@ Value vm_run(VM *vm, Frame *entry) {
       case OP_BUILD_STRING: {
         size_t total = 0;
         for (size_t i = 0; i < arg; i++) total += as_str(sp[-(long)arg + (long)i])->len;
+        if (!mem_check(vm, 2 * total)) FAIL();
         char *buf = xmalloc(total + 1);
         size_t off = 0;
         for (size_t i = 0; i < arg; i++) {
@@ -815,10 +826,16 @@ Value vm_run(VM *vm, Frame *entry) {
           FAIL();
         }
         Dict *s = as_dict(src);
-        for (size_t i = 0; i < s->nentries; i++) {
-          if (s->entries[i].key.tag == V_ERR) continue;
-          if (dict_set(vm, as_dict(sp[-1 - (long)arg]), s->entries[i].key, s->entries[i].value) < 0) FAIL();
+        size_t pos = 0;
+        Value key, value;
+        int64_t hash;
+        int rc = 0;
+        while (rc == 0 && dict_next_held(s, &pos, &key, &value, &hash)) {
+          rc = dict_set(vm, as_dict(sp[-1 - (long)arg]), key, value);
+          val_decref(key);
+          val_decref(value);
         }
+        if (rc < 0) FAIL();
         DROP(1);
         break;
       }
@@ -836,7 +853,8 @@ Value vm_run(VM *vm, Frame *entry) {
         Value r;
         switch (arg & 3) {
           case 1: r = val_str(vm, v); break;
-          case 2: case 3: r = val_repr(vm, v); break;
+          case 2: r = val_repr(vm, v); break;
+          case 3: r = val_ascii(vm, v); break;
           default: r = val_incref(v); break;
         }
         if (val_is_err(r)) FAIL();
@@ -981,7 +999,7 @@ Value vm_run(VM *vm, Frame *entry) {
       }
       case OP_FOR_ITER: {
         if (signal_pending_flag && signal_dispatch(vm) < 0) FAIL();
-        if (gc_pending && vm_safe_point(vm) < 0) FAIL();
+        if ((gc_pending || atomic_load_explicit(&gil_drop_request, memory_order_relaxed)) && vm_safe_point(vm) < 0) FAIL();
         Value v = val_next(vm, TOP());
         if (val_is_err(v)) {
           if (!val_is_err(vm->exc)) FAIL();
@@ -994,7 +1012,7 @@ Value vm_run(VM *vm, Frame *entry) {
       }
       case OP_JUMP:
         if (signal_pending_flag && signal_dispatch(vm) < 0) FAIL();
-        if (gc_pending && vm_safe_point(vm) < 0) FAIL();
+        if ((gc_pending || atomic_load_explicit(&gil_drop_request, memory_order_relaxed)) && vm_safe_point(vm) < 0) FAIL();
         pc = arg;
         break;
       case OP_POP_JUMP_IF_FALSE: case OP_POP_JUMP_IF_TRUE: {
@@ -1039,7 +1057,7 @@ Value vm_run(VM *vm, Frame *entry) {
       }
       case OP_CALL: case OP_CALL_METHOD: case OP_CALL_KW: case OP_CALL_EX: {
         if (signal_pending_flag && signal_dispatch(vm) < 0) FAIL();
-        if (gc_pending && vm_safe_point(vm) < 0) FAIL();
+        if ((gc_pending || atomic_load_explicit(&gil_drop_request, memory_order_relaxed)) && vm_safe_point(vm) < 0) FAIL();
         Value *base;
         Value fnv;
         Value *args;
@@ -1466,6 +1484,29 @@ static void add_library_paths(VM *vm) {
   list_append(as_list(vm->path_list), str_from_cstr(exe));
 }
 
+void vm_join_threads(VM *vm) {
+  if (thread_running_count() == 0) return;
+  Value key = str_from_cstr("threading");
+  Value m = dict_get_str(vm->modules, as_str(key));
+  val_decref(key);
+  Value fn = val_is_obj(m, K_MODULE) ? dict_get_cstr(((ModuleObj *)m.u.o)->dict, "_shutdown") : VAL_ERR;
+  if (!val_is_err(fn)) {
+    Value r = vm_call(vm, fn, NULL, 0, NULL, NULL, 0);
+    if (val_is_err(r)) {  /* Ctrl+C while waiting */
+      vm_print_traceback(vm, stderr);
+      vm_clear_error(vm);
+    }
+    val_decref(r);
+  }
+  /* A joined thread has a few instructions left to run; give it up to 200 ms to leave. */
+  for (int i = 0; i < 200 && thread_running_count() > 0; i++) {
+    struct timespec ms = {0, 1000000};
+    thread_allow_begin(vm);
+    nanosleep(&ms, NULL);
+    thread_allow_end(vm);
+  }
+}
+
 int vm_run_source(VM *vm, const char *src, const char *filename) {
   {  /* the script's directory is searched first, as in CPython */
     const char *slash = strrchr(filename, '/');
@@ -1523,6 +1564,8 @@ int vm_run_source(VM *vm, const char *src, const char *filename) {
   } else {
     val_decref(r);
   }
+  vm_join_threads(vm);
+  if (thread_running_count() > 0) return status;  /* daemon threads may still be using the namespace */
   /* Like interpreter shutdown: empty the module namespace so objects it keeps alive (and suspended
    * generators, whose frames reference the namespace) are released while the VM is still intact. */
   dict_clear(as_dict(globals));

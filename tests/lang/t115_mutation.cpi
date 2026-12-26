@@ -1,0 +1,40 @@
+class K:
+    def __init__(s, v): s.v = v
+    def __lt__(s, o):
+        l.append(K(1)); l.pop(0)
+        return s.v < o.v
+l = [K(i % 37) for i in range(300)]
+try:
+    l.sort()
+except ValueError as e:
+    print(e, len(l))
+
+l = [3, 1, 2]
+def key(x):
+    print(len(l))
+    return x
+l.sort(key=key)
+print(l)
+
+class E:
+    n = 0
+    def __repr__(s):
+        E.n += 1
+        if E.n == 3:
+            l.clear()
+            l.extend([E() for i in range(20)])
+        return "E"
+l = [E() for i in range(5)]
+print(repr(l).count("E"))
+
+class Q:
+    def __hash__(s): return 1
+    def __eq__(s, o):
+        d.clear()
+        return s is o
+d = {Q(): 1}
+q = Q()
+print(q in d, len(d))
+d = {Q(): 1}
+d[q] = 2
+print(len(d), d[q] if q in d else None)

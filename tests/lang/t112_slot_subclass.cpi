@@ -1,0 +1,15 @@
+class L(list):
+    __slots__ = ('t',)
+class S(str):
+    __slots__ = ()
+class D(dict):
+    __slots__ = ()
+class Open(L):
+    pass
+l = L([1]); l.t = 2; l.append(3); print(l, l.t, hasattr(l, '__dict__'))
+for obj in (l, S('a'), D()):
+    try:
+        obj.zz = 1
+    except AttributeError:
+        print('blocked', type(obj).__name__)
+o = Open(); o.zz = 1; print(o.zz, o.__dict__)

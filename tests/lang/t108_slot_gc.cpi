@@ -1,0 +1,23 @@
+import gc, copy, weakref
+class P:
+    __slots__ = ('__x',)
+    def __init__(self): self.__x = 5
+    def get(self): return self.__x
+class G:
+    __slots__=('a','__weakref__')
+    def __getattr__(s,n): return 'fallback '+n
+g=G(); print(g.a)
+g.a=g; r=weakref.ref(g); del g; gc.collect(); print(r() is None)
+class L(list):
+    __slots__=('t',)
+l=L(); l.t=1; print(l.t, l)
+class E(Exception):
+    __slots__=('code',)
+x=[1]
+for i in range(100000):
+    g=G(); g.a=x; x=g
+del x,g; print('freed')
+class S:
+    __slots__=['n']
+    def __eq__(a,b): return a.n==b.n
+a=S(); a.n=1; b=S(); b.n=1; print(a==b, S.n.__name__)

@@ -1,0 +1,22 @@
+False member_descriptor True
+unset
+1 1
+False
+del unset
+'A' object has no attribute '__dict__'
+vars() argument must have __dict__ attribute
+{'z': 2} 1
+1 {'q': 1}
+__dict__ must be set to a dictionary, not a 'int'
+2
+False
+proxy
+multiple bases have instance lay-out conflict
+1 2 False
+classvar
+False True ['u', 'v', 'w']
+P(x=1, y=2) False ('x', 'y')
+frozen
+cannot create weak reference to 'A' object
+True
+1 2

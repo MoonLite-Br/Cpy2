@@ -1,0 +1,26 @@
+True False False False True True True False 'ก' '\u0e01'
+True False False False True True True False 'ɐ' '\u0250'
+False True False True True False True False '²' '\xb2'
+False False False True True True True True 'Ⅻ' '\u216b'
+False False False True True False True False '½' '\xbd'
+False True True True True False True False '١' '\u0661'
+False False False False True True True False 'a1' 'a1'
+False False False False False True True False '_x' '_x'
+False False False False False True True False 'x·' 'x\xb7'
+False False False False False True True False '℘' '\u2118'
+True False False False True True True True 'ǅ' '\u01c5'
+False False False False False False True True 'Hello World' 'Hello World'
+False False False False False False True False 'Hello world' 'Hello world'
+False False False False False False True False '' ''
+False False False False False False False False 'a\x80' 'a\x80'
+False False False False False False True False 'à b' '\xe0 b'
+False False False False False False False False '\u200b' '\u200b'
+False False False False False False True False 'tiếng Việt' 'ti\u1ebfng Vi\u1ec7t'
+'\xe0\u20ac\U0001d11e' '\xe9' '\xe9' '\xe9' ['\xf1', 1]
+'\x80' '\xad\u2028\ue000'
+1   <b>
+Format string contains positional fields
+boom (3 sub-exceptions) ExceptionGroup True boom 3
+boom (2 sub-exceptions) | boom (1 sub-exception)
+ExceptionGroup
+caught (TypeError(2),)

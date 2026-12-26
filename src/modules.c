@@ -6,6 +6,7 @@
 #include "ast.h"
 #include "buf.h"
 #include "types.h"
+#include "thread.h"
 #include "vm_internal.h"
 #include "stdlib_data.h"
 
@@ -99,6 +100,7 @@ static const NativeModule native_modules[] = {
     {"_hashlib", mod_hashlib_init},
     {"_zlib", mod_zlib_init},
     {"_weakref", mod_weakref_init},
+    {"_thread", mod_thread_init},
     {"_signal", mod_signal_init},
     {"_select", mod_select_init},
     {"_pwd", mod_pwd_init},
@@ -370,7 +372,9 @@ Value import_name(VM *vm, const char *name, int64_t level, Value fromlist, Dict 
     full = abs;
   }
   Value top;
+  thread_import_lock(vm);  /* another thread must not see a module that is still being executed */
   Value leaf = load_dotted(vm, full, &top);
+  thread_import_unlock();
   if (val_is_err(leaf)) {
     free(abs);
     return VAL_ERR;
