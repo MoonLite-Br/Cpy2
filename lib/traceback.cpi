@@ -160,6 +160,36 @@ def _type_name(t):
     return mod + '.' + qual
 
 
+def _is_group(value):
+    return isinstance(value, BaseException) and hasattr(value, 'exceptions') and isinstance(value, BaseExceptionGroup)
+
+
+def _prefixed(lines, prefix):
+    return [''.join(prefix + part for part in line.splitlines(True)) for line in lines]
+
+
+def _format_group(value, tb, limit, chain, seen, indent, top):
+    """CPython's tree layout; `indent` is the column of the margin bar."""
+    pad = ' ' * indent
+    lines = []
+    if tb:
+        lines.append(pad + ('+ ' if top else '| ') + 'Exception Group Traceback (most recent call last):\n')
+        lines.extend(_prefixed(format_tb(tb, limit), pad + '| '))
+    lines.extend(_prefixed(format_exception_only(type(value), value), pad + '| '))
+    members = value.exceptions
+    for number, member in enumerate(members, 1):
+        rule = '+-+' if number == 1 else '  +'
+        lines.append('%s%s---------------- %d ----------------\n' % (pad, rule, number))
+        if _is_group(member) and indent < 40:
+            lines.extend(_format_group(member, member.__traceback__, limit, chain, seen, indent + 2, False))
+        else:
+            seen.add(id(member))
+            lines.extend(_prefixed(_format_chain(member, member.__traceback__, limit, chain, seen), pad + '  | '))
+    if not (_is_group(members[-1]) and indent < 40):
+        lines.append(pad + '  +------------------------------------\n')
+    return lines
+
+
 def _format_chain(value, tb, limit, chain, seen):
     lines = []
     if chain and value is not None:
@@ -173,6 +203,9 @@ def _format_chain(value, tb, limit, chain, seen):
             seen.add(id(context))
             lines.extend(_format_chain(context, context.__traceback__, limit, chain, seen))
             lines.append(_CONTEXT_MESSAGE)
+    if _is_group(value):
+        lines.extend(_format_group(value, tb, limit, chain, seen, 2, True))
+        return lines
     if tb:
         lines.append(_HEADER)
         lines.extend(format_tb(tb, limit))

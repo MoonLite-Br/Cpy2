@@ -79,8 +79,8 @@ static size_t rfind_in(const unsigned char *h, size_t from, size_t to, const uns
 /* Optional [start, end) arguments at positions i and i+1, clamped like slices. */
 static int range_args(VM *vm, const CallArgs *a, size_t i, size_t len, size_t *from, size_t *to) {
   int64_t n = (int64_t)len, st = 0, en = n;
-  if (a->npos > i && a->pos[i].tag != V_NONE && val_as_index(vm, a->pos[i], &st) < 0) return -1;
-  if (a->npos > i + 1 && a->pos[i + 1].tag != V_NONE && val_as_index(vm, a->pos[i + 1], &en) < 0) return -1;
+  if (a->npos > i && a->pos[i].tag != V_NONE && val_as_bound(vm, a->pos[i], &st) < 0) return -1;
+  if (a->npos > i + 1 && a->pos[i + 1].tag != V_NONE && val_as_bound(vm, a->pos[i + 1], &en) < 0) return -1;
   if (st < 0) st = st + n < 0 ? 0 : st + n;
   if (en < 0) en = en + n < 0 ? 0 : en + n;
   if (en > n) en = n;
@@ -680,9 +680,12 @@ static Value m_hex(VM *vm, const CallArgs *a) {
       sep = (char)nd.p[0];
     }
   }
+  int64_t group = 1;  /* bytes between separators: counted from the right, or from the left if negative */
+  if (per && val_as_bound(vm, *per, &group) < 0) return VAL_ERR;
+  size_t size = group < 0 ? (size_t)-group : (size_t)group;
   Buf out = {0};
   for (size_t i = 0; i < self->len; i++) {
-    if (sep && i) buf_putc(&out, sep);
+    if (sep && i && size && (group > 0 ? self->len - i : i) % size == 0) buf_putc(&out, sep);
     buf_printf(&out, "%02x", self->data[i]);
   }
   Value r = buf_to_str(&out);

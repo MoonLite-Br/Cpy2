@@ -159,6 +159,7 @@ struct VM {
 VM *vm_new(void);
 void vm_free(VM *vm);
 void signal_install_default(VM *vm);
+void attr_cache_clear(void); /* releases the names the attribute cache holds */
 void io_flush_idle(void);    /* flushes stdout, stderr and every open file that no thread is blocked reading */
 void vm_join_threads(VM *vm);  /* waits for the non-daemon threads started through threading */
 
@@ -253,6 +254,8 @@ Value val_format(VM *vm, Value v, Str *spec);     /* format(v, spec); spec may b
 /* seq.c helpers shared with the built-in type methods. */
 size_t str_offset(const Str *s, size_t idx);                 /* byte offset of code point idx */
 Value str_substr(const Str *s, size_t start, size_t stop);   /* code-point range [start, stop) */
+/* A start or end argument: any integer, clamped to a range that is safe to add a length to. */
+int val_as_bound(VM *vm, Value v, int64_t *out);
 int slice_resolve_live(VM *vm, const Slice *sl, const size_t *len, int64_t *start, int64_t *stop, int64_t *step,
                        int64_t *count);
 int slice_resolve(VM *vm, const Slice *sl, int64_t n, int64_t *start, int64_t *stop, int64_t *step, int64_t *count);

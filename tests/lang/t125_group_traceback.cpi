@@ -1,0 +1,7 @@
+import sys, traceback
+
+try:
+    raise ExceptionGroup("g", [ValueError(1), ExceptionGroup("h", [TypeError("bad"), KeyError("k")])])
+except ExceptionGroup as e:
+    e.__traceback__ = None
+    traceback.print_exception(e, file=sys.stdout)

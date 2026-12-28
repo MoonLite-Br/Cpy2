@@ -136,6 +136,7 @@ void vm_free(VM *vm) {
   vm_clear_error(vm);
   val_decref(vm->handled);
   val_decref(vm->unwind_frame);
+  attr_cache_clear();
   for (size_t i = 0; i < N_COUNT; i++) val_decref(val_obj(vm->names[i]));
   for (int i = 0; i < 13; i++) {
     val_decref(val_obj(vm->binop_names[i]));

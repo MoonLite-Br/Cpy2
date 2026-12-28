@@ -1,0 +1,59 @@
+# One thread waits in recv() while another sends on the same TLS connection.
+# usage: duplex.cpi PORT CAFILE   (against `openssl s_server -rev`, which sends each line back reversed)
+import sys, ssl, socket, threading, time
+
+port, ca = int(sys.argv[1]), sys.argv[2]
+ctx = ssl.create_default_context(cafile=ca)
+for timeout in (None, 10):
+    s = ctx.wrap_socket(socket.create_connection(('localhost', port)), server_hostname='localhost')
+    s.settimeout(timeout)
+    got = []
+
+    def reader():
+        data = b''
+        while data.count(b'\n') < 20:
+            chunk = s.recv(100)
+            if not chunk:
+                break
+            data += chunk
+        got.append(data)
+
+    t = threading.Thread(target=reader)
+    t.start()
+    time.sleep(0.2)  # the reader is now waiting for data
+    for i in range(20):
+        s.sendall(('line%d\n' % i).encode())
+    t.join()
+    print(timeout, got == [b''.join(('line%d' % i)[::-1].encode() + b'\n' for i in range(20))])
+    s.close()
+
+# a timeout still works, and the connection survives it
+s = ctx.wrap_socket(socket.create_connection(('localhost', port)), server_hostname='localhost')
+s.settimeout(0.3)
+start = time.monotonic()
+try:
+    s.recv(1)
+except TimeoutError:
+    print('timed out', 0.25 < time.monotonic() - start < 2)
+
+# more than the socket buffers hold, in both directions at once
+s.settimeout(None)
+lines = [('%05d' % i) + 'x' * 55 for i in range(5000)]
+payload = ''.join(l + '\n' for l in lines).encode()
+received = []
+
+def drain():
+    total = 0
+    while total < len(payload):
+        chunk = s.recv(65536)
+        if not chunk:
+            break
+        received.append(chunk)
+        total += len(chunk)
+
+t = threading.Thread(target=drain)
+t.start()
+s.sendall(payload)
+t.join()
+print('large', b''.join(received) == ''.join(l[::-1] + '\n' for l in lines).encode())
+s.close()

@@ -613,6 +613,11 @@ Value str_percent(VM *vm, Str *fmt, Value args) {
     }
     char conv = p[i++];
     if (conv == '%') {
+      if (p[i - 2] != '%') {  /* "%5%": CPython takes it for a conversion that wants an argument */
+        buf_free(&out);
+        if (pa.pos < pa.n) return vm_raise(vm, EXC_ValueError, "unsupported format character '%%' (0x25)");
+        return vm_raise(vm, EXC_TypeError, "not enough arguments for format string");
+      }
       buf_putc(&out, '%');
       continue;
     }

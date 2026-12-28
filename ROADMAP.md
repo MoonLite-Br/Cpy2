@@ -48,8 +48,15 @@ Open, and it needs the target machine:
 ## Phase 6: performance
 
 - [ ] Benchmarks recorded per release, on the target device
-- [ ] Attribute and method lookup cache, then call fast path. Termux aarch64, dev.18: `b_oop` 0.97 s (CPython 0.58 s),
-      `b_fib` 1.05 s (CPython 0.89 s); the other five are level or faster
+- [x] Attribute lookup cache, smaller dicts, PGO with LTO (dev.20)
+Against CPython 3.12, one million iterations, as reported on dev.19; none of these has been tried yet:
+
+- [ ] `super().m()`, 6.5 times slower: do not build a `super` object for an immediate method call
+- [ ] `try`/`except` with a `raise`, 6.5 times: build the traceback and variable snapshot only when asked for
+- [ ] List comprehensions and `str.split`, 3 times: run a comprehension in the enclosing frame, allocate less in native
+      calls
+- [ ] Method calls and instance creation, about 3 times
+- [ ] Function calls, 2 times: reuse frames instead of `calloc`/`free` per call (`frame_new_code`, `src/call.c`)
 - [ ] Peak memory of large lists. Termux, dev.18: `b_list` 36 MB (CPython 29 MB), `b_str` 36 MB (CPython 33 MB); a
       list element takes 16 bytes here and 8 in CPython
 - [ ] Incremental build (object files) so the edit and test loop is shorter

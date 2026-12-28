@@ -52,8 +52,8 @@ static size_t rfind_bytes(const char *h, size_t from, size_t to, const char *n, 
 static int range_args(VM *vm, const CallArgs *a, size_t i, const Str *s, size_t *from, size_t *to) {
   int64_t n = (int64_t)s->nchars;
   int64_t st = 0, en = n;
-  if (a->npos > i && a->pos[i].tag != V_NONE && val_as_index(vm, a->pos[i], &st) < 0) return -1;
-  if (a->npos > i + 1 && a->pos[i + 1].tag != V_NONE && val_as_index(vm, a->pos[i + 1], &en) < 0) return -1;
+  if (a->npos > i && a->pos[i].tag != V_NONE && val_as_bound(vm, a->pos[i], &st) < 0) return -1;
+  if (a->npos > i + 1 && a->pos[i + 1].tag != V_NONE && val_as_bound(vm, a->pos[i + 1], &en) < 0) return -1;
   if (st < 0) st = st + n < 0 ? 0 : st + n;
   if (en < 0) en = en + n < 0 ? 0 : en + n;
   if (en > n) en = n;

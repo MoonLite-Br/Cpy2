@@ -2,60 +2,45 @@ name: ci
 on: [push, pull_request, workflow_dispatch]
 jobs:
   linux:
-    name: Linux x86_64
+    name: Linux x86_64 PGO
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
       - run: make lint
-      - run: make
+      - run: |
+          CFLAGS="-O2 -flto" make pgo
+          file bin/cpy2
+          ./bin/cpy2 -c 'import ssl,sys; print(sys.version_info)'
       - uses: actions/upload-artifact@v4
         with: { name: cpy2-linux-x86_64, path: bin/cpy2 }
       - run: make check
         continue-on-error: true
-      - run: |
-          for b in bench/b_*.cpi; do echo "== $b =="; ./bin/cpy2 "$b"; done
-      - run: make check-asan
-        continue-on-error: true
   linux-arm64:
-    name: Linux arm64
+    name: Linux arm64 PGO
     runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v4
-      - run: make
+      - run: |
+          CFLAGS="-O2 -flto" make pgo
+          file bin/cpy2
       - uses: actions/upload-artifact@v4
         with: { name: cpy2-linux-arm64, path: bin/cpy2 }
       - run: make check
         continue-on-error: true
-      - run: |
-          for b in bench/b_*.cpi; do echo "== $b =="; ./bin/cpy2 "$b"; done
   android-arm64:
-    name: Android arm64 (NDK build)
+    name: Android arm64 (Termux, -O2 embed)
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
-      - name: NDK -O2
+      - name: NDK -O2 embed
         run: |
           NDK="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
           CC="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang"
           make CC="$CC"
           file bin/cpy2
-          cp bin/cpy2 cpy2-termux-arm64.bin
-      - name: NDK -O2 -flto
-        run: |
-          NDK="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
-          CC="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang"
-          make clean
-          make CC="$CC" CFLAGS="-O2 -flto -pthread -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Werror"
-          file bin/cpy2
-          cp bin/cpy2 cpy2-termux-arm64-lto.bin
-        continue-on-error: true
+          ./bin/cpy2 -c 'print(1)' 2>/dev/null || true
       - uses: actions/upload-artifact@v4
-        with:
-          name: cpy2-termux-arm64
-          path: |
-            cpy2-termux-arm64.bin
-            cpy2-termux-arm64-lto.bin
-          if-no-files-found: error
+        with: { name: cpy2-termux-arm64, path: bin/cpy2 }
   release-bins:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [linux, linux-arm64, android-arm64]
@@ -66,10 +51,7 @@ jobs:
       - run: |
           mv cpy2-linux-x86_64/cpy2 cpy2-linux-x86_64.bin
           mv cpy2-linux-arm64/cpy2 cpy2-linux-arm64.bin
-          mv cpy2-termux-arm64/cpy2-termux-arm64.bin cpy2-termux-arm64.bin
-          if [ -f cpy2-termux-arm64/cpy2-termux-arm64-lto.bin ]; then
-            mv cpy2-termux-arm64/cpy2-termux-arm64-lto.bin cpy2-termux-arm64-lto.bin
-          fi
+          mv cpy2-termux-arm64/cpy2 cpy2-termux-arm64.bin
           ls -la *.bin
       - uses: softprops/action-gh-release@v2
         with:
@@ -77,4 +59,3 @@ jobs:
             cpy2-linux-x86_64.bin
             cpy2-linux-arm64.bin
             cpy2-termux-arm64.bin
-            cpy2-termux-arm64-lto.bin

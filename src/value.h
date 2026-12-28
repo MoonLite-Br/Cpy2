@@ -178,6 +178,7 @@ typedef struct Dict {
   size_t nentries;  /* entries in use, including deleted ones */
   size_t ecap;      /* capacity of entries */
   size_t icap;      /* size of index (power of two) */
+  bool watched;     /* a class namespace: changing it invalidates the attribute cache */
   int32_t *index;   /* -1 empty, -2 tombstone, else entry number */
   DictEntry *entries;
 } Dict;
@@ -238,6 +239,7 @@ typedef struct Class {
   uint32_t nslots;     /* __slots__ storage in each instance, inherited slots first */
   bool no_dict;        /* it and every base but object declare __slots__ without "__dict__" */
   bool no_weakref;     /* likewise for "__weakref__": instances cannot be weakly referenced */
+  uint64_t id;         /* never reused, unlike the address: the attribute cache's key */
   bool slot_only;      /* a slotted subclass of str, list, dict...: only the names in __slots__ can be attributes */
 } Class;
 
@@ -330,6 +332,7 @@ Value dict_get_str(Dict *d, Str *key);
 Value dict_get_cstr(Dict *d, const char *key);  /* borrowed; V_ERR when missing */
 int dict_set_str(Dict *d, Str *key, Value value);  /* borrows */
 void dict_clear(Dict *d);
+extern uint64_t class_epoch;  /* grows whenever a class namespace changes */
 /* The safe way to walk a dict or set while calling into Cpy2 code (which may change it): returns the next entry with
  * new references to key and value, both of which the caller releases. */
 bool dict_next_held(const Dict *d, size_t *pos, Value *key, Value *value, int64_t *hash);

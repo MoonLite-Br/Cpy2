@@ -90,6 +90,10 @@ def bytes_mod(fmt, args):
         if conversion not in _CONVERSIONS:
             raise ValueError("unsupported format character '%s' (0x%x) at index %d" % (conversion, ord(conversion), i - 1))
         if conversion == '%':
+            if spec != '%' or key is not None:
+                if used < len(values):
+                    raise ValueError("unsupported format character '%' (0x25)")
+                raise TypeError('not enough arguments for format string')
             out.append('%')
             continue
         out.append(_convert(spec, conversion, mapping[key] if key is not None else take()))

@@ -1,0 +1,61 @@
+# Every way a class namespace can change after a name has been looked up (the attribute cache must notice).
+class A:
+    k = 'A.k'
+    def m(self): return 'A.m'
+class B(A): pass
+class C(B): pass
+
+c = C()
+def look():
+    return (c.k, c.m(), getattr(c, 'n', '-'), C.k)
+
+for i in range(3): look()
+print(look())
+A.k = 'A.k2'; print(look())
+B.k = 'B.k'; print(look())
+del B.k; print(look())
+A.m = lambda self: 'new m'; print(look())
+B.n = 'B.n'; print(look())
+del B.n; print(look())
+setattr(C, 'k', 'C.k'); print(look())
+delattr(C, 'k'); print(look())
+type.__setattr__(A, 'k', 'A.k3'); print(look())
+
+B.__getattr__ = lambda self, name: 'getattr ' + name
+print(c.zzz)
+del B.__getattr__
+print(hasattr(c, 'zzz'))
+C.__getattribute__ = lambda self, name: 'intercepted ' + name
+print(c.k)
+del C.__getattribute__
+print(c.k)
+
+A.__eq__ = lambda self, o: True
+print(c == 1)
+del A.__eq__
+print(c == 1)
+
+class D:
+    x = property(lambda self: 'prop')
+d = D()
+print(d.x)
+D.x = 'plain'
+print(d.x)
+d.x = 'own'
+print(d.x)
+D.x = property(lambda self: 'prop again')
+print(d.x)
+
+# many short-lived classes: a new one must not see a dead one's entry
+out = []
+for i in range(3000):
+    T = type('T', (), {'v': i})
+    out.append(T().v)
+print(out == list(range(3000)))
+
+class Gone:
+    def __del__(self): print('deleted', A.k)
+A.held = Gone()
+A.held
+A.held = None
+print(c.held)

@@ -2,13 +2,12 @@
  * neither headers nor the library are needed to build Cpy2. lib/ssl.cpi is the interface. */
 #include <dlfcn.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
 
-#include "thread.h"
 #include "types.h"
 #include "vm_internal.h"
 
@@ -63,10 +62,12 @@ static bool load_library(void) {
   return true;
 }
 
+/* One thread may wait in recv() while another sends, so no thread stays inside OpenSSL: the descriptor is non-blocking,
+ * every call is made holding the GIL and returns at once, and lib/ssl.cpi does the waiting (which releases the GIL). */
 typedef struct Conn {
   int64_t id;
+  int fd;
   void *ctx, *ssl;
-  bool busy, dead;  /* busy: a thread is inside OpenSSL without the GIL */
   struct Conn *next;
 } Conn;
 
@@ -88,10 +89,7 @@ static void conn_destroy(Conn *c) {
 static Conn *conn_arg(VM *vm, const CallArgs *a) {
   if (a->npos >= 1 && a->pos[0].tag == V_INT) {
     for (Conn *c = conns; c; c = c->next) {
-      if (c->id != a->pos[0].u.i || c->dead) continue;
-      if (!c->busy) return c;
-      vm_raise(vm, EXC_RuntimeError, "TLS connection is in use by another thread%s", "");
-      return NULL;
+      if (c->id == a->pos[0].u.i) return c;
     }
   }
   vm_raise(vm, EXC_ValueError, "TLS connection is closed%s", "");
@@ -124,26 +122,36 @@ static Value explain(Conn *c, int ret, int err) {
 
 typedef enum { OP_HANDSHAKE, OP_READ, OP_WRITE } TlsOp;
 
-/* Runs one OpenSSL call without the GIL. SIGPIPE from a closed peer is held back and discarded. */
-static int run(VM *vm, Conn *c, TlsOp op, void *buf, int n, int *err) {
-  sigset_t pipe_set, old;
+/* A write to a closed peer raises SIGPIPE: hold it back and discard it, as sockets use MSG_NOSIGNAL. */
+static void hold_sigpipe(sigset_t *old) {
+  sigset_t pipe_set;
   sigemptyset(&pipe_set);
   sigaddset(&pipe_set, SIGPIPE);
-  c->busy = true;
-  thread_allow_begin(vm);
-  pthread_sigmask(SIG_BLOCK, &pipe_set, &old);
+  pthread_sigmask(SIG_BLOCK, &pipe_set, old);
+}
+
+static void release_sigpipe(const sigset_t *old) {
+  sigset_t pipe_set, pending;
+  sigemptyset(&pipe_set);
+  sigaddset(&pipe_set, SIGPIPE);
+  if (!sigismember(old, SIGPIPE) && sigpending(&pending) == 0 && sigismember(&pending, SIGPIPE)) {
+    int sig;
+    sigwait(&pipe_set, &sig);
+  }
+  pthread_sigmask(SIG_SETMASK, old, NULL);
+}
+
+/* One OpenSSL call that does not block. settimeout() may have made the descriptor blocking again, so that is undone. */
+static int run(Conn *c, TlsOp op, void *buf, int n, int *err) {
+  int flags = fcntl(c->fd, F_GETFL);
+  if (flags >= 0 && !(flags & O_NONBLOCK)) fcntl(c->fd, F_SETFL, flags | O_NONBLOCK);
+  sigset_t old;
+  hold_sigpipe(&old);
   p_ERR_clear_error();
   errno = 0;
   int r = op == OP_HANDSHAKE ? p_SSL_connect(c->ssl) : op == OP_READ ? p_SSL_read(c->ssl, buf, n) : p_SSL_write(c->ssl, buf, n);
   *err = errno;
-  sigset_t pending;
-  if (!sigismember(&old, SIGPIPE) && sigpending(&pending) == 0 && sigismember(&pending, SIGPIPE)) {
-    int sig;
-    sigwait(&pipe_set, &sig);
-  }
-  pthread_sigmask(SIG_SETMASK, &old, NULL);
-  thread_allow_end(vm);
-  c->busy = false;
+  release_sigpipe(&old);
   return r;
 }
 
@@ -169,11 +177,13 @@ static Value t_new(VM *vm, const CallArgs *a) {
   if (verify < 0 || check_host < 0) return VAL_ERR;
   Conn *c = xcalloc(sizeof *c);
   c->id = next_id++;
+  c->fd = (int)a->pos[0].u.i;
   c->next = conns;
   conns = c;
   c->ctx = p_SSL_CTX_new(p_TLS_client_method());
   if (!c->ctx) goto failed;
   p_SSL_CTX_ctrl(c->ctx, 123 /* set minimum version */, 0x0303 /* TLS 1.2 */, NULL);
+  p_SSL_CTX_ctrl(c->ctx, 33 /* set mode */, 1 /* partial writes */ | 2 /* the retry may pass another buffer */, NULL);
   if (verify) {
     p_SSL_CTX_set_verify(c->ctx, 1 /* SSL_VERIFY_PEER */, NULL);
     if (text[1] || text[2]) {
@@ -208,10 +218,9 @@ static Value t_handshake(VM *vm, const CallArgs *a) {
   Conn *c = conn_arg(vm, a);
   if (!c) return VAL_ERR;
   int err;
-  int r = run(vm, c, OP_HANDSHAKE, NULL, 0, &err);
+  int r = run(c, OP_HANDSHAKE, NULL, 0, &err);
   Value out = r == 1 ? val_bool(true) : explain(c, r, err);
   if (out.tag == V_NONE) out = failure("tls", "connection closed during the handshake");
-  if (c->dead) conn_destroy(c);
   return out;
 }
 
@@ -227,11 +236,10 @@ static Value t_read(VM *vm, const CallArgs *a) {
   if (n > 1 << 16) n = 1 << 16;
   unsigned char *buf = xmalloc((size_t)n);
   int err;
-  int r = run(vm, c, OP_READ, buf, (int)n, &err);
+  int r = run(c, OP_READ, buf, (int)n, &err);
   Value out = r > 0 ? bytes_new(buf, (size_t)r, false) : explain(c, r, err);
   free(buf);
   if (out.tag == V_NONE) out = bytes_new(NULL, 0, false);
-  if (c->dead) conn_destroy(c);
   return out;
 }
 
@@ -247,11 +255,10 @@ static Value t_write(VM *vm, const CallArgs *a) {
   unsigned char *copy = xmalloc((size_t)n);  /* a bytearray may change while the GIL is free */
   memcpy(copy, b->data, (size_t)n);
   int err;
-  int r = run(vm, c, OP_WRITE, copy, n, &err);
+  int r = run(c, OP_WRITE, copy, n, &err);
   Value out = r > 0 ? val_int(r) : explain(c, r, err);
   free(copy);
   if (out.tag == V_NONE) out = failure("eof", "the connection was closed");
-  if (c->dead) conn_destroy(c);
   return out;
 }
 
@@ -265,25 +272,17 @@ static Value t_info(VM *vm, const CallArgs *a) {
   return t;
 }
 
-/* close(h): safe to call twice, and while another thread is using the connection */
+/* close(h): safe to call twice */
 static Value t_close(VM *vm, const CallArgs *a) {
   if (args_count(vm, a, "close", 1, 1) < 0) return VAL_ERR;
   for (Conn *c = conns; c && a->pos[0].tag == V_INT; c = c->next) {
     if (c->id != a->pos[0].u.i) continue;
-    if (c->busy) {
-      c->dead = true;
-    } else {
-      p_ERR_clear_error();
-      sigset_t pipe_set, old;
-      sigemptyset(&pipe_set);
-      sigaddset(&pipe_set, SIGPIPE);
-      pthread_sigmask(SIG_BLOCK, &pipe_set, &old);
-      p_SSL_shutdown(c->ssl);  /* send close_notify; no wait for the reply */
-      struct timespec now = {0, 0};
-      while (!sigismember(&old, SIGPIPE) && sigtimedwait(&pipe_set, NULL, &now) == SIGPIPE) {}
-      pthread_sigmask(SIG_SETMASK, &old, NULL);
-      conn_destroy(c);
-    }
+    sigset_t old;
+    hold_sigpipe(&old);
+    p_ERR_clear_error();
+    p_SSL_shutdown(c->ssl);  /* send close_notify; no wait for the reply */
+    release_sigpipe(&old);
+    conn_destroy(c);
     break;
   }
   return VAL_NONE;

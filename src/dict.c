@@ -19,7 +19,7 @@ static size_t probe_start(const Dict *d, int64_t hash) { return (size_t)hash & (
 
 /* False if a large table cannot be allocated; the dict is then unchanged. */
 static bool rebuild(Dict *d, size_t min_entries) {
-  size_t ecap = 8;
+  size_t ecap = 4;  /* most dicts hold an instance's few attributes */
   while (ecap < min_entries) ecap *= 2;
   size_t icap = ecap * 2;
   bool small = ecap * sizeof(DictEntry) < ((size_t)1 << 20);
@@ -77,7 +77,7 @@ static size_t lookup(VM *vm, Dict *d, Value key, int64_t hash, bool *found, bool
   *err = false;
   size_t slot;
 restart:
-  if (d->icap == 0) (void)rebuild(d, 8);  /* first use, or cleared by an __eq__ below: small, cannot fail */
+  if (d->icap == 0) (void)rebuild(d, 4);  /* first use, or cleared by an __eq__ below: small, cannot fail */
   slot = probe_start(d, hash);
   for (;;) {
     int32_t ix = d->index[slot];
@@ -137,8 +137,15 @@ Value dict_get(VM *vm, Dict *d, Value key) {
   return e ? e->value : VAL_ERR;
 }
 
+uint64_t class_epoch = 1;
+
+static void changed(const Dict *d) {
+  if (d->watched) class_epoch++;
+}
+
 static int insert(VM *vm, Dict *d, Value key, int64_t hash, Value value) {
-  if (d->icap == 0) (void)rebuild(d, 8);  /* small: cannot fail */
+  changed(d);  /* before the old value goes: its __del__ may look attributes up */
+  if (d->icap == 0) (void)rebuild(d, 4);  /* small: cannot fail */
   bool found, err;
   size_t slot = lookup(vm, d, key, hash, &found, &err);
   if (err) return -1;
@@ -150,7 +157,7 @@ static int insert(VM *vm, Dict *d, Value key, int64_t hash, Value value) {
     return 0;
   }
   if (d->nentries == d->ecap) {
-    if (!rebuild(d, d->used * 2 + 1)) {
+    if (!rebuild(d, d->used + d->used / 2 + 1)) {
       vm_raise(vm, EXC_MemoryError, "out of memory");
       return -1;
     }
@@ -186,6 +193,7 @@ int dict_del(VM *vm, Dict *d, Value key) {
   e->key = VAL_ERR;
   e->value = VAL_NONE;
   d->used--;
+  changed(d);
   val_decref(k);
   val_decref(v);
   return 0;
@@ -211,6 +219,7 @@ int dict_set_str(Dict *d, Str *key, Value value) {
 }
 
 void dict_clear(Dict *d) {
+  changed(d);
   DictEntry *entries = d->entries;
   size_t n = d->nentries;
   free(d->index);

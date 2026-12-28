@@ -215,11 +215,14 @@ static Value l_index(VM *vm, const CallArgs *a) {
   SELF_LIST("index");
   if (check_args(vm, a, "index", 1, 3) < 0) return VAL_ERR;
   int64_t start = 0;
-  if (a->npos > 2 && val_as_index(vm, a->pos[2], &start) < 0) return VAL_ERR;
+  int64_t stop = INT64_MAX;
+  if (a->npos > 2 && val_as_bound(vm, a->pos[2], &start) < 0) return VAL_ERR;
+  if (a->npos > 3 && val_as_bound(vm, a->pos[3], &stop) < 0) return VAL_ERR;
   if (start < 0) start = start + (int64_t)self->n < 0 ? 0 : start + (int64_t)self->n;
+  if (stop < 0) stop += (int64_t)self->n;
   int64_t i = list_find(vm, self, a->pos[1], (size_t)start);
   if (i == -2) return VAL_ERR;
-  if (i < 0) {
+  if (i < 0 || i >= stop) {
     Value r = val_repr(vm, a->pos[1]);
     if (val_is_err(r)) return VAL_ERR;
     vm_raise(vm, EXC_ValueError, "%s is not in list", as_str(r)->data);
@@ -316,9 +319,14 @@ static Value tuple_new_fn(VM *vm, const CallArgs *a) {
 static Value t_index(VM *vm, const CallArgs *a) {
   Value selfv;
   SELF_KIND(selfv, K_TUPLE, "tuple", "index");
-  if (check_args(vm, a, "index", 1, 1) < 0) return VAL_ERR;
+  if (check_args(vm, a, "index", 1, 3) < 0) return VAL_ERR;
+  int64_t start = 0, stop = INT64_MAX;
+  if (a->npos > 2 && val_as_bound(vm, a->pos[2], &start) < 0) return VAL_ERR;
+  if (a->npos > 3 && val_as_bound(vm, a->pos[3], &stop) < 0) return VAL_ERR;
   Tuple *t = as_tuple(selfv);
-  for (size_t i = 0; i < t->n; i++) {
+  if (start < 0) start = start + (int64_t)t->n < 0 ? 0 : start + (int64_t)t->n;
+  if (stop < 0) stop += (int64_t)t->n;
+  for (size_t i = (size_t)start; i < t->n && (int64_t)i < stop; i++) {
     int eq = val_eq(vm, t->items[i], a->pos[1]);
     if (eq < 0) return VAL_ERR;
     if (eq) return val_int((int64_t)i);

@@ -18,8 +18,9 @@ $(BIN): src/stdlib_data.c $(SRC) $(wildcard src/*.h)
 # AddressSanitizer + UBSan build, used by CI on every commit
 asan: CFLAGS := -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer
 asan: BIN := bin/cpy2-asan
-asan: src/stdlib_data.c
+asan:
 	@mkdir -p bin
+	@$(MAKE) -s src/stdlib_data.c
 	$(CC) $(CFLAGS) -pthread -std=c11 -D_POSIX_C_SOURCE=200809L $(WARN) -o bin/cpy2-asan $(sort $(SRC) src/stdlib_data.c) $(LDFLAGS)
 
 # Stress build: a collection at every safe point, under ASan; finds objects the collector frees while still in use
@@ -63,15 +64,17 @@ check-tsan:
 	@cd tests/lang && for t in t*_thread*.cpi; do \
 	  TSAN_OPTIONS=halt_on_error=1 ../../bin/cpy2-tsan $$t >/dev/null || { echo "FAIL $$t"; exit 1; }; echo "ok   $$t"; done
 
-# Profile-guided build, trained on bench/ (so benchmark figures from it flatter it a little). gcc and clang; clang
-# also needs llvm-profdata (Termux: pkg install llvm).
-pgo: src/stdlib_data.c
+# Profile-guided, link-time optimised build: the one to release. Trained on bench/ (so benchmark figures from it
+# flatter it a little). gcc and clang; clang also needs llvm-profdata (Termux: pkg install llvm). If the toolchain
+# cannot do LTO: make pgo LTO=
+LTO ?= -flto
+pgo:
 	@mkdir -p bin
 	@rm -rf bin/prof
-	$(CC) $(CFLAGS) -fprofile-generate=$(CURDIR)/bin/prof -o $(BIN) $(sort $(SRC) src/stdlib_data.c) $(LDFLAGS)
+	$(CC) $(CFLAGS) $(LTO) -fprofile-generate=$(CURDIR)/bin/prof -o $(BIN) $(SRC) $(LDFLAGS)
 	@for b in bench/*.cpi; do $(BIN) $$b >/dev/null || exit 1; done
 	@if $(CC) --version | grep -q clang; then llvm-profdata merge -o bin/prof/default.profdata bin/prof/*.profraw; fi
-	$(CC) $(CFLAGS) -fprofile-use=$(CURDIR)/bin/prof -o $(BIN) $(sort $(SRC) src/stdlib_data.c) $(LDFLAGS)
+	$(CC) $(CFLAGS) $(LTO) -fprofile-use=$(CURDIR)/bin/prof -o $(BIN) $(SRC) $(LDFLAGS)
 
 # Containers changed from inside their elements' dunder methods, under ASan
 fuzz: asan

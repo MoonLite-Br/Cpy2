@@ -2,6 +2,8 @@
 
 
 class BaseExceptionGroup(BaseException):
+    __module__ = 'builtins'
+
     def __new__(cls, message, exceptions):
         if not isinstance(message, str):
             raise TypeError('argument 1 must be str, not %s' % type(message).__name__)
@@ -77,6 +79,8 @@ class BaseExceptionGroup(BaseException):
 
 
 class ExceptionGroup(BaseExceptionGroup, Exception):
+    __module__ = 'builtins'
+
     def derive(self, excs):
         return ExceptionGroup(self._message, excs)
 

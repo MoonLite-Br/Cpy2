@@ -2,6 +2,11 @@
 
 ## 2.0.0-dev
 
+- Faster attribute lookup (a cache over the MRO), about 30% less memory for small dicts and instances, and `make pgo`
+  now also uses LTO.
+- TLS: one thread can send while another is in `recv`.
+- Fixed: uncaught exception groups print their members; huge bounds in `find`, `index` and range slicing;
+  `tuple.index` takes start and stop, `list.index` honours stop; `%5%` is an error; `bytes.hex(sep, bytes_per_sep)`.
 - Ctrl+C raises `KeyboardInterrupt`, also in blocking calls; an uncaught one ends the process by SIGINT.
   `asyncio.run` cleans up its tasks after an error.
 - New: `except*`, private name mangling, `bytes % args`, module `__annotations__`, `range` beyond 64 bits, notes in

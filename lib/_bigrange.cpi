@@ -2,6 +2,24 @@
 from collections.abc import Sequence
 
 
+def _indices(s, n):
+    """slice.indices() for a length beyond 64 bits."""
+    step = 1 if s.step is None else s.step.__index__()
+    if step == 0:
+        raise ValueError('slice step cannot be zero')
+    low, high = (0, n) if step > 0 else (-1, n - 1)
+
+    def clip(value, default):
+        if value is None:
+            return default
+        value = value.__index__()
+        if value < 0:
+            return max(value + n, low)
+        return min(value, high)
+
+    return clip(s.start, low if step > 0 else high), clip(s.stop, high if step > 0 else low), step
+
+
 class range(Sequence):
     __slots__ = ('start', 'stop', 'step')
 
@@ -53,7 +71,7 @@ class range(Sequence):
     def __getitem__(self, i):
         n = self._size()
         if isinstance(i, slice):
-            lo, hi, step = i.indices(n)
+            lo, hi, step = _indices(i, n)
             return range(self.start + lo * self.step, self.start + hi * self.step, self.step * step)
         i = i.__index__()
         if i < 0:

@@ -34,7 +34,7 @@ static Value str_char_at(const Str *s, size_t idx) {
 
 /* ---- slices ---- */
 
-static int slice_bound(VM *vm, Value v, int64_t *out) {
+int val_as_bound(VM *vm, Value v, int64_t *out) {
   if (v.tag == V_INT || v.tag == V_BOOL) {
     *out = v.u.i;
   } else if (val_is_obj(v, K_BIGINT)) {
@@ -54,7 +54,7 @@ static int slice_bound(VM *vm, Value v, int64_t *out) {
 int slice_resolve(VM *vm, const Slice *sl, int64_t n, int64_t *start, int64_t *stop, int64_t *step, int64_t *count) {
   int64_t st = 1;
   if (sl->step.tag != V_NONE) {
-    if (slice_bound(vm, sl->step, &st) < 0) return -1;
+    if (val_as_bound(vm, sl->step, &st) < 0) return -1;
     if (st == 0) {
       vm_raise(vm, EXC_ValueError, "slice step cannot be zero");
       return -1;
@@ -66,7 +66,7 @@ int slice_resolve(VM *vm, const Slice *sl, int64_t n, int64_t *start, int64_t *s
   if (sl->start.tag == V_NONE) {
     a = st < 0 ? hi_lim : lo_lim;
   } else {
-    if (slice_bound(vm, sl->start, &a) < 0) return -1;
+    if (val_as_bound(vm, sl->start, &a) < 0) return -1;
     if (a < 0) {
       a += n;
       if (a < lo_lim) a = lo_lim;
@@ -77,7 +77,7 @@ int slice_resolve(VM *vm, const Slice *sl, int64_t n, int64_t *start, int64_t *s
   if (sl->stop.tag == V_NONE) {
     b = st < 0 ? lo_lim : hi_lim;
   } else {
-    if (slice_bound(vm, sl->stop, &b) < 0) return -1;
+    if (val_as_bound(vm, sl->stop, &b) < 0) return -1;
     if (b < 0) {
       b += n;
       if (b < lo_lim) b = lo_lim;
@@ -106,7 +106,7 @@ int slice_resolve_live(VM *vm, const Slice *sl, const size_t *len, int64_t *star
   for (int k = 0; k < 3; k++) {
     int64_t x;
     if (bound[k]->tag == V_NONE) continue;
-    if (slice_bound(vm, *bound[k], &x) < 0) return -1;
+    if (val_as_bound(vm, *bound[k], &x) < 0) return -1;
     *bound[k] = val_int(x);
   }
   return slice_resolve(vm, &ints, (int64_t)*len, start, stop, step, count);

@@ -306,6 +306,30 @@ static void print_exc(VM *vm, FILE *out, bool color, Value exc, int depth) {
   val_decref(keep);
 }
 
+static bool is_group(Value exc) {
+  return val_is_obj(exc, K_INSTANCE) && !val_is_err(instance_field((const Instance *)exc.u.o, "_exceptions"));
+}
+
+/* An exception group is a tree; lib/traceback.cpi draws it. False if that failed, so that the plain form is shown. */
+static bool print_group(VM *vm) {
+  Value exc = val_incref(vm->exc);
+  vm_clear_error(vm);
+  bool done = false;
+  Value mod = import_name(vm, "traceback", 0, VAL_NONE, NULL);
+  if (!val_is_err(mod)) {
+    Value fn = dict_get_cstr(((ModuleObj *)mod.u.o)->dict, "print_exception");
+    if (!val_is_err(fn)) {
+      Value r = vm_call1(vm, fn, exc);
+      done = !val_is_err(r);
+      val_decref(r);
+    }
+    val_decref(mod);
+  }
+  vm_clear_error(vm);
+  val_set(&vm->exc, exc);  /* the caller still looks at it */
+  return done;
+}
+
 void vm_print_traceback(VM *vm, FILE *out) {
   if (out == stderr) fflush(stdout);  /* keep what print() wrote ahead of the traceback */
   bool color = isatty(fileno(out));
@@ -313,5 +337,6 @@ void vm_print_traceback(VM *vm, FILE *out) {
     fprintf(out, "%sUnknown error%s\n", color ? "\x1b[1;31m" : "", color ? "\x1b[0m" : "");
     return;
   }
+  if (out == stderr && is_group(vm->exc) && print_group(vm)) return;
   print_exc(vm, out, color, vm->exc, 0);
 }

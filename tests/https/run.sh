@@ -13,6 +13,13 @@ server=$!
 trap 'kill $server 2>/dev/null; rm -rf "$dir"' EXIT
 sleep 1
 out=$(timeout 60 "$bin" "$here/client.cpi" "$port" "$dir/cert.pem" 2>&1)
+kill $server 2>/dev/null
+wait $server 2>/dev/null
+openssl s_server -quiet -rev -accept "$port" -cert "$dir/cert.pem" -key "$dir/key.pem" >/dev/null 2>&1 &
+server=$!
+sleep 1
+out="$out
+$(timeout 60 "$bin" "$here/duplex.cpi" "$port" "$dir/cert.pem" 2>&1)"
 if [ "$out" = "$(cat "$here/expected.out")" ]; then echo "ok    https"; exit 0; fi
 printf 'FAIL  https\n%s\n' "$out"
 exit 1

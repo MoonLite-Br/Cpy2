@@ -58,7 +58,7 @@ bool val_isinstance(VM *vm, Value v, Class *cls) {
   return false;
 }
 
-Value class_lookup(Class *cls, Str *name) {
+static Value mro_find(const Class *cls, Str *name) {
   for (size_t i = 0; i < cls->nmro; i++) {
     Value v = dict_get_str(cls->mro[i]->dict, name);
     if (!val_is_err(v)) return v;
@@ -66,9 +66,40 @@ Value class_lookup(Class *cls, Str *name) {
   return VAL_ERR;
 }
 
+/* The attribute cache: what a name resolves to along a class's MRO, misses included. An entry is good while no class
+ * namespace has changed (class_epoch). The value is borrowed from a namespace, which therefore still holds it; the
+ * name is referenced, so that no other string can turn up at its address. Guarded by the GIL. */
+#define CACHE_SIZE 4096
+typedef struct CacheEntry {
+  uint64_t id, epoch;
+  Str *name;
+  Value value;
+} CacheEntry;
+static CacheEntry cache[CACHE_SIZE];
+
+Value class_lookup(Class *cls, Str *name) {
+  CacheEntry *e = &cache[(((uintptr_t)name >> 4) ^ (cls->id * 0x9E3779B1u)) & (CACHE_SIZE - 1)];
+  if (e->id == cls->id && e->name == name && e->epoch == class_epoch) return e->value;
+  uint64_t epoch = class_epoch;
+  Value v = mro_find(cls, name);
+  if (e->name != name) {
+    val_incref(val_obj(name));
+    if (e->name) val_decref(val_obj(e->name));
+  }
+  *e = (CacheEntry){cls->id, epoch, name, v};
+  return v;
+}
+
+void attr_cache_clear(void) {
+  for (size_t i = 0; i < CACHE_SIZE; i++) {
+    if (cache[i].name) val_decref(val_obj(cache[i].name));
+    cache[i] = (CacheEntry){0, 0, NULL, VAL_ERR};
+  }
+}
+
 Value class_lookup_cstr(Class *cls, const char *name) {
   Value key = str_from_cstr(name);
-  Value v = class_lookup(cls, as_str(key));
+  Value v = mro_find(cls, as_str(key));  /* a fresh string: caching it would only push useful entries out */
   val_decref(key);
   return v;
 }
@@ -343,6 +374,8 @@ Value instance_field(const Instance *inst, const char *name) {
 
 Class *class_new(VM *vm, Str *name, Tuple *bases, Dict *dict) {
   Class *cls = obj_alloc(sizeof(Class), K_CLASS);
+  static uint64_t last_id;
+  cls->id = ++last_id;
   cls->name = (Str *)val_incref(val_obj(name)).u.o;
   if (bases->n == 0 && vm->object_class) {
     Value t = tuple_new(1);
@@ -352,6 +385,8 @@ Class *class_new(VM *vm, Str *name, Tuple *bases, Dict *dict) {
     cls->bases = (Tuple *)val_incref(val_obj(bases)).u.o;
   }
   cls->dict = dict ? (Dict *)val_incref(val_obj(dict)).u.o : as_dict(dict_new());
+  cls->dict->watched = true;
+  class_epoch++;
   if (!val_is_err(dict_get_cstr(cls->dict, "__del__"))) obj_del_possible = true;
   if (!val_is_err(dict_get_cstr(cls->dict, "__getattribute__"))) obj_getattribute_possible = true;
   if (class_set_mro(vm, cls) < 0) {

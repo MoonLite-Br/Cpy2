@@ -7,3 +7,7 @@ wrong IP address rejected
 right IP address ACCEPTED
 verification off True
 threads [200, 200, 200, 200]
+None True
+10 True
+timed out True
+large True

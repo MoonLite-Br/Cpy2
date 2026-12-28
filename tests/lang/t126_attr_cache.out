@@ -1,0 +1,23 @@
+('A.k', 'A.m', '-', 'A.k')
+('A.k2', 'A.m', '-', 'A.k2')
+('B.k', 'A.m', '-', 'B.k')
+('A.k2', 'A.m', '-', 'A.k2')
+('A.k2', 'new m', '-', 'A.k2')
+('A.k2', 'new m', 'B.n', 'A.k2')
+('A.k2', 'new m', '-', 'A.k2')
+('C.k', 'new m', '-', 'C.k')
+('A.k2', 'new m', '-', 'A.k2')
+('A.k3', 'new m', '-', 'A.k3')
+getattr zzz
+False
+intercepted k
+A.k3
+True
+False
+prop
+plain
+own
+prop again
+True
+deleted A.k3
+None

@@ -2,6 +2,7 @@
 supported yet (see ROADMAP.md)."""
 import _ssl
 import socket as _socket
+import threading as _threading
 import time as _time
 
 if not _ssl.available():
@@ -123,6 +124,7 @@ class SSLSocket(_socket.socket):
         self.context = context
         self.server_hostname = server_hostname
         self._tls = None
+        self._write_lock = _threading.Lock()  # an unfinished write must be retried before another one starts
         try:
             self._tls = _check(_ssl.new(self.fileno(), server_hostname, context.verify_mode != CERT_NONE,
                                         context.check_hostname, context._cafile, context._capath))
@@ -133,19 +135,23 @@ class SSLSocket(_socket.socket):
             raise
 
     def _retry(self, fn, *args):
-        """Runs a TLS call, waiting on the socket when it has a timeout and OpenSSL needs more."""
-        if self._tls is None:
-            raise ValueError('the TLS connection is closed')
+        """Runs a TLS call, waiting on the socket whenever OpenSSL needs more."""
         deadline = _time.monotonic() + self._timeout if self._timeout else None
         while True:
+            if self._tls is None:
+                raise ValueError('the TLS connection is closed')
             result = fn(self._tls, *args)
             if not (isinstance(result, int) and not isinstance(result, bool) and result < 0):
                 return _check(result)
             if self._timeout == 0.0:
                 raise BlockingIOError('the operation did not complete')
-            if self._timeout is None:
-                continue
-            self._wait(result == -2, deadline)
+            # Wake up now and then: another thread's call may have taken in the data this one is waiting for.
+            slice_end = _time.monotonic() + 0.1
+            try:
+                self._wait(result == -2, slice_end if deadline is None else min(slice_end, deadline))
+            except TimeoutError:
+                if deadline is not None and _time.monotonic() >= deadline:
+                    raise
 
     def do_handshake(self):
         self._retry(_ssl.handshake)
@@ -160,7 +166,8 @@ class SSLSocket(_socket.socket):
     def send(self, data, flags=0):
         if flags:
             raise ValueError('non-zero flags not allowed in calls to send()')
-        return self._retry(_ssl.write, data)
+        with self._write_lock:
+            return self._retry(_ssl.write, data)
 
     write = send
 

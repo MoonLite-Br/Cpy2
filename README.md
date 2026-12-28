@@ -9,7 +9,7 @@ Cpy2 is an interpreter, written in C11, for a scripting language with Python-lik
 This is a pre-release (2.0.0-dev). The language may still change between versions. There are known bugs that can
 crash the interpreter, so do not use it to run untrusted code or for anything you depend on.
 
-**Latest release:** [v2.0.0-dev.19](https://github.com/MoonLite-Br/Cpy2/releases/tag/v2.0.0-dev.19)
+**Latest release:** [v2.0.0-dev.20](https://github.com/MoonLite-Br/Cpy2/releases/tag/v2.0.0-dev.20)
 (linux x86_64/arm64, Termux arm64, and `.deb` packages).
 
 ## Building
