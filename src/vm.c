@@ -319,6 +319,9 @@ static const LazyName lazy_names[] = {
   {"__generic_alias__", "_genericalias", "GenericAlias"},
   {"__mappingproxy__", "types", "MappingProxyType"},
   {"ExceptionGroup", "_exceptiongroup", "ExceptionGroup"},
+  {"__bytes_mod__", "_bytesformat", "bytes_mod"},
+  {"__big_range__", "_bigrange", "bigrange"},
+  {"__except_star__", "_exceptiongroup", "Star"},
   {"BaseExceptionGroup", "_exceptiongroup", "BaseExceptionGroup"},
 };
 
@@ -826,12 +829,18 @@ Value vm_run(VM *vm, Frame *entry) {
           FAIL();
         }
         Dict *s = as_dict(src);
+        Dict *into = as_dict(sp[-1 - (long)(arg & ~DICT_UPDATE_UNIQUE)]);
         size_t pos = 0;
         Value key, value;
         int64_t hash;
         int rc = 0;
         while (rc == 0 && dict_next_held(s, &pos, &key, &value, &hash)) {
-          rc = dict_set(vm, as_dict(sp[-1 - (long)arg]), key, value);
+          bool failed = false;
+          if ((arg & DICT_UPDATE_UNIQUE) && dict_find(vm, into, key, hash, &failed)) {
+            vm_raise(vm, EXC_TypeError, "got multiple values for keyword argument '%s'", val_is_str(key) ? as_str(key)->data : "?");
+            failed = true;
+          }
+          rc = failed ? -1 : dict_set(vm, into, key, value);
           val_decref(key);
           val_decref(value);
         }
@@ -1542,6 +1551,8 @@ int vm_run_source(VM *vm, const char *src, const char *filename) {
   int status = EXIT_OK;
   if (val_is_err(r)) {
     Value exc = vm->exc;
+    vm->interrupted = val_is_obj(exc, K_INSTANCE) &&
+                      class_is_subclass(((Instance *)exc.u.o)->cls, vm->exc_class[EXC_KeyboardInterrupt]);
     if (val_is_obj(exc, K_INSTANCE) && class_is_subclass(((Instance *)exc.u.o)->cls, vm->exc_class[EXC_SystemExit])) {
       Value args = dict_get_str(((Instance *)exc.u.o)->dict, vm->names[N_args]);
       status = 0;

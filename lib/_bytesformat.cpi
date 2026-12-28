@@ -1,0 +1,99 @@
+"""bytes % args, expressed through str formatting on the latin-1 image of the bytes."""
+
+_CONVERSIONS = 'diouxXeEfFgGcbsra%'
+
+
+def _bytes_of(value):
+    if isinstance(value, (bytes, bytearray)):
+        return bytes(value)
+    if isinstance(value, memoryview):
+        return value.tobytes()
+    method = getattr(type(value), '__bytes__', None)
+    if method is None:
+        raise TypeError("%%b requires a bytes-like object, or an object that implements __bytes__, not '%s'"
+                        % type(value).__name__)
+    return method(value)
+
+
+def _convert(spec, conversion, value):
+    if conversion in 'bs':
+        return (spec + 's') % (_bytes_of(value).decode('latin-1'),)
+    if conversion in 'ra':
+        return (spec + 's') % (ascii(value),)
+    if conversion == 'c':
+        if isinstance(value, (bytes, bytearray)) and len(value) == 1:
+            value = value[0]
+        elif not isinstance(value, int):
+            raise TypeError('%c requires an integer in range(256) or a single byte')
+        if not 0 <= value < 256:
+            raise OverflowError('%c arg not in range(256)')
+        return (spec + 'c') % (value,)
+    return (spec + conversion) % (value,)
+
+
+def bytes_mod(fmt, args):
+    text = bytes(fmt).decode('latin-1')
+    mapping = args if hasattr(args, 'keys') and not isinstance(args, (str, bytes, bytearray, tuple)) else None
+    values = args if isinstance(args, tuple) else (args,)
+    used = 0
+
+    def take():
+        nonlocal used
+        if used >= len(values):
+            raise TypeError('not enough arguments for format string')
+        used += 1
+        return values[used - 1]
+
+    out = []
+    i = 0
+    n = len(text)
+    while i < n:
+        j = text.find('%', i)
+        if j < 0:
+            out.append(text[i:])
+            break
+        out.append(text[i:j])
+        i = j + 1
+        key = None
+        if i < n and text[i] == '(':
+            end = text.find(')', i)
+            if end < 0:
+                raise ValueError('incomplete format key')
+            if mapping is None:
+                raise TypeError('format requires a mapping')
+            key = text[i + 1:end].encode('latin-1')
+            i = end + 1
+        spec = '%'
+        while i < n and text[i] in '#0- +':
+            spec += text[i]
+            i += 1
+        for _ in (0, 1):  # width, then precision
+            if i < n and text[i] == '*':
+                star = take()
+                if not isinstance(star, int):
+                    raise TypeError('* wants int')
+                spec += str(star)
+                i += 1
+            else:
+                while i < n and text[i].isdigit():
+                    spec += text[i]
+                    i += 1
+            if _ == 0 and i < n and text[i] == '.':
+                spec += '.'
+                i += 1
+            elif _ == 0:
+                break
+        if i >= n:
+            raise ValueError('incomplete format')
+        conversion = text[i]
+        i += 1
+        if conversion not in _CONVERSIONS:
+            raise ValueError("unsupported format character '%s' (0x%x) at index %d" % (conversion, ord(conversion), i - 1))
+        if conversion == '%':
+            out.append('%')
+            continue
+        out.append(_convert(spec, conversion, mapping[key] if key is not None else take()))
+    if mapping is None and used < len(values):
+        raise TypeError('not all arguments converted during bytes formatting')
+    result = ''.join(out).encode('latin-1')
+    return bytearray(result) if isinstance(fmt, bytearray) else result

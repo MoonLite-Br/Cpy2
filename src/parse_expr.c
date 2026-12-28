@@ -8,7 +8,7 @@ static Node *parse_star_named(Parser *p);
 
 /* ---------- helpers ---------- */
 
-static const char *name_of(Parser *p, const Token *t) { return arena_strndup(p->arena, t->start, t->len); }
+static const char *name_of(Parser *p, const Token *t) { return parser_ident(p, t); }
 
 static void push_node(Parser *p, Vec *v, Node *n) { vec_push(p->arena, v, &n, sizeof n); }
 

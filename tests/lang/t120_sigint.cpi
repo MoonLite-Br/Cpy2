@@ -1,0 +1,19 @@
+# Sends SIGINT to copies of sigint_child.cpi blocked in various ways; the output matches CPython's.
+import subprocess, sys, os, signal, time
+
+child = os.path.join(os.path.dirname(os.path.abspath(sys.argv[0])), 'sigint_child.cpi')
+for case in ['loop', 'sleep', 'input', 'readline', 'pipe', 'fileobj', 'accept', 'select', 'lock', 'join', 'wait',
+             'cloop', 'thread', 'asyncio', 'uncaught', 'own-handler']:
+    p = subprocess.Popen([sys.executable, child, case], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                         stderr=subprocess.DEVNULL, text=True)
+    first = p.stdout.readline()
+    time.sleep(0.2)
+    p.send_signal(signal.SIGINT)
+    try:
+        status = p.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        p.kill()
+        status = 'HUNG'
+        p.wait()
+    print(case, status, (first + p.stdout.read()).split())
+    p.stdin.close()

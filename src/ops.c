@@ -615,6 +615,29 @@ static Value int_binop(VM *vm, BinOp op, int64_t x, int64_t y) {
   }
 }
 
+/* CPython's float_divmod, including which zero results are negative. y is not 0. */
+void float_divmod(double x, double y, double *floordiv, double *mod) {
+  double m = fmod(x, y);
+  double div = (x - m) / y;
+  if (m != 0) {
+    if ((y < 0) != (m < 0)) {
+      m += y;
+      div -= 1.0;
+    }
+  } else {
+    m = copysign(0.0, y);
+  }
+  double fl;
+  if (div != 0) {
+    fl = floor(div);
+    if (div - fl > 0.5) fl += 1.0;
+  } else {
+    fl = copysign(0.0, x / y);
+  }
+  *floordiv = fl;
+  *mod = m;
+}
+
 static Value float_binop(VM *vm, BinOp op, double x, double y) {
   switch (op) {
     case B_ADD: return val_float(x + y);
@@ -623,24 +646,20 @@ static Value float_binop(VM *vm, BinOp op, double x, double y) {
     case B_DIV:
       if (y == 0) return zero_div(vm, "float division by zero");
       return val_float(x / y);
-    case B_FLOORDIV: {
-      if (y == 0) return zero_div(vm, "float floor division by zero");
-      double mod = fmod(x, y);
-      double div = (x - mod) / y;
-      if (mod != 0 && ((y < 0) != (mod < 0))) div -= 1.0;
-      double fl = floor(div);
-      if (div - fl > 0.5) fl += 1.0;
-      return val_float(fl);
-    }
+    case B_FLOORDIV:
     case B_MOD: {
-      if (y == 0) return zero_div(vm, "float modulo by zero");
-      double mod = fmod(x, y);
-      if (mod != 0 && ((y < 0) != (mod < 0))) mod += y;
-      return val_float(mod);
+      if (y == 0) return zero_div(vm, op == B_MOD ? "float modulo by zero" : "float floor division by zero");
+      double fl, mod;
+      float_divmod(x, y, &fl, &mod);
+      return val_float(op == B_MOD ? mod : fl);
     }
     case B_POW:
       if (x == 0 && y < 0) return zero_div(vm, "0.0 cannot be raised to a negative power");
-      return val_float(pow(x, y));
+    {
+      double r = pow(x, y);
+      if (isinf(r) && !isinf(x) && !isinf(y)) return vm_raise(vm, EXC_OverflowError, "%s", "Numerical result out of range");
+      return val_float(r);
+    }
     default:
       return VAL_ERR;
   }
@@ -774,6 +793,13 @@ static Value builtin_binop(VM *vm, BinOp op, Value a, Value b, bool *handled) {
     }
   }
   if (op == B_MOD && val_is_str(a)) return str_percent(vm, as_str(a), b);
+  if (op == B_MOD && val_is_bytes_like(a)) {
+    Value fn = vm_lazy_name(vm, "__bytes_mod__");
+    if (val_is_err(fn)) return fn;
+    Value args[2] = {a, b};
+    Value r = vm_call(vm, fn, args, 2, NULL, NULL, 0);
+    return r;
+  }
   if (op == B_BITOR && a.tag == V_OBJ && b.tag == V_OBJ && a.u.o->kind == K_DICT && b.u.o->kind == K_DICT) {
     Value out = dict_new();
     if (dict_update_from(vm, as_dict(out), a) < 0 || dict_update_from(vm, as_dict(out), b) < 0) {
@@ -808,7 +834,8 @@ static bool user_binop(VM *vm, BinOp op, Value a, Value b, bool inplace, Value *
   r = call_special(vm, a, vm->binop_names[op], &b, 1, &found);
   if (found && (val_is_err(r) || r.tag != V_OBJ || r.u.o != vm->not_implemented.u.o)) return *out = r, true;
   if (found) val_decref(r);
-  r = call_special(vm, b, vm->rbinop_names[op], &a, 1, &found);
+  found = false;
+  r = class_of(vm, a) == class_of(vm, b) ? VAL_ERR : call_special(vm, b, vm->rbinop_names[op], &a, 1, &found);
   if (found && (val_is_err(r) || r.tag != V_OBJ || r.u.o != vm->not_implemented.u.o)) return *out = r, true;
   if (found) val_decref(r);
   return false;
@@ -828,8 +855,7 @@ Value val_binop(VM *vm, BinOp op, Value a, Value b, bool inplace) {
     List *x = as_list(a);
     size_t cnt = x->n;
     if (b.u.i <= 0) {
-      for (size_t i = 0; i < cnt; i++) val_decref(x->items[i]);
-      x->n = 0;
+      list_clear(x);
     } else {
       if (cnt && b.u.i > 1) {
         if ((uint64_t)b.u.i > SIZE_MAX / sizeof(Value) / cnt / 2 || !mem_check(vm, cnt * (size_t)b.u.i * sizeof(Value))) {
@@ -862,7 +888,8 @@ Value val_binop(VM *vm, BinOp op, Value a, Value b, bool inplace) {
   r = call_special(vm, a, vm->binop_names[op], &b, 1, &found);
   if (found && (val_is_err(r) || r.tag != V_OBJ || r.u.o != vm->not_implemented.u.o)) return r;
   if (found) val_decref(r);
-  r = call_special(vm, b, vm->rbinop_names[op], &a, 1, &found);
+  found = false;
+  r = class_of(vm, a) == class_of(vm, b) ? VAL_ERR : call_special(vm, b, vm->rbinop_names[op], &a, 1, &found);
   if (found && (val_is_err(r) || r.tag != V_OBJ || r.u.o != vm->not_implemented.u.o)) return r;
   if (found) val_decref(r);
   if (op == B_BITOR && (val_is_obj(a, K_CLASS) || a.tag == V_NONE) && (val_is_obj(b, K_CLASS) || b.tag == V_NONE) &&

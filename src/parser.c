@@ -198,7 +198,24 @@ bool tok_starts_expr(TokKind k) {
   }
 }
 
-static const char *name_text(Parser *p, const Token *t) { return arena_strndup(p->arena, t->start, t->len); }
+static const char *name_text(Parser *p, const Token *t) { return parser_ident(p, t); }
+
+const char *parser_ident(Parser *p, const Token *t) {
+  const char *s = t->start;
+  size_t n = t->len;
+  const char *cls = p->class_name;
+  while (cls && *cls == '_') cls++;
+  if (!cls || !*cls || n < 3 || s[0] != '_' || s[1] != '_' || (s[n - 1] == '_' && s[n - 2] == '_')) {
+    return arena_strndup(p->arena, s, n);
+  }
+  size_t c = strlen(cls);
+  char *out = arena_alloc(p->arena, c + n + 2);
+  out[0] = '_';
+  memcpy(out + 1, cls, c);
+  memcpy(out + 1 + c, s, n);
+  out[1 + c + n] = '\0';
+  return out;
+}
 
 static const Token *expect_name(Parser *p) { return expect(p, TK_NAME, "invalid syntax"); }
 
@@ -458,9 +475,12 @@ static Node *parse_expr_stmt(Parser *p) {
 static Node *parse_simple_stmt(Parser *p) {
   switch (tok(p)->kind) {
     case KW_PASS: return parse_simple_keyword(p, S_PASS);
-    case KW_BREAK: return parse_simple_keyword(p, S_BREAK);
-    case KW_CONTINUE: return parse_simple_keyword(p, S_CONTINUE);
-    case KW_RETURN: return parse_return(p);
+    case KW_BREAK: case KW_CONTINUE: case KW_RETURN:
+      if (tok(p)->kind == KW_RETURN ? p->in_star : p->in_star_loop) {
+        fail_at_token(p, tok(p), "'break', 'continue' and 'return' cannot appear in an except* block");
+      }
+      if (tok(p)->kind == KW_RETURN) return parse_return(p);
+      return parse_simple_keyword(p, tok(p)->kind == KW_BREAK ? S_BREAK : S_CONTINUE);
     case KW_RAISE: return parse_raise(p);
     case KW_GLOBAL: case KW_NONLOCAL: return parse_scope_decl(p);
     case KW_DEL: return parse_del(p);
@@ -508,13 +528,26 @@ static Node *parse_while(Parser *p) {
   const Token *t = advance(p);
   Node *n = node_new(p, S_WHILE, t->line, t->col);
   n->u.while_.test = parse_named_expr(p);
+  bool star_loop = p->in_star_loop;
+  p->in_star_loop = false;
   n->u.while_.body = parse_colon_block(p);
+  p->in_star_loop = star_loop;
   n->u.while_.orelse = parse_optional_else(p);
   return n;
 }
 
 /* for_stmt: 'for' star_targets 'in' star_expressions ':' block ['else' ':' block] */
+static Node *parse_for_loop(Parser *p, const Token *start, bool is_async);
+
 static Node *parse_for(Parser *p, const Token *start, bool is_async) {
+  bool star_loop = p->in_star_loop;
+  p->in_star_loop = false;
+  Node *n = parse_for_loop(p, start, is_async);
+  p->in_star_loop = star_loop;
+  return n;
+}
+
+static Node *parse_for_loop(Parser *p, const Token *start, bool is_async) {
   Node *n = node_new(p, S_FOR, start->line, start->col);
   advance(p);
   n->u.for_.is_async = is_async;
@@ -526,6 +559,110 @@ static Node *parse_for(Parser *p, const Token *start, bool is_async) {
   return n;
 }
 
+/* ---- except* ----
+ * `except*` is rewritten into ordinary statements around lib/_exceptiongroup.cpi's Star:
+ *
+ *   except BaseException as .excN:
+ *       .stN = __except_star__(.excN)
+ *       .mN = .stN.match(T)                       # per clause
+ *       if .mN:
+ *           try:
+ *               try: raise .mN                   # so that a bare `raise` re-raises the matched part
+ *               except BaseException as name: body
+ *           except BaseException as .rN:
+ *               .stN.raised(.rN)
+ *       .stN.finish()
+ * The names start with a dot, so no program can clash with them. */
+static Node *mk_name(Parser *p, const Node *at, const char *id) {
+  Node *n = node_new(p, E_NAME, at->line, at->col);
+  n->u.name = id;
+  return n;
+}
+
+static Node *mk_method_call(Parser *p, const Node *at, const char *object, const char *method, Node *arg) {
+  Node *func = node_new(p, E_ATTR, at->line, at->col);
+  func->u.attr.value = mk_name(p, at, object);
+  func->u.attr.attr = method;
+  Node *call = node_new(p, E_CALL, at->line, at->col);
+  call->u.call.func = method ? func : mk_name(p, at, object);
+  if (arg) call->u.call.args = single(p, arg);
+  return call;
+}
+
+static Node *mk_assign(Parser *p, const Node *at, const char *name, Node *value) {
+  Node *n = node_new(p, S_ASSIGN, at->line, at->col);
+  n->u.assign.targets = single(p, mk_name(p, at, name));
+  n->u.assign.value = value;
+  return n;
+}
+
+static Node *mk_expr(Parser *p, const Node *at, Node *value) {
+  Node *n = node_new(p, S_EXPR, at->line, at->col);
+  n->u.child = value;
+  return n;
+}
+
+/* try: <body>  except BaseException as name: <handler> */
+static Node *mk_try(Parser *p, const Node *at, NodeList body, const char *name, NodeList handler) {
+  Node *n = node_new(p, S_TRY, at->line, at->col);
+  ExceptHandler *h = arena_alloc(p->arena, sizeof *h);
+  memset(h, 0, sizeof *h);
+  h->type = mk_name(p, at, "BaseException");
+  h->name = name;
+  h->body = handler;
+  h->line = at->line;
+  h->col = at->col;
+  n->u.try_.body = body;
+  n->u.try_.handlers = h;
+  n->u.try_.nhandlers = 1;
+  return n;
+}
+
+static const char *hidden_name(Parser *p, const char *stem, int id) {
+  char buf[32];
+  int len = snprintf(buf, sizeof buf, ".%s%d", stem, id);
+  return arena_strndup(p->arena, buf, (size_t)len);
+}
+
+static void parse_except_star(Parser *p, Node *n) {
+  int id = p->star_tries++;
+  const char *exc = hidden_name(p, "exc", id), *st = hidden_name(p, "st", id), *m = hidden_name(p, "m", id),
+             *r = hidden_name(p, "r", id);
+  Vec out;
+  memset(&out, 0, sizeof out);
+  Node *first = mk_assign(p, n, st, mk_method_call(p, n, "__except_star__", NULL, mk_name(p, n, exc)));
+  vec_push(p->arena, &out, &first, sizeof first);
+  while (tok(p)->kind == KW_EXCEPT) {
+    const Token *et = advance(p);
+    if (!parser_accept(p, TK_STAR)) parser_fail(p, "SyntaxError", et->line, et->col, "cannot have both 'except' and 'except*' on the same 'try'");
+    if (tok(p)->kind == TK_COLON) fail_at_token(p, tok(p), "expected one or more exception types");
+    Node *at = node_new(p, S_PASS, et->line, et->col);
+    Node *type = parse_expr(p);
+    const char *name = parse_optional_as(p);
+    bool outer = p->in_star, outer_loop = p->in_star_loop;
+    p->in_star = p->in_star_loop = true;
+    NodeList body = parse_colon_block(p);
+    p->in_star = outer;
+    p->in_star_loop = outer_loop;
+    Node *match = mk_assign(p, at, m, mk_method_call(p, at, st, "match", type));
+    Node *again = node_new(p, S_RAISE, et->line, et->col);
+    again->u.raise.exc = mk_name(p, at, m);
+    Node *inner = mk_try(p, at, single(p, again), name ? name : hidden_name(p, "e", id), body);
+    Node *note = mk_expr(p, at, mk_method_call(p, at, st, "raised", mk_name(p, at, r)));
+    Node *guard = mk_try(p, at, single(p, inner), r, single(p, note));
+    Node *when = node_new(p, S_IF, et->line, et->col);
+    when->u.if_.test = mk_name(p, at, m);
+    when->u.if_.body = single(p, guard);
+    vec_push(p->arena, &out, &match, sizeof match);
+    vec_push(p->arena, &out, &when, sizeof when);
+  }
+  Node *finish = mk_expr(p, n, mk_method_call(p, n, st, "finish", NULL));
+  vec_push(p->arena, &out, &finish, sizeof finish);
+  Node *catch_all = mk_try(p, n, n->u.try_.body, exc, vec_nodes(&out));
+  n->u.try_.handlers = catch_all->u.try_.handlers;
+  n->u.try_.nhandlers = 1;
+}
+
 /* try_stmt: 'try' ':' block (except_clause+ ['else' ':' block] ['finally' ':' block] | 'finally' ':' block) */
 static Node *parse_try(Parser *p) {
   const Token *t = advance(p);
@@ -533,8 +670,11 @@ static Node *parse_try(Parser *p) {
   n->u.try_.body = parse_colon_block(p);
   Vec handlers;
   memset(&handlers, 0, sizeof handlers);
-  while (tok(p)->kind == KW_EXCEPT) {
+  bool star = tok(p)->kind == KW_EXCEPT && p->toks[p->pos + 1].kind == TK_STAR;
+  if (star) parse_except_star(p, n);
+  while (!star && tok(p)->kind == KW_EXCEPT) {
     const Token *et = advance(p);
+    if (tok(p)->kind == TK_STAR) parser_fail(p, "SyntaxError", et->line, et->col, "cannot have both 'except' and 'except*' on the same 'try'");
     ExceptHandler h;
     memset(&h, 0, sizeof h);
     h.line = et->line;
@@ -546,12 +686,14 @@ static Node *parse_try(Parser *p) {
     h.body = parse_colon_block(p);
     vec_push(p->arena, &handlers, &h, sizeof h);
   }
-  n->u.try_.handlers = handlers.data;
-  n->u.try_.nhandlers = handlers.n;
-  if (handlers.n > 0) n->u.try_.orelse = parse_optional_else(p);
+  if (!star) {
+    n->u.try_.handlers = handlers.data;
+    n->u.try_.nhandlers = handlers.n;
+  }
+  if (n->u.try_.nhandlers > 0) n->u.try_.orelse = parse_optional_else(p);
   if (parser_accept(p, KW_FINALLY)) {
     n->u.try_.finalbody = parse_colon_block(p);
-  } else if (handlers.n == 0) {
+  } else if (n->u.try_.nhandlers == 0) {
     fail_at_token(p, tok(p), "expected 'except' or 'finally' block");
   }
   return n;
@@ -612,12 +754,18 @@ static Node *parse_funcdef(Parser *p, const Token *start, bool is_async, NodeLis
   advance(p);
   n->u.funcdef.is_async = is_async;
   n->u.funcdef.decorators = decorators;
-  n->u.funcdef.name = name_text(p, expect_name(p));
+  const Token *named = expect_name(p);
+  n->u.funcdef.name = name_text(p, named);
+  n->u.funcdef.display = arena_strndup(p->arena, named->start, named->len);
   expect(p, TK_LPAR, "expected '('");
   parse_params(p, &n->u.funcdef.params, false);
   expect(p, TK_RPAR, "invalid syntax");
   if (parser_accept(p, TK_ARROW)) n->u.funcdef.returns = parse_expr(p);
+  bool star = p->in_star, star_loop = p->in_star_loop;
+  p->in_star = p->in_star_loop = false;
   n->u.funcdef.body = parse_colon_block(p);
+  p->in_star = star;
+  p->in_star_loop = star_loop;
   return n;
 }
 
@@ -626,11 +774,16 @@ static Node *parse_classdef(Parser *p, NodeList decorators) {
   const Token *t = advance(p);
   Node *n = node_new(p, S_CLASSDEF, t->line, t->col);
   n->u.classdef.decorators = decorators;
-  n->u.classdef.name = name_text(p, expect_name(p));
+  const Token *named = expect_name(p);
+  n->u.classdef.name = name_text(p, named);
+  n->u.classdef.display = arena_strndup(p->arena, named->start, named->len);
   if (parser_accept(p, TK_LPAR)) {
     parse_call_args(p, &n->u.classdef.bases, &n->u.classdef.keywords, &n->u.classdef.nkeywords);
   }
+  const char *outer = p->class_name;
+  p->class_name = n->u.classdef.name;
   n->u.classdef.body = parse_colon_block(p);
+  p->class_name = outer;
   return n;
 }
 
@@ -750,7 +903,8 @@ bool parse_module(Arena *arena, const char *src, Module *out, ParseError *err) {
 }
 
 /* Parses `text` (a lexer-joined expression, newlines are whitespace) with its first character at line:col. */
-static Node *parse_text_expression(Arena *arena, const char *text, int line, int col, int depth, ParseError *err) {
+static Node *parse_text_expression(Arena *arena, const char *text, int line, int col, int depth, const char *class_name,
+                                   ParseError *err) {
   TokenVec tv;
   memset(&tv, 0, sizeof tv);
   lex_source(arena, text, line, col, true, &tv);
@@ -759,6 +913,7 @@ static Node *parse_text_expression(Arena *arena, const char *text, int line, int
   p.arena = arena;
   p.toks = tv.v;
   p.depth = depth;
+  p.class_name = class_name;
   p.err = err;
   Node *n = run_expression(&p);
   tokenvec_free(&tv);
@@ -772,14 +927,14 @@ Node *parse_expression(Arena *arena, const char *src, ParseError *err) {
     fail_utf8(src, bad, err);
     return NULL;
   }
-  return parse_text_expression(arena, src, 1, 0, 0, err);
+  return parse_text_expression(arena, src, 1, 0, 0, NULL, err);
 }
 
 /* Parses an expression embedded in the text of the enclosing source (an f-string field). */
 Node *parse_expr_source(Parser *parent, const char *text, size_t len, int line, int col) {
   char *src = arena_strndup(parent->arena, text, len);
   ParseError err;
-  Node *n = parse_text_expression(parent->arena, src, line, col, parent->depth, &err);
+  Node *n = parse_text_expression(parent->arena, src, line, col, parent->depth, parent->class_name, &err);
   if (!n) parser_fail(parent, err.kind, err.line, err.col, "%s", err.message);
   return n;
 }

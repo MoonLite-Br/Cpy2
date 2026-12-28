@@ -8,7 +8,6 @@
 #include "types.h"
 #include "thread.h"
 #include "vm_internal.h"
-#include "stdlib_data.h"
 
 /* ---- helpers shared with native modules ---- */
 
@@ -101,6 +100,7 @@ static const NativeModule native_modules[] = {
     {"_zlib", mod_zlib_init},
     {"_weakref", mod_weakref_init},
     {"_thread", mod_thread_init},
+    {"_ssl", mod_ssl_init},
     {"_signal", mod_signal_init},
     {"_select", mod_select_init},
     {"_pwd", mod_pwd_init},
@@ -205,54 +205,6 @@ static Value find_source(VM *vm, const char *full, const char *leaf, Value dirs)
   return VAL_ERR;
 }
 
-/* Load a stdlib module compiled into the binary (tools/gen_stdlib.py). */
-static Value find_embedded(VM *vm, const char *full) {
-  const StdlibModule *em = cpy2_stdlib_find(full);
-  if (!em) return VAL_ERR;
-  char vpath[256];
-  snprintf(vpath, sizeof vpath, "<stdlib:%s>", full);
-  Arena *arena = arena_new();
-  Module mod;
-  ParseError perr;
-  if (!parse_module(arena, em->src, &mod, &perr)) {
-    Value r = vm_raise(vm, EXC_SyntaxError, "%s (%s, line %d)", perr.message, vpath, perr.line);
-    arena_free(arena);
-    return r;
-  }
-  CompileError cerr;
-  Value code = compile_module(vm, &mod, vpath, &cerr);
-  arena_free(arena);
-  if (val_is_err(code)) return vm_raise(vm, EXC_SyntaxError, "%s (%s, line %d)", cerr.message, vpath, cerr.line);
-
-  Value m = new_module(full);
-  Dict *d = ((ModuleObj *)m.u.o)->dict;
-  mod_set(vm, m, "__name__", str_from_cstr(full));
-  mod_set(vm, m, "__file__", str_from_cstr(vpath));
-  if (cpy2_stdlib_is_package(full)) {
-    mod_set(vm, m, "__package__", str_from_cstr(full));
-    Value pth = list_new(1);
-    list_append(as_list(pth), str_from_cstr("<stdlib>"));
-    mod_set(vm, m, "__path__", pth);
-  } else {
-    const char *dot = strrchr(full, '.');
-    Value pkg = dot ? str_new(full, (size_t)(dot - full)) : str_from_cstr("");
-    mod_set(vm, m, "__package__", pkg);
-  }
-  Value key = str_from_cstr(full);
-  dict_set_str(vm->modules, as_str(key), m);
-  Value r = vm_run_code(vm, as_code(code), d, d);
-  val_decref(code);
-  if (val_is_err(r)) {
-    dict_del(vm, vm->modules, key);
-    val_decref(key);
-    val_decref(m);
-    return VAL_ERR;
-  }
-  val_decref(r);
-  val_decref(key);
-  return m;
-}
-
 /* Imports exactly the module `full` (parent already imported); returns a new reference. */
 static Value load_one(VM *vm, const char *full, Value parent) {
   Value key = str_from_cstr(full);
@@ -272,9 +224,7 @@ static Value load_one(VM *vm, const char *full, Value parent) {
       dict_set_str(vm->modules, as_str(k2), m);
       val_decref(k2);
     } else {
-      m = find_embedded(vm, full);
-      if (val_is_err(m) && val_is_err(vm->exc))
-        m = find_source(vm, full, leaf, vm->path_list);
+      m = find_source(vm, full, leaf, vm->path_list);
     }
   } else {
     Value path = get_cstr(((ModuleObj *)parent.u.o)->dict, "__path__");
@@ -285,9 +235,7 @@ static Value load_one(VM *vm, const char *full, Value parent) {
       snprintf(extra, sizeof extra, "; '%s' is not a package", pname);
       return module_not_found(vm, full, extra);
     }
-    m = find_embedded(vm, full);
-    if (val_is_err(m) && val_is_err(vm->exc))
-      m = find_source(vm, full, leaf, path);
+    m = find_source(vm, full, leaf, path);
   }
   if (val_is_err(m)) {
     if (!val_is_err(vm->exc)) return VAL_ERR;
@@ -420,7 +368,7 @@ Value import_from(VM *vm, Value mod, Str *name) {
     Value v = dict_get_str(((ModuleObj *)mod.u.o)->dict, name);
     if (!val_is_err(v)) return val_incref(v);
     Value hook = dict_get_cstr(((ModuleObj *)mod.u.o)->dict, "__getattr__");  /* PEP 562 */
-    if (val_is_obj(hook, K_FUNC)) {
+    if (!val_is_err(hook)) {
       Value r = vm_call1(vm, hook, val_obj(name));
       if (!val_is_err(r)) return r;
       if (!val_isinstance(vm, vm->exc, vm->exc_class[EXC_AttributeError])) return VAL_ERR;

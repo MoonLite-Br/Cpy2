@@ -9,7 +9,7 @@ static bool is_word(const Token *t, const char *word) {
   return t->kind == TK_NAME && t->len == n && memcmp(t->start, word, n) == 0;
 }
 
-static const char *name_text(Parser *p, const Token *t) { return arena_strndup(p->arena, t->start, t->len); }
+static const char *name_text(Parser *p, const Token *t) { return parser_ident(p, t); }
 
 /* The wildcard `_` binds nothing: it is a NULL name. */
 static const char *bind_name(Parser *p, const Token *t) { return is_word(t, "_") ? NULL : name_text(p, t); }

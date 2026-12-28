@@ -60,4 +60,6 @@ typedef enum Opcode {
 #define INSTR_ARG(i) ((i) >> 8)
 #define OPARG_MAX 0xffffffu
 
+#define DICT_UPDATE_UNIQUE 0x100u  /* OP_DICT_UPDATE argument flag: the ** of a call */
+
 #endif

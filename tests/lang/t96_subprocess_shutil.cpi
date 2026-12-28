@@ -12,7 +12,7 @@ except subprocess.TimeoutExpired as e: print(e)
 with tempfile.TemporaryDirectory() as d:
     os.makedirs(d + '/a/b'); open(d + '/a/b/f', 'w').write('x')
     shutil.copytree(d + '/a', d + '/c'); print(sorted(os.listdir(d)), open(d + '/c/b/f').read())
-    shutil.move(d + '/c', d + '/m'); shutil.rmtree(d + '/a'); print(sorted(os.listdir(d)), shutil.which('sh'))
+    shutil.move(d + '/c', d + '/m'); shutil.rmtree(d + '/a'); print(sorted(os.listdir(d)), os.path.basename(shutil.which('sh')))
 print(os.path.exists(d))
 with tempfile.NamedTemporaryFile('w+', suffix='.txt') as f:
     f.write('hello'); f.flush(); print(f.name.endswith('.txt'), open(f.name).read())

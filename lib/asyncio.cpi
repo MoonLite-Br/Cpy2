@@ -43,6 +43,7 @@ class _Handle:
 
 class EventLoop:
     def __init__(self):
+        self._tasks = {}
         self._ready = deque()
         self._timers = []
         self._seq = 0
@@ -204,6 +205,9 @@ class Future:
 
 
 class Task(Future):
+    def _forget(self, _):
+        self._loop._tasks.pop(self, None)
+
     def __init__(self, coro, name=None, loop=None):
         if not iscoroutine(coro):
             raise TypeError("a coroutine was expected, got " + repr(coro))
@@ -212,6 +216,9 @@ class Task(Future):
         self._name = name
         self._waiter = None
         self._must_cancel = False
+        # every unfinished task, wherever it waits (a timer, a future, the ready queue)
+        self._loop._tasks[self] = None
+        self.add_done_callback(self._forget)
         self._loop.call_soon(self._step)
 
     def get_name(self):
@@ -542,21 +549,17 @@ def run(main):
     _loop = loop
     try:
         task = Task(main)
-        result = loop.run_until_complete(task)
-        pending = [t for t in _all_tasks(loop) if not t.done()]
-        for t in pending:
-            t.cancel()
-        if pending:
-            loop.run_until_complete(gather(*pending, return_exceptions=True))
-        return result
+        try:
+            return loop.run_until_complete(task)
+        finally:  # also after an error or Ctrl+C: every task left gets to run its cleanup
+            pending = _all_tasks(loop)
+            for t in pending:
+                t.cancel()
+            if pending:
+                loop.run_until_complete(gather(*pending, return_exceptions=True))
     finally:
         _loop = previous
 
 
 def _all_tasks(loop):
-    tasks = []
-    for h in loop._ready:
-        owner = getattr(h._callback, "__self__", None)
-        if isinstance(owner, Task):
-            tasks.append(owner)
-    return tasks
+    return [t for t in list(loop._tasks) if not t.done()]

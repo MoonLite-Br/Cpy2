@@ -1,4 +1,5 @@
 /* builtins.c - native helpers and the built-in functions. */
+#include <errno.h>
 #include <ctype.h>
 #include <math.h>
 #include <stdlib.h>
@@ -41,6 +42,13 @@ Value native_method(VM *vm, Class *cls, const char *name, NativeFn fn) {
   return VAL_NONE;
 }
 
+bool only_self(VM *vm, const CallArgs *a, const char *name) {
+  if (a->npos == 1 && !a->nkw) return true;
+  if (a->nkw) vm_raise(vm, EXC_TypeError, "%s() takes no keyword arguments", name);
+  else vm_raise(vm, EXC_TypeError, "%s() takes no arguments (%zu given)", name, a->npos ? a->npos - 1 : 0);
+  return false;
+}
+
 int args_count(VM *vm, const CallArgs *a, const char *fname, size_t min, size_t max) {
   if (a->npos >= min && a->npos <= max) return 0;
   if (min == max) {
@@ -68,7 +76,7 @@ Value args_get(const CallArgs *a, size_t i, const char *name) {
 }
 
 /* Rejects keyword arguments other than the listed names. */
-static int check_kw(VM *vm, const CallArgs *a, const char *fname, const char *const *allowed, size_t nallowed) {
+int check_kw(VM *vm, const CallArgs *a, const char *fname, const char *const *allowed, size_t nallowed) {
   for (size_t k = 0; k < a->nkw; k++) {
     bool ok = false;
     for (size_t i = 0; i < nallowed; i++) {
@@ -80,6 +88,11 @@ static int check_kw(VM *vm, const CallArgs *a, const char *fname, const char *co
     }
   }
   return 0;
+}
+
+int method_args(VM *vm, const CallArgs *a, const char *name, size_t max, const char *const *kw, size_t nkw) {
+  if (args_count(vm, a, name, 1, max + 1) < 0) return -1;
+  return check_kw(vm, a, name, kw, nkw);
 }
 
 /* ---- print and input ---- */
@@ -209,9 +222,24 @@ static Value b_input(VM *vm, const CallArgs *a) {
   fflush(stdout);
   char *line = NULL;
   size_t cap = 0;
-  thread_allow_begin(vm);
-  ssize_t n = getline(&line, &cap, stdin);
-  thread_allow_end(vm);
+  ssize_t n;
+  for (;;) {
+    thread_allow_begin(vm);
+    errno = 0;
+    n = getline(&line, &cap, stdin);
+    int err = errno;
+    thread_allow_end(vm);
+    if (n >= 0 || err != EINTR) break;
+    clearerr(stdin);
+    if (signal_pending_flag && signal_dispatch(vm) < 0) {
+      free(line);
+      return VAL_ERR;
+    }
+  }
+  if (signal_pending_flag && signal_dispatch(vm) < 0) {  /* a signal can also cut a line short */
+    free(line);
+    return VAL_ERR;
+  }
   if (n < 0) {
     free(line);
     return vm_raise(vm, EXC_EOFError, "EOF when reading a line");
@@ -338,7 +366,7 @@ static Value b_pow(VM *vm, const CallArgs *a) {
     return r;
   }
   if (val_is_obj(b, K_BIGINT) || val_is_obj(e, K_BIGINT) || val_is_obj(m, K_BIGINT) || m.u.i == INT64_MIN) return big_powmod(vm, b, e, m);
-  i128 mod = m.u.i, result = 1, base = b.u.i % mod;
+  i128 mod = m.u.i, result = 1 % mod, base = b.u.i % mod;
   if (base < 0) base += mod < 0 ? -mod : mod;
   int64_t exp = e.u.i;
   while (exp > 0) {
@@ -429,8 +457,12 @@ static Value b_sum(VM *vm, const CallArgs *a) {
       fsum = acc.u.d;
       comp = 0.0;
     }
-    if (fmode && (x.tag == V_FLOAT || x.tag == V_INT)) {
-      double d = x.tag == V_FLOAT ? x.u.d : (double)x.u.i;
+    if (fmode && x.tag == V_INT) {
+      fsum += (double)x.u.i;  /* CPython compensates floats only */
+      continue;
+    }
+    if (fmode && x.tag == V_FLOAT) {
+      double d = x.u.d;
       double t = fsum + d;
       if (isfinite(t)) comp += fabs(fsum) >= fabs(d) ? (fsum - t) + d : (d - t) + fsum;
       fsum = t;
@@ -694,6 +726,12 @@ static int isinstance_of(VM *vm, Value x, Value cls) {
       if (r != 0) return r;
     }
     return 0;
+  }
+  if (val_is_obj(cls, K_CLASS) && (Class *)cls.u.o == vm->range_class && val_is_obj(x, K_INSTANCE)) {
+    /* the Cpy2 class that stands in for range() beyond 64 bits */
+    const Class *k = ((const Instance *)x.u.o)->cls;
+    Value module = dict_get_cstr(k->dict, "__module__");
+    if (val_is_str(module) && strcmp(as_str(module)->data, "_bigrange") == 0) return 1;
   }
   bool handled;
   int r = meta_check(vm, cls, "__instancecheck__", x, &handled);

@@ -1,0 +1,42 @@
+class E(Exception):
+    def __init__(s, code): s.code = code
+print(E(7).args, str(E(7)), repr(E(7)))
+class S:
+    def __getitem__(s, i):
+        if i > 2: raise IndexError
+        return i
+for x in S(): print(x)
+print(list(S()), 1 in S(), tuple(S()))
+[z := i for i in range(3)]
+print(z)
+def h():
+    [w := i for i in range(4)]
+    return w
+print(h())
+def f(a): return a
+try: f(**{"a": 1}, **{"a": 2})
+except TypeError as e: print("TypeError")
+try: f(a=1, **{"a": 2})
+except TypeError as e: print("TypeError")
+def g():
+    next(iter([]))
+    yield
+try: list(g())
+except RuntimeError as e: print(e, type(e.__cause__).__name__)
+for make, add in [(lambda: {"a": 1}, lambda d: d.__setitem__(len(d), 1)), (lambda: {1, 2}, lambda s: s.add(len(s) + 5))]:
+    d = make()
+    try:
+        for k in d:
+            if len(d) < 9: add(d)
+    except RuntimeError as e: print(e)
+d = {1: 1, 2: 2}
+for k in d: d[k] += 1
+print(d)
+import asyncio
+async def main():
+    async def f():
+        try: await asyncio.sleep(1)
+        finally: print("cleanup")
+    asyncio.create_task(f())
+    await asyncio.sleep(0)
+asyncio.run(main())

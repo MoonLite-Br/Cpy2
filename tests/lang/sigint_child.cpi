@@ -1,0 +1,87 @@
+# usage: child.cpi CASE  -- blocks in the named way; run.sh sends it SIGINT
+import sys, os, time, threading, subprocess, socket, select, signal
+
+case = sys.argv[1]
+
+
+def block():
+    if case == 'loop':
+        while True:
+            pass
+    elif case == 'sleep':
+        time.sleep(30)
+    elif case == 'input':
+        input()
+    elif case == 'readline':
+        sys.stdin.readline()
+    elif case == 'pipe':
+        r, w = os.pipe()
+        os.read(r, 1)
+    elif case == 'fileobj':
+        r, w = os.pipe()
+        open(r).read()
+    elif case == 'accept':
+        s = socket.socket()
+        s.bind(('127.0.0.1', 0))
+        s.listen(1)
+        s.accept()
+    elif case == 'select':
+        r, w = os.pipe()
+        select.select([r], [], [])
+    elif case == 'lock':
+        lock = threading.Lock()
+        lock.acquire()
+        lock.acquire()
+    elif case == 'join':
+        t = threading.Thread(target=time.sleep, args=(30,), daemon=True)
+        t.start()
+        t.join()
+    elif case == 'wait':
+        p = subprocess.Popen(['sleep', '30'])
+        try:
+            p.wait()
+        finally:
+            p.kill()
+    elif case == 'cloop':
+        sum(range(10 ** 12))
+    elif case == 'thread':
+        threading.Thread(target=time.sleep, args=(30,), daemon=True).start()
+        while True:
+            time.sleep(0.01)
+
+
+if case == 'asyncio':
+    import asyncio
+
+    async def main():
+        try:
+            print('ready', flush=True)
+            await asyncio.sleep(30)
+        finally:
+            print('cleanup')
+
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        print('caught')
+elif case == 'uncaught':
+    try:
+        print('ready', flush=True)
+        time.sleep(30)
+    finally:
+        print('cleanup', flush=True)
+elif case == 'own-handler':
+    signal.signal(signal.SIGINT, lambda n, f: print('mine', flush=True))
+    print('ready', flush=True)
+    time.sleep(0.6)
+    print('finished')
+else:
+    print(signal.getsignal(signal.SIGINT) is signal.default_int_handler, end=' ')
+    try:
+        try:
+            print('ready', flush=True)
+            block()
+        finally:
+            print('finally', end=' ')
+    except KeyboardInterrupt:
+        print('caught')

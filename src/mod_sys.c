@@ -58,6 +58,21 @@ static Value sys_setrecursionlimit(VM *vm, const CallArgs *a) {
   return VAL_NONE;
 }
 
+/* sys.version_info, hexversion and implementation are built by lib/_sysinfo.cpi on first use (PEP 562). */
+static Value sys_lazy(VM *vm, const CallArgs *a) {
+  if (args_count(vm, a, "__getattr__", 1, 1) < 0) return VAL_ERR;
+  Value name = a->pos[0];
+  if (val_is_str(name) && (strcmp(as_str(name)->data, "version_info") == 0 || strcmp(as_str(name)->data, "hexversion") == 0 ||
+                           strcmp(as_str(name)->data, "implementation") == 0)) {
+    Value mod = import_name(vm, "_sysinfo", 0, VAL_NONE, NULL);
+    if (val_is_err(mod)) return VAL_ERR;
+    Value v = val_getattr(vm, mod, as_str(name));
+    val_decref(mod);
+    return v;
+  }
+  return vm_raise(vm, EXC_AttributeError, "module 'sys' has no attribute '%s'", val_is_str(name) ? as_str(name)->data : "?");
+}
+
 Value mod_sys_init(VM *vm) {
   Value m = mod_create(vm, "sys");
   mod_set(vm, m, "argv", val_incref(vm->argv_list));
@@ -74,6 +89,7 @@ Value mod_sys_init(VM *vm) {
   }
   mod_set(vm, m, "maxsize", val_int(INT64_MAX));
   mod_set(vm, m, "byteorder", str_from_cstr("little"));
+  mod_def(vm, m, "__getattr__", sys_lazy);
   mod_def(vm, m, "exc_info", sys_exc_info);
   mod_def(vm, m, "_callstack", sys_callstack);
   mod_def(vm, m, "getrecursionlimit", sys_getrecursionlimit);

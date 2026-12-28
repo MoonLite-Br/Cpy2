@@ -1,0 +1,15 @@
+['first note', 'second']
+0x0.0p+0
+-0x0.0p+0
+0x1.0000000000000p+0
+0x1.c000000000000p+1
+-0x1.999999999999ap-4
+0x1.7e43c8800759cp+996
+0x0.0000000000001p-1022
+0x1.0000000000000p-1022
+0x0.012688b70e62bp-1022
+inf
+True False True
+b'a       bb      \nc       ' b'a   b' bytearray(b'  ')
+through the pipe
+b'xy'

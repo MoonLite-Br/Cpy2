@@ -297,6 +297,12 @@ static void print_exc(VM *vm, FILE *out, bool color, Value exc, int depth) {
   if (mlen > TB_MESSAGE_MAX) fprintf(out, "%s%.*s... [%zu more characters]%s\n", color ? "\x1b[1;31m" : "", TB_MESSAGE_MAX, msg, mlen - TB_MESSAGE_MAX, color ? "\x1b[0m" : "");
   else fprintf(out, "%s%s%s\n", color ? "\x1b[1;31m" : "", msg, color ? "\x1b[0m" : "");
   free(msg);
+  if (val_is_obj(exc, K_INSTANCE) && ((Instance *)exc.u.o)->dict) {
+    Value notes = dict_get_cstr(((Instance *)exc.u.o)->dict, "__notes__");
+    for (size_t i = 0; val_is_obj(notes, K_LIST) && i < as_list(notes)->n; i++) {
+      if (val_is_str(as_list(notes)->items[i])) fprintf(out, "%s\n", as_str(as_list(notes)->items[i])->data);
+    }
+  }
   val_decref(keep);
 }
 

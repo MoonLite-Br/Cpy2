@@ -120,8 +120,11 @@ static Value open_impl(VM *vm, const CallArgs *a) {
     argv[i] = a->kwv[k];
   }
   if (val_is_err(argv[0])) return vm_raise(vm, EXC_TypeError, "open() missing required argument 'file' (pos 1)%s", "");
-  Str *path = arg_str(vm, argv[0], "open() argument 'file'");
-  if (!path) return VAL_ERR;
+  bool by_fd = argv[0].tag == V_INT;
+  char fdname[24] = "";
+  if (by_fd) snprintf(fdname, sizeof fdname, "%lld", (long long)argv[0].u.i);
+  Str *path = by_fd ? NULL : arg_str(vm, argv[0], "open() argument 'file'");
+  if (!by_fd && !path) return VAL_ERR;
   const char *mode = "r";
   if (!val_is_err(argv[1])) {
     Str *m = arg_str(vm, argv[1], "open() argument 'mode'");
@@ -147,11 +150,28 @@ static Value open_impl(VM *vm, const CallArgs *a) {
     return vm_raise(vm, EXC_ValueError, "binary mode doesn't take an encoding argument%s", "");
   }
   const char *cmode = nr ? (plus ? "r+" : "r") : nw ? (plus ? "w+" : "w") : na ? (plus ? "a+" : "a") : (plus ? "w+x" : "wx");
+  const char *name = by_fd ? fdname : path->data;
   struct stat st;
-  if (stat(path->data, &st) == 0 && S_ISDIR(st.st_mode)) return vm_raise_oserror(vm, EISDIR, path->data);
-  FILE *fp = fopen(path->data, cmode);
-  if (!fp) return vm_raise_oserror(vm, errno, path->data);
-  Value fv = file_make(vm, fp, path->data, mode, nr || plus, !nr || plus, true);
+  FILE *fp;
+  if (by_fd) {
+    int closefd = argv[6].tag == V_ERR ? 1 : val_truthy(vm, argv[6]);
+    if (closefd < 0) return VAL_ERR;
+    int64_t n = argv[0].u.i;
+    if (n < 0 || n > INT32_MAX) return vm_raise(vm, EXC_ValueError, "bad file descriptor%s", "");
+    /* closefd=False: work on a duplicate, so that closing the file leaves the caller's descriptor open */
+    int fd = closefd ? (int)n : dup((int)n);
+    fp = fd < 0 ? NULL : fdopen(fd, cmode);
+    if (!fp) {
+      int err = errno;
+      if (!closefd && fd >= 0) close(fd);
+      return vm_raise_oserror(vm, err, NULL);
+    }
+  } else {
+    if (stat(name, &st) == 0 && S_ISDIR(st.st_mode)) return vm_raise_oserror(vm, EISDIR, name);
+    fp = fopen(name, cmode);
+    if (!fp) return vm_raise_oserror(vm, errno, name);
+  }
+  Value fv = file_make(vm, fp, name, mode, nr || plus, !nr || plus, true);
   ((File *)fv.u.o)->binary = bin != 0;
   return fv;
 }
@@ -323,6 +343,7 @@ static Value file_readline(VM *vm, File *f, int64_t limit) {
     clearerr(f->fp);
     buf_free(&b);
     end_read(f, blocking);
+    if (err == EINTR && signal_pending_flag && signal_dispatch(vm) < 0) return VAL_ERR;
     return vm_raise_oserror(vm, err, NULL);
   }
   end_read(f, blocking);
@@ -368,6 +389,7 @@ static Value f_read(VM *vm, const CallArgs *a) {
     clearerr(f->fp);
     buf_free(&b);
     end_read(f, blocking);
+    if (err == EINTR && signal_pending_flag && signal_dispatch(vm) < 0) return VAL_ERR;
     return vm_raise_oserror(vm, err, NULL);
   }
   end_read(f, blocking);

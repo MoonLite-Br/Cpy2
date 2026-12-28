@@ -1,4 +1,6 @@
 try:
     pass
-except* E:
+except* A:
+    pass
+except B:
     pass

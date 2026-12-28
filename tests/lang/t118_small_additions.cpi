@@ -1,0 +1,20 @@
+import os, sys, math
+e = ValueError("bad")
+e.add_note("first note")
+e.add_note("second")
+print(e.__notes__)
+for x in [0.0, -0.0, 1.0, 3.5, -0.1, 1e300, 5e-324, 2.2250738585072014e-308, 1e-310, float("inf")]:
+    print(x.hex())
+print(b"Hello World".istitle(), b"hello".istitle(), bytearray(b"A1 B").istitle())
+print(b"a\tbb\t\nc\t".expandtabs(), b"a\tb".expandtabs(4), bytearray(b"\t").expandtabs(tabsize=2))
+r, w = os.pipe()
+with os.fdopen(w, "w") as f:
+    f.write("through the pipe\n")
+with open(r) as f:
+    print(f.readline().strip())
+r, w = os.pipe()
+f = open(w, "wb", closefd=False)
+f.write(b"x")
+f.close()
+os.write(w, b"y")
+print(os.read(r, 2))

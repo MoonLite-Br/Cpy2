@@ -211,18 +211,17 @@ int dict_set_str(Dict *d, Str *key, Value value) {
 }
 
 void dict_clear(Dict *d) {
-  for (size_t i = 0; i < d->nentries; i++) {
-    Value k = d->entries[i].key, v = d->entries[i].value;
-    d->entries[i].key = VAL_ERR;
-    d->entries[i].value = VAL_NONE;
-    val_decref(k);
-    val_decref(v);
-  }
-  free(d->entries);
+  DictEntry *entries = d->entries;
+  size_t n = d->nentries;
   free(d->index);
   d->entries = NULL;
   d->index = NULL;
   d->used = d->nentries = d->ecap = d->icap = 0;
+  for (size_t i = 0; i < n; i++) {  /* the dict is already empty when a __del__ runs */
+    val_decref(entries[i].key);
+    val_decref(entries[i].value);
+  }
+  free(entries);
 }
 
 Value dict_get_cstr(Dict *d, const char *key) {

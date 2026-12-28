@@ -176,6 +176,7 @@ static Value l_insert(VM *vm, const CallArgs *a) {
 }
 
 static Value l_pop(VM *vm, const CallArgs *a) {
+  if (a->nkw) return vm_raise(vm, EXC_TypeError, "%s() takes no keyword arguments", "pop");
   SELF_LIST("pop");
   if (check_args(vm, a, "pop", 0, 1) < 0) return VAL_ERR;
   if (self->n == 0) return vm_raise(vm, EXC_IndexError, "pop from empty list");
@@ -206,9 +207,7 @@ static Value l_remove(VM *vm, const CallArgs *a) {
   int64_t i = list_find(vm, self, a->pos[1], 0);
   if (i == -2) return VAL_ERR;
   if (i < 0) return vm_raise(vm, EXC_ValueError, "list.remove(x): x not in list");
-  val_decref(self->items[i]);
-  memmove(self->items + i, self->items + i + 1, (self->n - (size_t)i - 1) * sizeof *self->items);
-  self->n--;
+  if ((size_t)i < self->n) list_delete_stride(self, (size_t)i, 1, 1);  /* __eq__ may have shortened the list */
   return none();
 }
 
@@ -256,6 +255,7 @@ static Value l_sort(VM *vm, const CallArgs *a) {
 }
 
 static Value l_reverse(VM *vm, const CallArgs *a) {
+  if (!only_self(vm, a, "reverse")) return VAL_ERR;
   SELF_LIST("reverse");
   for (size_t i = 0; i < self->n / 2; i++) {
     Value t = self->items[i];
@@ -266,6 +266,7 @@ static Value l_reverse(VM *vm, const CallArgs *a) {
 }
 
 static Value l_copy(VM *vm, const CallArgs *a) {
+  if (!only_self(vm, a, "copy")) return VAL_ERR;
   SELF_LIST("copy");
   Value out = list_new(self->n);
   for (size_t i = 0; i < self->n; i++) list_append(as_list(out), val_incref(self->items[i]));
@@ -273,9 +274,9 @@ static Value l_copy(VM *vm, const CallArgs *a) {
 }
 
 static Value l_clear(VM *vm, const CallArgs *a) {
+  if (!only_self(vm, a, "clear")) return VAL_ERR;
   SELF_LIST("clear");
-  for (size_t i = 0; i < self->n; i++) val_decref(self->items[i]);
-  self->n = 0;
+  list_clear(self);
   return none();
 }
 
@@ -374,6 +375,7 @@ static Value d_pop(VM *vm, const CallArgs *a) {
 }
 
 static Value d_popitem(VM *vm, const CallArgs *a) {
+  if (!only_self(vm, a, "popitem")) return VAL_ERR;
   SELF_DICT("popitem");
   for (size_t i = self->nentries; i-- > 0;) {
     if (self->entries[i].key.tag == V_ERR) continue;
@@ -506,11 +508,24 @@ static Value dict_view(VM *vm, const CallArgs *a, const char *method, const char
   if (val_is_err(cls)) return VAL_ERR;
   return vm_call1(vm, cls, selfv);
 }
-static Value d_keys(VM *vm, const CallArgs *a) { return dict_view(vm, a, "keys", "__dict_keys__"); }
-static Value d_values(VM *vm, const CallArgs *a) { return dict_view(vm, a, "values", "__dict_values__"); }
-static Value d_items(VM *vm, const CallArgs *a) { return dict_view(vm, a, "items", "__dict_items__"); }
+static Value d_keys(VM *vm, const CallArgs *a) {
+  static const char *const kw_d_keys[] = {NULL};
+  if (method_args(vm, a, "keys", 0, kw_d_keys, 0) < 0) return VAL_ERR;
+  return dict_view(vm, a, "keys", "__dict_keys__");
+}
+static Value d_values(VM *vm, const CallArgs *a) {
+  static const char *const kw_d_values[] = {NULL};
+  if (method_args(vm, a, "values", 0, kw_d_values, 0) < 0) return VAL_ERR;
+  return dict_view(vm, a, "values", "__dict_values__");
+}
+static Value d_items(VM *vm, const CallArgs *a) {
+  static const char *const kw_d_items[] = {NULL};
+  if (method_args(vm, a, "items", 0, kw_d_items, 0) < 0) return VAL_ERR;
+  return dict_view(vm, a, "items", "__dict_items__");
+}
 
 static Value d_copy(VM *vm, const CallArgs *a) {
+  if (!only_self(vm, a, "copy")) return VAL_ERR;
   SELF_DICT("copy");
   (void)self;
   Value out = dict_new();
@@ -522,6 +537,7 @@ static Value d_copy(VM *vm, const CallArgs *a) {
 }
 
 static Value d_clear(VM *vm, const CallArgs *a) {
+  if (!only_self(vm, a, "clear")) return VAL_ERR;
   SELF_DICT("clear");
   dict_clear(self);
   return none();
@@ -618,6 +634,7 @@ static Value s_discard(VM *vm, const CallArgs *a) {
 }
 
 static Value s_pop(VM *vm, const CallArgs *a) {
+  if (!only_self(vm, a, "pop")) return VAL_ERR;
   SELF_SET("pop");
   for (size_t i = 0; i < self->nentries; i++) {
     if (self->entries[i].key.tag == V_ERR) continue;
@@ -629,12 +646,14 @@ static Value s_pop(VM *vm, const CallArgs *a) {
 }
 
 static Value s_clear(VM *vm, const CallArgs *a) {
+  if (!only_self(vm, a, "clear")) return VAL_ERR;
   SELF_SET("clear");
   dict_clear(self);
   return none();
 }
 
 static Value s_copy(VM *vm, const CallArgs *a) {
+  if (!only_self(vm, a, "copy")) return VAL_ERR;
   SELF_SET("copy");
   Value out = set_new();
   if (set_add_all(vm, as_dict(out), selfv) < 0) {
@@ -647,6 +666,7 @@ static Value s_copy(VM *vm, const CallArgs *a) {
 
 static Value s_update(VM *vm, const CallArgs *a) {
   SELF_SET("update");
+  if (a->nkw) return vm_raise(vm, EXC_TypeError, "%s() takes no keyword arguments", "set.update");
   for (size_t i = 1; i < a->npos; i++) {
     if (set_add_all(vm, self, a->pos[i]) < 0) return VAL_ERR;
   }
@@ -780,7 +800,13 @@ static Value range_new_fn(VM *vm, const CallArgs *a) {
   if (n < 1 || n > 3) return vm_raise(vm, EXC_TypeError, "range expected 1 to 3 arguments, got %zu", n);
   int64_t v[3] = {0, 0, 1};
   for (size_t i = 0; i < n; i++) {
-    if (val_as_index(vm, a->pos[1 + i], &v[i]) < 0) return VAL_ERR;
+    Value x = a->pos[1 + i];
+    if (val_is_obj(x, K_BIGINT)) {  /* some bound needs more than 64 bits: the slower range written in Cpy2 */
+      Value fn = vm_lazy_name(vm, "__big_range__");
+      if (val_is_err(fn)) return fn;
+      return vm_call(vm, fn, a->pos + 1, n, NULL, NULL, 0);
+    }
+    if (val_as_index(vm, x, &v[i]) < 0) return VAL_ERR;
   }
   int64_t start = 0, stop, step = 1;
   if (n == 1) {

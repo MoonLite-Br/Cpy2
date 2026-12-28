@@ -1,0 +1,40 @@
+"""The parts of sys that are loaded on first use."""
+import sys as _sys
+
+
+class _VersionInfo(tuple):
+    """(major, minor, micro, releaselevel, serial), with the fields readable by name."""
+    __slots__ = ()
+    major = property(lambda self: self[0])
+    minor = property(lambda self: self[1])
+    micro = property(lambda self: self[2])
+    releaselevel = property(lambda self: self[3])
+    serial = property(lambda self: self[4])
+
+    def __repr__(self):
+        return 'sys.version_info(major=%r, minor=%r, micro=%r, releaselevel=%r, serial=%r)' % tuple(self)
+
+
+# the Python version Cpy2 follows: this is what `if sys.version_info >= (3, 10)` asks about
+version_info = _VersionInfo((3, 12, 0, 'final', 0))
+hexversion = 0x030C00F0
+
+
+class _Implementation:
+    # Cpy2's own version, taken from "3.12.0 (Cpy2 2.0.0-dev.N)"
+    def __init__(self):
+        number, _, serial = _sys.version.split('Cpy2 ')[1].rstrip(')').partition('-dev.')
+        major, minor, micro = [int(x) for x in number.split('.')]
+        self.name = 'cpy2'
+        self.version = _VersionInfo((major, minor, micro, 'alpha' if serial else 'final', int(serial or 0)))
+        self.hexversion = major << 24 | minor << 16 | micro << 8 | (0xA0 if serial else 0xF0)
+        self.cache_tag = None
+
+    def __repr__(self):
+        return 'namespace(name=%r, version=%r)' % (self.name, self.version)
+
+
+implementation = _Implementation()
+_sys.version_info = version_info
+_sys.hexversion = hexversion
+_sys.implementation = implementation

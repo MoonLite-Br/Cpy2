@@ -63,6 +63,7 @@ typedef struct Spec {
   bool has_width;
   size_t width;
   char group;   /* ',' '_' or 0 */
+  bool has_fill, has_sign;
   bool has_prec;
   int prec;
   char type;    /* 0 when absent */
@@ -81,6 +82,7 @@ static int parse_spec(VM *vm, const Str *s, Spec *sp) {
     u8_decode(p, len, &j);
     if (j < len && strchr("<>^=", p[j]) && p[j]) {
       memcpy(sp->fill, p, j);
+      sp->has_fill = true;
       sp->fill_len = j;
       sp->align = p[j];
       i = j + 1;
@@ -89,7 +91,10 @@ static int parse_spec(VM *vm, const Str *s, Spec *sp) {
       i = 1;
     }
   }
-  if (i < len && strchr("+- ", p[i])) sp->sign = p[i++];
+  if (i < len && p[i] && strchr("+- ", p[i])) {
+    sp->sign = p[i++];
+    sp->has_sign = true;
+  }
   if (i < len && p[i] == '#') {
     sp->alt = true;
     i++;
@@ -140,10 +145,12 @@ static void emit_padded(Buf *out, const Spec *sp, const char *prefix, const char
   char align = sp->align;
   const char *fill = sp->fill;
   size_t fill_len = sp->fill_len;
-  if (!align && sp->zero && numeric) {
-    align = '=';
-    fill = "0";
-    fill_len = 1;
+  if (sp->zero) {  /* the '0' flag: fill with zeros unless a fill was given; numbers pad after the sign */
+    if (!sp->has_fill) {
+      fill = "0";
+      fill_len = 1;
+    }
+    if (!align && numeric) align = '=';
   }
   if (!align) align = default_align;
   size_t left = 0, right = 0, mid = 0;
@@ -163,12 +170,38 @@ static void emit_padded(Buf *out, const Spec *sp, const char *prefix, const char
 /* Inserts a group separator every `every` digits into the integer part of `digits`. */
 static void group_digits(Buf *out, const char *digits, size_t n, char sep, size_t every) {
   size_t int_end = 0;
-  while (int_end < n && digits[int_end] >= '0' && digits[int_end] <= '9') int_end++;
+  while (int_end < n && (every == 4 ? isxdigit((unsigned char)digits[int_end]) : isdigit((unsigned char)digits[int_end]))) {
+    int_end++;
+  }
   for (size_t i = 0; i < int_end; i++) {
     if (i > 0 && (int_end - i) % every == 0) buf_putc(out, sep);
     buf_putc(out, digits[i]);
   }
   buf_add(out, digits + int_end, n - int_end);
+}
+
+/* Zeros that pad a grouped number are grouped too: how many digits the integer part needs to fill the width. */
+static size_t zero_digits(const Spec *sp, size_t ndigits, size_t other_chars, size_t every) {
+  bool zeros = sp->has_width && (sp->has_fill ? sp->fill_len == 1 && sp->fill[0] == '0' : sp->zero) &&
+               (sp->align == '=' || (!sp->align && sp->zero));
+  if (!zeros || !ndigits) return ndigits;
+  size_t want = sp->width > other_chars ? sp->width - other_chars : 0;
+  size_t k = ndigits;
+  while (k + (k - 1) / every < want) k++;
+  return k;
+}
+
+static void group_padded(Buf *out, const Spec *sp, const char *digits, size_t n, size_t every, size_t prefix_len) {
+  size_t int_end = 0;
+  while (int_end < n && isxdigit((unsigned char)digits[int_end]) && (every == 4 || isdigit((unsigned char)digits[int_end]))) {
+    int_end++;
+  }
+  size_t k = zero_digits(sp, int_end, prefix_len + (n - int_end), every);
+  Buf wide = {0};
+  for (size_t i = int_end; i < k; i++) buf_putc(&wide, '0');
+  buf_add(&wide, digits, n);
+  group_digits(out, wide.p, wide.len, sp->group, every);
+  buf_free(&wide);
 }
 
 static size_t digits_to_base(uint64_t mag, int base, bool upper, char *out) {
@@ -219,22 +252,61 @@ static void float_body(Buf *out, double a, char type, int prec, bool has_prec, b
     default: {  /* no type: repr, or %g-like with a precision */
       if (!has_prec) {
         Value r = float_repr(a);
-        buf_add(out, as_str(r)->data, as_str(r)->len);
+        const char *text = as_str(r)->data, *e = strchr(text, 'e');
+        if (alt && e && !memchr(text, '.', (size_t)(e - text))) {  /* '#' keeps the point: 1.e+16 */
+          buf_add(out, text, (size_t)(e - text));
+          buf_putc(out, '.');
+          buf_cstr(out, e);
+        } else {
+          buf_add(out, text, as_str(r)->len);
+        }
         val_decref(r);
       } else {
+        /* like %g, but the exponent form starts one power earlier and a fixed form keeps a decimal */
         if (p == 0) p = 1;
-        char tmp[400];
-        snprintf(tmp, sizeof tmp, "%.*g", p, a);
-        buf_cstr(out, tmp);
-        if (!strpbrk(tmp, ".en")) buf_cstr(out, ".0");
+        Buf sci = {0};
+        buf_printf(&sci, "%.*e", p - 1, a);
+        int exp10 = atoi(strrchr(sci.p, 'e') + 1);
+        bool use_exp = exp10 < -4 || exp10 >= p - 1;
+        Buf num = {0};
+        if (use_exp) buf_printf(&num, alt ? "%#.*e" : "%.*e", p - 1, a);
+        else buf_printf(&num, "%#.*f", p - 1 - exp10, a);
+        if (!alt) {  /* drop trailing zeros of the fraction, leaving one in the fixed form */
+          char *end = use_exp ? strchr(num.p, 'e') : num.p + num.len;
+          char *cut = end;
+          if (memchr(num.p, '.', (size_t)(end - num.p))) {
+            while (cut[-1] == '0') cut--;
+            if (cut[-1] == '.') cut--;
+          }
+          buf_add(out, num.p, (size_t)(cut - num.p));
+          if (!use_exp && !memchr(num.p, '.', (size_t)(cut - num.p))) buf_cstr(out, ".0");
+          buf_cstr(out, end);
+        } else {
+          buf_add(out, num.p, num.len);
+        }
+        buf_free(&sci);
+        buf_free(&num);
       }
       break;
     }
   }
 }
 
+/* The option combinations Python rejects for numbers. `integral`: an int shown with an integer presentation type. */
+static int check_number_spec(VM *vm, const Spec *sp, bool integral) {
+  char t = sp->type;
+  const char *bad = NULL;
+  if (integral && sp->has_prec) bad = "Precision not allowed in integer format specifier";
+  else if (t == 'c' && (sp->has_sign || sp->alt)) bad = "Sign and alternate form are not allowed with integer format specifier 'c'";
+  else if (sp->group && (t == 'c' || t == 'n' || (sp->group == ',' && t && strchr("boxX", t)))) bad = "Cannot specify ',' or '_' with this type";
+  if (!bad) return 0;
+  vm_raise(vm, EXC_ValueError, "%s", bad);
+  return -1;
+}
+
 static Value format_float(VM *vm, double v, const Spec *sp) {
   char type = sp->type;
+  if (check_number_spec(vm, sp, false) < 0) return VAL_ERR;
   if (type && !strchr("eEfFgGn%", type)) {
     return vm_raise(vm, EXC_ValueError, "Unknown format code '%c' for object of type 'float'", type);
   }
@@ -250,12 +322,12 @@ static Value format_float(VM *vm, double v, const Spec *sp) {
   Buf grouped = {0};
   const char *b = body.p;
   size_t blen = body.len;
+  const char *prefix = neg ? "-" : (sp->sign == '+' ? "+" : (sp->sign == ' ' ? " " : ""));
   if (sp->group) {
-    group_digits(&grouped, body.p, body.len, sp->group, 3);
+    group_padded(&grouped, sp, body.p, body.len, 3, strlen(prefix));
     b = grouped.p;
     blen = grouped.len;
   }
-  const char *prefix = neg ? "-" : (sp->sign == '+' ? "+" : (sp->sign == ' ' ? " " : ""));
   Buf out = {0};
   emit_padded(&out, sp, prefix, b, blen, '>', !(isnan(v) || isinf(v)));
   buf_free(&body);
@@ -272,6 +344,7 @@ static Value format_big(VM *vm, Value v, const Spec *sp) {
     if (big_to_double(vm, v, &d) < 0) return VAL_ERR;
     return format_float(vm, d, sp);
   }
+  if (check_number_spec(vm, sp, true) < 0) return VAL_ERR;
   if (type == 'c') return vm_raise(vm, EXC_OverflowError, "%%c arg not in range(0x110000)%s", "");
   if (type && !strchr("dxXobn", type)) {
     return vm_raise(vm, EXC_ValueError, "Unknown format code '%c' for object of type 'int'", type);
@@ -288,7 +361,11 @@ static Value format_big(VM *vm, Value v, const Spec *sp) {
 static Value format_int(VM *vm, int64_t v, const Spec *sp) {
   char type = sp->type;
   if (type && strchr("eEfFgG%", type)) return format_float(vm, (double)v, sp);
+  if (!type || strchr("dxXobnc", type)) {
+    if (check_number_spec(vm, sp, true) < 0) return VAL_ERR;
+  }
   if (type == 'c') {
+    if (v < 0 || v > 0x10FFFF) return vm_raise(vm, EXC_OverflowError, "%%c arg not in range(0x110000)%s", "");
     char enc[4];
     int n = u8_encode((uint32_t)v, enc);
     Buf out = {0};
@@ -311,11 +388,6 @@ static Value format_int_text(VM *vm, bool neg, const char *digits, size_t n, int
   Buf grouped = {0};
   const char *body = digits;
   size_t blen = n;
-  if (sp->group) {
-    group_digits(&grouped, digits, n, sp->group, (base == 10 || sp->group == ',') ? 3 : 4);
-    body = grouped.p;
-    blen = grouped.len;
-  }
   char prefix[8];
   size_t pl = 0;
   if (neg) prefix[pl++] = '-';
@@ -326,6 +398,11 @@ static Value format_int_text(VM *vm, bool neg, const char *digits, size_t n, int
     prefix[pl++] = type == 'X' ? 'X' : (type == 'o' ? 'o' : (type == 'b' ? 'b' : 'x'));
   }
   prefix[pl] = '\0';
+  if (sp->group) {
+    group_padded(&grouped, sp, digits, n, (base == 10 || sp->group == ',') ? 3 : 4, pl);
+    body = grouped.p;
+    blen = grouped.len;
+  }
   Buf out = {0};
   emit_padded(&out, sp, prefix, body, blen, '>', true);
   buf_free(&grouped);
@@ -336,7 +413,9 @@ static Value format_str(VM *vm, const Str *s, const Spec *sp) {
   if (sp->type && sp->type != 's') {
     return vm_raise(vm, EXC_ValueError, "Unknown format code '%c' for object of type 'str'", sp->type);
   }
-  if (sp->sign != '-' || sp->alt || sp->group) return vm_raise(vm, EXC_ValueError, "Invalid format specifier for object of type 'str'");
+  if (sp->has_sign || sp->alt || sp->group || sp->align == '=') {
+    return vm_raise(vm, EXC_ValueError, "Invalid format specifier for object of type 'str'");
+  }
   size_t len = s->len;
   if (sp->has_prec) {
     size_t chars = 0, i = 0;
@@ -365,7 +444,7 @@ Value val_format(VM *vm, Value v, Str *spec) {
       if (val_is_obj(v, K_BIGINT)) return format_big(vm, v, &sp);
       break;
     case V_BOOL:
-      if (!sp.type) {
+      if (spec->len == 0) {
         Value s = val_str(vm, v);
         Value r = format_str(vm, as_str(s), &sp);
         val_decref(s);
@@ -554,9 +633,22 @@ Value str_percent(VM *vm, Str *fmt, Value args) {
         char *heap = NULL;
         const char *digits = small;
         bool vneg;
-        if (val_is_obj(arg, K_BIGINT)) {
+        /* a float beyond 64 bits (or not finite) goes through int(), as in CPython */
+        Value converted = VAL_ERR;
+        if (arg.tag == V_FLOAT && strchr("diu", conv) && !(fabs(arg.u.d) < 9.2e18)) {
+          if (!isfinite(arg.u.d)) {
+            vm_raise(vm, isnan(arg.u.d) ? EXC_ValueError : EXC_OverflowError, "cannot convert float %s to integer",
+                     isnan(arg.u.d) ? "NaN" : "infinity");
+            status = -1;
+            break;
+          }
+          converted = big_from_double(arg.u.d);
+        }
+        Value shown = val_is_err(converted) ? arg : converted;
+        if (val_is_obj(shown, K_BIGINT)) {
           size_t dl;
-          heap = big_digits(arg, base, conv == 'X', &vneg, &dl);
+          heap = big_digits(shown, base, conv == 'X', &vneg, &dl);
+          val_decref(converted);
           digits = heap;
         } else {
           if (pct_int_arg(vm, arg, conv, &v) < 0) {
@@ -607,7 +699,13 @@ Value str_percent(VM *vm, Str *fmt, Value args) {
         break;
       }
       case 'c': {
-        if (arg.tag == V_INT) {
+        if (arg.tag == V_INT && (arg.u.i < 0 || arg.u.i > 0x10FFFF)) {
+          vm_raise(vm, EXC_OverflowError, "%%c arg not in range(0x110000)");
+          status = -1;
+        } else if (val_is_obj(arg, K_BIGINT)) {
+          vm_raise(vm, EXC_OverflowError, "%%c arg not in range(0x110000)");
+          status = -1;
+        } else if (arg.tag == V_INT) {
           char enc[4];
           int n = u8_encode((uint32_t)arg.u.i, enc);
           buf_add(&body, enc, (size_t)n);
@@ -654,7 +752,7 @@ Value str_percent(VM *vm, Str *fmt, Value args) {
     sp.fill_len = 1;
     sp.has_width = width > 0;
     sp.width = (size_t)width;
-    sp.zero = zero && !left;
+    sp.zero = zero && !left && !strchr("sracb", conv);  /* text is never zero-padded */
     sp.align = left ? '<' : 0;
     if (!buf_room(vm, &out, body.len + (size_t)(width > 0 ? width : 0) + 8)) {
       buf_free(&body);

@@ -17,7 +17,14 @@ typedef struct Parser {
   int depth;
   jmp_buf jb;
   ParseError *err;
+  const char *class_name;  /* of the innermost class being parsed, else NULL: private names are mangled with it */
+  int star_tries;          /* except* statements seen, to give their hidden names a suffix */
+  bool in_star;            /* directly inside an except* block: no return */
+  bool in_star_loop;       /* ... nor break or continue, unless a loop inside the block takes them */
 } Parser;
+
+/* The text of a name token; `__x` inside class C becomes `_C__x`, as in Python. */
+const char *parser_ident(Parser *p, const Token *t);
 
 /* Growable array of fixed-size items living in the arena. */
 typedef struct Vec {

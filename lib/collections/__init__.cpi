@@ -21,6 +21,17 @@ class defaultdict(dict):
 
 
 class OrderedDict(dict):
+    def __eq__(self, other):
+        if isinstance(other, OrderedDict):
+            return dict.__eq__(self, other) and list(self) == list(other)
+        return dict.__eq__(self, other)
+
+    def __ne__(self, other):
+        result = self.__eq__(other)
+        return result if result is NotImplemented else not result
+
+    __hash__ = None
+
     def move_to_end(self, key, last=True):
         value = self[key]
         del self[key]
@@ -115,6 +126,26 @@ class Counter(dict):
         for k, v in other.items():
             if k not in self and v < 0:
                 out[k] = -v
+        return out
+
+    def __or__(self, other):
+        if not isinstance(other, Counter):
+            return NotImplemented
+        out = Counter()
+        for k in list(self) + [k for k in other if k not in self]:
+            n = max(self[k], other[k])
+            if n > 0:
+                out[k] = n
+        return out
+
+    def __and__(self, other):
+        if not isinstance(other, Counter):
+            return NotImplemented
+        out = Counter()
+        for k, v in self.items():
+            n = min(v, other[k])
+            if n > 0:
+                out[k] = n
         return out
 
     def __repr__(self):
@@ -216,10 +247,32 @@ class deque:
         return "deque(" + repr(self._items) + ", maxlen=" + repr(self.maxlen) + ")"
 
 
-def namedtuple(typename, field_names, defaults=None):
+def _check_fields(fields, rename):
+    seen = set()
+    out = []
+    for i, name in enumerate(fields):
+        if not name.isidentifier() or name.startswith('_') or name in seen or name in _KEYWORDS:
+            if not rename:
+                if name in seen:
+                    raise ValueError('Encountered duplicate field name: ' + repr(name))
+                if name.startswith('_'):
+                    raise ValueError('Field names cannot start with an underscore: ' + repr(name))
+                raise ValueError('Type names and field names must be valid identifiers: ' + repr(name))
+            name = '_%d' % i
+        seen.add(name)
+        out.append(name)
+    return tuple(out)
+
+
+_KEYWORDS = {'False', 'None', 'True', 'and', 'as', 'assert', 'async', 'await', 'break', 'class', 'continue', 'def',
+             'del', 'elif', 'else', 'except', 'finally', 'for', 'from', 'global', 'if', 'import', 'in', 'is', 'lambda',
+             'nonlocal', 'not', 'or', 'pass', 'raise', 'return', 'try', 'while', 'with', 'yield'}
+
+
+def namedtuple(typename, field_names, defaults=None, *, rename=False):
     if isinstance(field_names, str):
         field_names = field_names.replace(",", " ").split()
-    fields = tuple(field_names)
+    fields = _check_fields(tuple(field_names), rename)
     n = len(fields)
     defs = tuple(defaults) if defaults is not None else ()
 

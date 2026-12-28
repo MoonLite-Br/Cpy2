@@ -36,6 +36,7 @@ typedef struct Scope {
   bool is_comprehension;
   bool is_async;      /* an async def: await is allowed */
   bool is_generator;  /* the body contains yield */
+  bool has_annotations;  /* module only: some `name: T` needs __annotations__ */
   Sym **syms;
   size_t nsyms, cap;
   Sym **varnames;   size_t nvar;

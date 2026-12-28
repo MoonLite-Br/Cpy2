@@ -264,6 +264,24 @@ static Value si_init(VM *vm, const CallArgs *a) {
   return VAL_NONE;
 }
 
+static Value e_add_note(VM *vm, const CallArgs *a) {
+  if (args_count(vm, a, "add_note", 2, 2) < 0) return VAL_ERR;
+  if (!val_is_obj(a->pos[0], K_INSTANCE)) return vm_raise(vm, EXC_TypeError, "descriptor 'add_note' requires an exception%s", "");
+  if (!val_is_str(a->pos[1])) return vm_raise(vm, EXC_TypeError, "note must be a str, not '%s'", val_type_name(vm, a->pos[1]));
+  Dict *d = ((Instance *)a->pos[0].u.o)->dict;
+  Value notes = dict_get_cstr(d, "__notes__");
+  if (val_is_err(notes)) {
+    Value key = str_from_cstr("__notes__");
+    notes = list_new(1);
+    dict_set_str(d, as_str(key), notes);
+    val_decref(key);
+    val_decref(notes);  /* the dict keeps it */
+  }
+  if (!val_is_obj(notes, K_LIST)) return vm_raise(vm, EXC_TypeError, "Cannot add note: __notes__ is not a list%s", "");
+  list_append(as_list(notes), val_incref(a->pos[1]));
+  return VAL_NONE;
+}
+
 /* SystemExit.code: the single argument, None without arguments, otherwise the args tuple */
 static Value sysexit_init(VM *vm, const CallArgs *a) {
   Value r = e_init(vm, a);
@@ -579,7 +597,7 @@ void types_object_init(VM *vm) {
                                           {"__eq__", o_eq},     {"__ne__", o_ne},     {"__hash__", o_hash},
                                           {"__setattr__", o_setattr}, {"__delattr__", o_delattr}, {"__getattribute__", o_getattribute}, {"__new__", object_new_fn}};
   static const MethodDef type_defs[] = {{"__new__", type_new_fn}, {"__call__", type_call_fn}, {"__init__", type_init_fn}, {"__prepare__", type_prepare_fn}};
-  static const MethodDef exc_defs[] = {{"__init__", e_init}, {"__str__", e_str}, {"__repr__", e_repr}};
+  static const MethodDef exc_defs[] = {{"__init__", e_init}, {"__str__", e_str}, {"__repr__", e_repr}, {"add_note", e_add_note}};
   static const MethodDef super_defs[] = {{"__new__", super_new_fn}};
   register_methods(vm, vm->object_class, object_defs, sizeof object_defs / sizeof *object_defs);
   register_methods(vm, vm->type_class, type_defs, sizeof type_defs / sizeof *type_defs);

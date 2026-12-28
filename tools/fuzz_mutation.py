@@ -47,10 +47,76 @@ SETUP = {
 }
 
 
+HOOKS = '''
+def mutate():
+    global n
+    %s
+class D:
+    def __del__(s): mutate()
+class I:
+    def __init__(s, v): s.v = v
+    def __index__(s):
+        mutate()
+        return s.v
+def gen():
+    yield 1
+    mutate()
+    yield 2
+'''
+HOOKED = {
+    'list': ('[D() for i in range(10)]', ['c.clear()', 'c.pop(0)', 'c.pop()', 'del c[0]', 'del c[2:5]', 'del c[::2]',
+             'c[0:5] = []', 'c[::2] = [0] * 5', 'c[0] = 1', 'c.remove(c[0])', 'c *= 0', 'c = None']),
+    'ints': ('list(range(50))', ['c[:I(5)] = [1, 2]', 'c[I(1):40]', 'c[I(1):I(40):2]', 'del c[:I(30)]',
+             'del c[I(3)]', 'c[I(3)] = 4', 'c[I(3)]', 'c.insert(I(3), 1)', 'c.pop(I(3))', 'c.index(3, I(1))',
+             'c * I(3)', 'c *= I(3)', 'c[1:3] = gen()', 'c.extend(gen())', 'c += gen()', 'list(c) + [I(1)]']),
+    'bytes': ('bytearray(range(50))', ['c[1:3] = gen()', 'c[:I(5)] = b"ab"', 'c[I(1):40]', 'del c[:I(30)]',
+              'c[I(3)] = 4', 'c.extend(gen())', 'c += bytes(gen())', 'c.insert(I(3), 1)', 'c.pop(I(3))',
+              'c * I(3)', 'c *= I(3)']),
+    'deque': ('__import__("collections").deque(D() for i in range(10))', ['c.clear()', 'c.pop()', 'c.popleft()',
+              'del c[0]', 'c.remove(c[0])', 'c[0] = 1']),
+    'dictd': ('{i: D() for i in range(10)}', ['c.clear()', 'del c[0]', 'c.pop(0)', 'c[0] = 1', 'c.popitem()',
+              'c.update({0: 1})', 'c = None']),
+    'setd': ('{D() for i in range(10)}', ['c.clear()', 'c.pop()', 'c = None']),
+}
+
+
+def hooked_cases():
+    for kind, (make, ops) in HOOKED.items():
+        for op in ops:
+            for mutation in ['c.clear()', 'ADD', 'SHRINK', 'GROW']:
+                if mutation != 'c.clear()':
+                    m = {'ADD': {'dictd': 'c[99] = D()', 'setd': 'c.add(99)', 'bytes': 'c.append(1)'},
+                         'SHRINK': {'dictd': 'c.pop(1, 0)', 'setd': 'c.discard(1)', 'bytes': 'del c[1:]', 'deque': 'c.pop()'},
+                         'GROW': {'dictd': 'c.update({k: 0 for k in range(500)})', 'setd': 'c.update(range(500))',
+                                  'bytes': 'c.extend(bytes(5000))'}}[mutation].get(kind)
+                    m = m or {'ADD': 'c.append(9)', 'SHRINK': 'del c[1:]' if kind != 'deque' else 'c.pop()',
+                              'GROW': 'c.extend(range(2000))'}[mutation]
+                else:
+                    m = mutation
+                body = 'global n\n    if n: return\n    n = 1\n    if c is not None: ' + m
+                code = 'n = 1\n' + HOOKS.replace('    global n\n    %s', '    ' + body)
+                code += 'c = %s\nn = 0\ntry:\n    %s\nexcept Exception:\n    pass\n' % (make, op)
+                yield kind, op, m, code
+
+
 def main():
     binary = sys.argv[1]
     bad = []
     total = 0
+    for kind, op, mutation, code in hooked_cases():
+        with tempfile.NamedTemporaryFile('w', suffix='.cpi') as f:
+            f.write(code)
+            f.flush()
+            try:
+                r = subprocess.run([binary, f.name], capture_output=True, timeout=20)
+            except subprocess.TimeoutExpired:
+                bad.append((kind, op, mutation, 'timeout'))
+                continue
+        total += 1
+        err = r.stderr.decode(errors='replace')
+        if r.returncode != 0 or 'Sanitizer' in err or 'runtime error' in err:
+            lines = [x for x in err.splitlines() if 'ERROR' in x or ' in ' in x or 'rror' in x]
+            bad.append((kind, op, mutation, '%d %s' % (r.returncode, ' | '.join(x.strip()[-60:] for x in lines[:3]))))
     for kind, (setup, ops, mutations) in SETUP.items():
         for op in ops:
             for mutation in mutations:

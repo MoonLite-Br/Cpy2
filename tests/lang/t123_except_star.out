@@ -1,0 +1,63 @@
+-- both
+ExceptionGroup 'g'
+  ValueError (1,)
+  ExceptionGroup 'h'
+    ValueError (3,)
+ExceptionGroup 'g'
+  TypeError (2,)
+escaped:
+  ExceptionGroup 'g'
+    ExceptionGroup 'h'
+      KeyError (4,)
+-- rest
+values handled
+escaped:
+  ExceptionGroup 'g'
+    TypeError (2,)
+    ExceptionGroup 'h'
+      KeyError (4,)
+-- naked
+ExceptionGroup ''
+  OSError ('plain',)
+-- unmatched
+escaped:
+  KeyError ('k',)
+-- reraise
+escaped:
+  ExceptionGroup 'g'
+    ValueError (1,)
+    TypeError (2,)
+    ExceptionGroup 'h'
+      ValueError (3,)
+      KeyError (4,)
+-- raise_new
+types ok
+escaped:
+  ExceptionGroup ''
+    RuntimeError ('new',)
+    ExceptionGroup 'g'
+      ExceptionGroup 'h'
+        KeyError (4,)
+-- raise_only
+escaped:
+  RuntimeError ('only',)
+-- with_else_finally
+else
+finally
+-- loops
+matched 2
+-- bad_type
+escaped:
+  TypeError ('catching ExceptionGroup with except* is not allowed. Use except instead.',)
+-- nested
+inner key
+outer type
+escaped:
+  ExceptionGroup ''
+    ExceptionGroup 'g'
+      ValueError (1,)
+      ExceptionGroup 'h'
+        ValueError (3,)
+    ExceptionGroup 'g'
+      ExceptionGroup 'h'
+        KeyError (4,)

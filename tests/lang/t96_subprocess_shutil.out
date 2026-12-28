@@ -5,6 +5,6 @@ Command '['false']' returned non-zero exit status 1.
 FNF [Errno 2] No such file or directory: 'nonexistent_cmd_zz'
 Command '['sleep', '5']' timed out after 0.3 seconds
 ['a', 'c'] x
-['m'] /usr/bin/sh
+['m'] sh
 False
 True hello

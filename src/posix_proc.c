@@ -216,10 +216,13 @@ static Value px_waitpid(VM *vm, const CallArgs *a) {
   if (val_as_index(vm, a->pos[0], &pid) < 0 || val_as_index(vm, a->pos[1], &opt) < 0) return VAL_ERR;
   int st = 0;
   pid_t r;
-  thread_allow_begin(vm);
-  do r = waitpid((pid_t)pid, &st, (int)opt);
-  while (r < 0 && errno == EINTR);
-  thread_allow_end(vm);
+  for (;;) {
+    thread_allow_begin(vm);
+    r = waitpid((pid_t)pid, &st, (int)opt);
+    thread_allow_end(vm);
+    if (r >= 0 || errno != EINTR) break;
+    if (signal_pending_flag && signal_dispatch(vm) < 0) return VAL_ERR;
+  }
   if (r < 0) return vm_raise_oserror(vm, errno, NULL);
   Value t = tuple_new(2);
   as_tuple(t)->items[0] = val_int(r);
@@ -261,10 +264,16 @@ static Value px_poll(VM *vm, const CallArgs *a) {
     p[i].events = (short)ev;
   }
   int r;
-  thread_allow_begin(vm);
-  do r = poll(p, (nfds_t)l->n, (int)to);  /* l is not used again: another thread may change it */
-  while (r < 0 && errno == EINTR);
-  thread_allow_end(vm);
+  for (;;) {
+    thread_allow_begin(vm);
+    r = poll(p, (nfds_t)l->n, (int)to);  /* l is not used again: another thread may change it */
+    thread_allow_end(vm);
+    if (r >= 0 || errno != EINTR) break;
+    if (signal_pending_flag && signal_dispatch(vm) < 0) {
+      free(p);
+      return VAL_ERR;
+    }
+  }
   if (r < 0) {
     int e = errno;
     free(p);

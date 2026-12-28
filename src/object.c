@@ -510,6 +510,32 @@ Value list_new(size_t capacity) {
   return val_obj(l);
 }
 
+void release_values(Value *v, size_t n) {
+  for (size_t i = 0; i < n; i++) val_decref(v[i]);
+  free(v);
+}
+
+void list_clear(List *l) {
+  Value *items = l->items;
+  size_t n = l->n;
+  l->items = NULL;
+  l->n = 0;
+  l->cap = 0;
+  release_values(items, n);
+}
+
+void list_delete_stride(List *l, size_t from, size_t step, size_t count) {
+  if (!count) return;
+  Value *out = xmalloc(count * sizeof *out);
+  size_t w = from, taken = 0;
+  for (size_t i = from; i < l->n; i++) {
+    if (taken < count && i == from + taken * step) out[taken++] = l->items[i];
+    else l->items[w++] = l->items[i];
+  }
+  l->n = w;
+  release_values(out, taken);
+}
+
 int list_append(List *l, Value v) {
   if (l->n == l->cap) {
     size_t cap = l->cap ? l->cap * 2 : 4;

@@ -1,7 +1,7 @@
-import os, threading, time, subprocess
+import os, threading, time, subprocess, tempfile
 
 # closing, flushing and positioning a file another thread is blocked reading must not stop the other threads
-path = '/tmp/cpy2_t114_%d' % os.getpid()
+path = os.path.join(tempfile.gettempdir(), 'cpy2_t114_%d' % os.getpid())  # Termux has no writable /tmp
 subprocess.run(['mkfifo', path], check=True)
 wr = os.open(path, os.O_RDWR)
 f = open(path)

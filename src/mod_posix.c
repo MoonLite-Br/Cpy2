@@ -376,6 +376,10 @@ static Value px_read(VM *vm, const CallArgs *a) {
   ssize_t got = read((int)fd, buf, (size_t)n);
   int err = errno;
   thread_allow_end(vm);
+  if (got < 0 && err == EINTR && signal_pending_flag && signal_dispatch(vm) < 0) {
+    free(buf);
+    return VAL_ERR;
+  }
   Value r = got < 0 ? vm_raise_oserror(vm, err, NULL) : bytes_new(buf, (size_t)got, false);
   free(buf);
   return r;
@@ -395,6 +399,7 @@ static Value px_write(VM *vm, const CallArgs *a) {
   int err = errno;
   thread_allow_end(vm);
   val_decref(pin);
+  if (n < 0 && err == EINTR && signal_pending_flag && signal_dispatch(vm) < 0) return VAL_ERR;
   return n < 0 ? vm_raise_oserror(vm, err, NULL) : val_int((int64_t)n);
 }
 

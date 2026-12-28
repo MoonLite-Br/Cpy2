@@ -83,6 +83,13 @@ class PathLike:
         raise NotImplementedError
 
 
+def fdopen(fd, mode='r', *args, **kwargs):
+    if not isinstance(fd, int):
+        raise TypeError('invalid fd type (%s, expected integer)' % type(fd).__name__)
+    import io  # plain `open` here is os.open
+    return io.open(fd, mode, *args, **kwargs)
+
+
 def fspath(path):
     if isinstance(path, (str, bytes)):
         return path

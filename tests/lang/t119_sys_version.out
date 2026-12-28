@@ -1,0 +1,4 @@
+True 3 (3, 12) (3, 12, 0, 'final', 0)
+sys.version_info(major=3, minor=12, micro=0, releaselevel='final', serial=0)
+True cpy2 (2, 0)
+True

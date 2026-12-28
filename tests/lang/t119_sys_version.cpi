@@ -1,0 +1,6 @@
+import sys
+from sys import version_info
+print(version_info >= (3, 10), version_info.major, version_info[:2], tuple(sys.version_info))
+print(sys.version_info)
+print(sys.hexversion >= 0x030A0000, sys.implementation.name, sys.implementation.version[:2])
+print(sys.version.startswith('%d.%d.%d ' % sys.version_info[:3]))

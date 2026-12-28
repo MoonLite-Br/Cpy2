@@ -657,7 +657,9 @@ Value big_binop(VM *vm, BinOp op, Value av, Value bv) {
     case B_ADD: return signed_add(&a, a.neg, &b, b.neg);
     case B_SUB: return signed_add(&a, a.neg, &b, !b.neg);
     case B_MUL: return from_mag(mag_mul(a.d, a.n, b.d, b.n), a.neg != b.neg);
-    case B_DIV: return true_div(vm, &a, &b);
+    case B_DIV:
+      if (a.n == 0 && b.n != 0) return val_float(b.neg ? -0.0 : 0.0);
+      return true_div(vm, &a, &b);
     case B_FLOORDIV: {
       if (b.n == 0) return vm_raise(vm, EXC_ZeroDivisionError, "integer division or modulo by zero");
       Value q;

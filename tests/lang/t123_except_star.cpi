@@ -1,0 +1,106 @@
+def show(e, depth=0):
+    if isinstance(e, BaseExceptionGroup):
+        print('  ' * depth + type(e).__name__, repr(e.message))
+        for x in e.exceptions:
+            show(x, depth + 1)
+    else:
+        print('  ' * depth + type(e).__name__, e.args)
+
+def tree():
+    return ExceptionGroup('g', [ValueError(1), TypeError(2), ExceptionGroup('h', [ValueError(3), KeyError(4)])])
+
+def run(body):
+    try:
+        body()
+    except BaseException as e:
+        print('escaped:')
+        show(e, 1)
+
+def both():
+    try:
+        raise tree()
+    except* ValueError as eg:
+        show(eg)
+    except* TypeError as eg:
+        show(eg)
+
+def rest():
+    try:
+        raise tree()
+    except* ValueError:
+        print('values handled')
+
+def naked():
+    try:
+        raise OSError('plain')
+    except* OSError as eg:
+        show(eg)
+
+def unmatched():
+    try:
+        raise KeyError('k')
+    except* OSError:
+        print('no')
+
+def reraise():
+    try:
+        raise tree()
+    except* ValueError:
+        raise
+
+def raise_new():
+    try:
+        raise tree()
+    except* ValueError:
+        raise RuntimeError('new')
+    except* TypeError:
+        print('types ok')
+
+def raise_only():
+    try:
+        raise ExceptionGroup('g', [ValueError(1)])
+    except* ValueError:
+        raise RuntimeError('only')
+
+def with_else_finally():
+    try:
+        pass
+    except* ValueError:
+        print('no')
+    else:
+        print('else')
+    finally:
+        print('finally')
+
+def loops():
+    try:
+        raise tree()
+    except* (ValueError, KeyError) as eg:
+        for i in range(5):
+            if i == 1:
+                break
+        print('matched', len(eg.exceptions))
+    except* TypeError:
+        pass
+
+def bad_type():
+    try:
+        raise tree()
+    except* ExceptionGroup:
+        pass
+
+def nested():
+    try:
+        try:
+            raise tree()
+        except* ValueError:
+            try:
+                raise tree()
+            except* KeyError:
+                print('inner key')
+    except* TypeError:
+        print('outer type')
+
+for f in [both, rest, naked, unmatched, reraise, raise_new, raise_only, with_else_finally, loops, bad_type, nested]:
+    print('--', f.__name__)
+    run(f)

@@ -193,10 +193,12 @@ struct Node {
     struct { NodeList body; ExceptHandler *handlers; size_t nhandlers; NodeList orelse; NodeList finalbody; } try_;
     struct { WithItem *items; size_t n; NodeList body; bool is_async; } with;
     struct {
+      const char *display;  /* the name as written, before private-name mangling */
       const char *name; Params params; NodeList body; NodeList decorators;
       Node *returns; bool is_async;
     } funcdef;
     struct {
+      const char *display;  /* the name as written, before private-name mangling */
       const char *name; NodeList bases; Keyword *keywords; size_t nkeywords;
       NodeList body; NodeList decorators;
     } classdef;

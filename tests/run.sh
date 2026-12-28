@@ -116,6 +116,9 @@ fi
 expect_run "traceback after output" 1 "" sh -c '[ "$("$0" -c "print(1)
 1/0" 2>&1 | head -1)" = 1 ] || exit 2; exit 1' "$BIN"
 
+# --- https against a local openssl s_server ---
+if sh https/run.sh "$BIN"; then pass=$((pass + 1)); else fail=$((fail + 1)); fi
+
 # --- parser tests ---
 # tests/parse/NAME.cpi must dump (cpy2 --dump-ast) to NAME.ast; tests/parse/errors/NAME.cpi must fail with the
 # single line "LINE:COL: KIND: message" in NAME.err.  A few inputs that cannot be stored as clean text files

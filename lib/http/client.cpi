@@ -564,4 +564,23 @@ class HTTPConnection:
             raise
 
 
-# https is not available without TLS: HTTPSConnection is deliberately absent, as in a CPython built without ssl.
+try:
+    import ssl
+except ImportError:  # no OpenSSL on this system: HTTPSConnection is absent, as in a CPython built without ssl
+    pass
+else:
+    class HTTPSConnection(HTTPConnection):
+        """HTTP over TLS. The server's certificate and name are checked unless `context` says otherwise."""
+
+        default_port = HTTPS_PORT
+
+        def __init__(self, host, port=None, timeout=socket.getdefaulttimeout(), source_address=None, blocksize=8192,
+                     context=None):
+            super().__init__(host, port, timeout, source_address, blocksize)
+            self._context = context if context is not None else ssl._create_default_https_context()
+
+        def connect(self):
+            super().connect()
+            self.sock = self._context.wrap_socket(self.sock, server_hostname=self._tunnel_host or self.host)
+
+    __all__.append('HTTPSConnection')

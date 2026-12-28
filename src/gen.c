@@ -70,6 +70,21 @@ const char *gen_name(const Iter *it) {
   return g->name->data;
 }
 
+static void stop_to_runtime_error(VM *vm) {
+  Value cause = val_incref(vm->exc);
+  vm_clear_error(vm);
+  vm_raise(vm, EXC_RuntimeError, "generator raised StopIteration");
+  Dict *d = ((Instance *)vm->exc.u.o)->dict;
+  const char *const names[] = {"__cause__", "__context__", "__suppress_context__"};
+  const Value values[] = {cause, cause, val_bool(true)};
+  for (int i = 0; i < 3; i++) {
+    Value key = str_from_cstr(names[i]);
+    dict_set_str(d, as_str(key), values[i]);
+    val_decref(key);
+  }
+  val_decref(cause);
+}
+
 /* Runs the generator until its next yield or its end. `exc` (or VAL_ERR) is raised at the yield point.
  * Returns 1 when it yielded (*out), 0 when it returned (*out), -1 when an exception is pending. */
 static int gen_resume_local(VM *vm, Gen *g, Value sent, Value exc, Value *out) {
@@ -133,7 +148,12 @@ static int gen_resume_local(VM *vm, Gen *g, Value sent, Value exc, Value *out) {
   }
   g->frame = NULL;  /* freed by the return or by the unwinding */
   g->state = GEN_DONE;
-  if (val_is_err(r)) return -1;
+  if (val_is_err(r)) {
+    if (!val_is_err(vm->exc) && vm_exc_matches(vm, vm->exc, val_obj(vm->exc_class[EXC_StopIteration]))) {
+      stop_to_runtime_error(vm);  /* otherwise the caller's for loop would end as if the generator had */
+    }
+    return -1;
+  }
   *out = r;
   return 0;
 }

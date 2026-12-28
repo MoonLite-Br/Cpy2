@@ -53,6 +53,7 @@ Value mod_fp_init(VM *vm);
 Value mod_hashlib_init(VM *vm);
 Value mod_zlib_init(VM *vm);
 Value mod_weakref_init(VM *vm);
+Value mod_ssl_init(VM *vm);
 Value mod_signal_init(VM *vm);
 Value mod_select_init(VM *vm);
 Value mod_pwd_init(VM *vm);

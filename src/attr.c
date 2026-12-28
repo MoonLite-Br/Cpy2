@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "buf.h"
 #include "code.h"
 #include "types.h"
 #include "vm.h"
@@ -183,6 +184,21 @@ static void add_member(VM *vm, Class *cls, Str *name, uint32_t index) {
   val_decref(m);
 }
 
+/* "__x" listed in class C is the attribute _C__x. */
+static Value mangled(const Class *cls, Str *s) {
+  const char *c = cls->name->data;
+  while (*c == '_') c++;
+  size_t n = s->len;
+  if (!*c || n < 3 || s->data[0] != '_' || s->data[1] != '_' || (s->data[n - 1] == '_' && s->data[n - 2] == '_')) {
+    return val_incref(val_obj(s));
+  }
+  Buf b = {0};
+  buf_putc(&b, '_');
+  buf_cstr(&b, c);
+  buf_add(&b, s->data, n);
+  return buf_to_str(&b);
+}
+
 static void set_slot_only(VM *vm, Class *cls) {
   Value slots = dict_get_cstr(cls->dict, "__slots__");
   if (val_is_err(slots)) return;
@@ -208,7 +224,11 @@ static bool slot_declared(const Class *cls, const Str *name) {
     const Value *items;
     size_t n = slot_items(&slots, &items);
     for (size_t k = 0; k < n; k++) {
-      if (val_is_str(items[k]) && str_eq(as_str(items[k]), name)) return true;
+      if (!val_is_str(items[k])) continue;
+      Value m = mangled(cls->mro[i], as_str(items[k]));
+      bool same = str_eq(as_str(m), name);
+      val_decref(m);
+      if (same) return true;
     }
   }
   return false;
@@ -263,7 +283,9 @@ static int class_apply_slots(VM *vm, Class *cls) {
       vm_raise(vm, EXC_ValueError, "'%s' in __slots__ conflicts with class variable", s->data);
       return -1;
     }
-    add_member(vm, cls, s, cls->nslots++);
+    Value name = mangled(cls, s);
+    add_member(vm, cls, as_str(name), cls->nslots++);
+    val_decref(name);
   }
   cls->no_dict = no_dict;
   cls->no_weakref = no_weakref;

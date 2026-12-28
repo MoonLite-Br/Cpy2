@@ -1,0 +1,33 @@
+def t(f):
+    try: print(repr(f()))
+    except Exception as e: print(type(e).__name__)
+import math, collections
+from collections import OrderedDict, Counter, namedtuple
+t(lambda: [1,2,3][-2**64:])
+t(lambda: ([1,2,3][:2**64], "abc"[-10**30:10**30], [1,2,3][::2**70]))
+
+t(lambda: b"ab".find(b"", 100))
+t(lambda: (b"ab".rfind(b"", 100), b"ab".count(b"", 100), "ab".find("", 100), "ab".count("", 100), "ab".rfind("", 100)))
+t(lambda: "ab".startswith("", 100))
+t(lambda: ("ab".endswith("", 100), b"ab".startswith(b"", 100), b"ab".endswith(b"", 100), "ab".startswith("", 2)))
+class A:
+    def __add__(s, o): return NotImplemented
+    def __radd__(s, o): return "radd"
+t(lambda: A() + A())
+t(lambda: OrderedDict(a=1,b=2) == OrderedDict(b=2,a=1))
+t(lambda: (OrderedDict(a=1,b=2) == dict(b=2,a=1), OrderedDict(a=1) != OrderedDict(a=1)))
+t(lambda: type(Counter(a=1) | Counter(a=3)).__name__)
+t(lambda: (Counter(a=1,b=5) | Counter(a=3), Counter(a=4) & Counter(a=2)))
+t(lambda: format(True, "6"))
+t(lambda: (format(True, ""), format(True, "d"), f"{False:>3}", "{:5}|".format(True)))
+t(lambda: "%c" % -5)
+t(lambda: "%c" % 0x110000)
+t(lambda: int("010", 0))
+t(lambda: (int("0", 0), int("000", 0), int("0x10", 0), int("-0b11", 0), int("010"), int("0_0", 0)))
+t(lambda: 0 / -10**25)
+t(lambda: 5e-324 ** -3)
+t(lambda: math.log2(10**400))
+t(lambda: (math.log10(10**400), math.log(10**400), math.log(2**2000, 2)))
+t(lambda: namedtuple("P", "_a"))
+t(lambda: namedtuple("P", "_a", rename=True)._fields)
+t(lambda: "a".isalnum(1, 2))

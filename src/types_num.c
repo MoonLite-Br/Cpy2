@@ -43,7 +43,11 @@ Value int_from_str(VM *vm, Str *s, int base) {
       if (p < end && *p == '_') p++;
     }
   }
-  if (b == 0) b = 10;
+  bool no_leading_zero = false;
+  if (b == 0) {
+    b = 10;
+    no_leading_zero = p < end && *p == '0';
+  }
   if (p >= end) return bad_literal(vm, what, s);
   const char *start = p;
   uint64_t acc = 0;
@@ -60,7 +64,7 @@ Value int_from_str(VM *vm, Str *s, int base) {
     if (acc > (UINT64_MAX - (uint64_t)d) / (uint64_t)b) overflow = true;
     else acc = acc * (uint64_t)b + (uint64_t)d;
   }
-  if (prev_us) return bad_literal(vm, what, s);
+  if (prev_us || (no_leading_zero && (acc || overflow))) return bad_literal(vm, what, s);
   if (overflow || acc > (neg ? (uint64_t)INT64_MAX + 1 : (uint64_t)INT64_MAX)) {
     char *digits = xmalloc((size_t)(end - start) + 1);
     size_t k = 0;
@@ -145,12 +149,15 @@ static Value int_new_impl(VM *vm, const CallArgs *a, Value x) {
 }
 
 static Value num_conjugate(VM *vm, const CallArgs *a) {
+  static const char *const kw_num_conjugate[] = {NULL};
+  if (method_args(vm, a, "conjugate", 0, kw_num_conjugate, 0) < 0) return VAL_ERR;
   if (args_count(vm, a, "conjugate", 1, 1) < 0) return VAL_ERR;
   Value v = a->pos[0];
   return v.tag == V_BOOL ? val_int(v.u.i) : val_incref(v);
 }
 
 static Value i_bit_length(VM *vm, const CallArgs *a) {
+  if (!only_self(vm, a, "bit_length")) return VAL_ERR;
   (void)vm;
   if (val_is_obj(a->pos[0], K_BIGINT)) return val_int(big_bit_length(a->pos[0]));
   int64_t v = a->pos[0].u.i;
@@ -368,6 +375,7 @@ static Value float_new_fn(VM *vm, const CallArgs *a) {
 }
 
 static Value f_is_integer(VM *vm, const CallArgs *a) {
+  if (!only_self(vm, a, "is_integer")) return VAL_ERR;
   (void)vm;
   double d = a->pos[0].u.d;
   return val_bool(isfinite(d) && d == floor(d));
@@ -375,6 +383,7 @@ static Value f_is_integer(VM *vm, const CallArgs *a) {
 
 /* float.as_integer_ratio(): exact (numerator, denominator) in lowest terms; denominator is a power of two */
 static Value f_as_integer_ratio(VM *vm, const CallArgs *a) {
+  if (!only_self(vm, a, "as_integer_ratio")) return VAL_ERR;
   double d = a->pos[0].u.d;
   if (isnan(d)) return vm_raise(vm, EXC_ValueError, "cannot convert NaN to integer ratio%s", "");
   if (isinf(d)) return vm_raise(vm, EXC_OverflowError, "cannot convert Infinity to integer ratio%s", "");
@@ -404,6 +413,7 @@ static Value f_as_integer_ratio(VM *vm, const CallArgs *a) {
 }
 
 static Value i_as_integer_ratio(VM *vm, const CallArgs *a) {
+  if (!only_self(vm, a, "as_integer_ratio")) return VAL_ERR;
   (void)vm;
   Value t = tuple_new(2);
   as_tuple(t)->items[0] = val_incref(a->pos[0]);
@@ -422,9 +432,30 @@ static Value none_new_fn(VM *vm, const CallArgs *a) {
   return vm_raise(vm, EXC_TypeError, "cannot create 'NoneType' instances");
 }
 
+static Value f_hex(VM *vm, const CallArgs *a) {
+  if (!only_self(vm, a, "hex")) return VAL_ERR;
+  if (a->pos[0].tag != V_FLOAT) return vm_raise(vm, EXC_TypeError, "descriptor 'hex' requires a float%s", "");
+  double x = a->pos[0].u.d;
+  if (isnan(x) || isinf(x)) return val_str(vm, a->pos[0]);
+  char buf[48];
+  const char *sign = signbit(x) ? "-" : "";
+  if (x == 0) {
+    snprintf(buf, sizeof buf, "%s0x0.0p+0", sign);
+  } else {
+    int e;
+    double m = frexp(fabs(x), &e);
+    int shift = 1 - (e < -1021 ? -1021 - e : 0);  /* 1 leading bit, fewer for subnormals */
+    m = ldexp(m, shift);
+    e -= shift;
+    uint64_t frac = (uint64_t)ldexp(m - floor(m), 52);
+    snprintf(buf, sizeof buf, "%s0x%d.%013llxp%+d", sign, (int)m, (unsigned long long)frac, e);
+  }
+  return str_from_cstr(buf);
+}
+
 void types_num_init(VM *vm) {
   static const MethodDef int_defs[] = {{"bit_length", i_bit_length}, {"conjugate", num_conjugate}, {"to_bytes", i_to_bytes}, {"from_bytes", i_from_bytes}, {"as_integer_ratio", i_as_integer_ratio}, {"__new__", int_new_fn}};
-  static const MethodDef float_defs[] = {{"is_integer", f_is_integer}, {"conjugate", num_conjugate}, {"as_integer_ratio", f_as_integer_ratio}, {"__new__", float_new_fn}};
+  static const MethodDef float_defs[] = {{"is_integer", f_is_integer}, {"conjugate", num_conjugate}, {"as_integer_ratio", f_as_integer_ratio}, {"__new__", float_new_fn}, {"hex", f_hex}};
   static const MethodDef bool_defs[] = {{"__new__", bool_new_fn}};
   static const MethodDef none_defs[] = {{"__new__", none_new_fn}};
   register_methods(vm, vm->int_class, int_defs, sizeof int_defs / sizeof *int_defs);

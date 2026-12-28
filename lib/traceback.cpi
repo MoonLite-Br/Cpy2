@@ -145,9 +145,11 @@ def format_exception_only(exc, value=None, *, show_group=False):
         return ['%s\n' % _type_name(exc)]
     name = _type_name(type(value))
     text = str(value)
-    if text:
-        return ['%s: %s\n' % (name, text)]
-    return ['%s\n' % name]
+    lines = ['%s: %s\n' % (name, text)] if text else ['%s\n' % name]
+    notes = getattr(value, '__notes__', None)
+    if isinstance(notes, list):
+        lines.extend(note + '\n' for note in notes if isinstance(note, str))
+    return lines
 
 
 def _type_name(t):

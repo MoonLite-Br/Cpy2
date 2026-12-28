@@ -1,6 +1,6 @@
 300000 0
 'out\nerr\n' 0 0
-['bar', '/tmp'] 0
+True 0
 got hello
  0
 ['a\n', 'b\n', 'c\n']

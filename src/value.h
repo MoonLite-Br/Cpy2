@@ -310,6 +310,9 @@ Value tuple_new(size_t n);  /* items zero-initialised to None: fill with tuple_s
 static inline Tuple *as_tuple(Value v) { return (Tuple *)v.u.o; }
 Value list_new(size_t capacity);
 static inline List *as_list(Value v) { return (List *)v.u.o; }
+void list_clear(List *l);                                  /* empties first, then releases the items */
+void list_delete_stride(List *l, size_t from, size_t step, size_t count);  /* same, for del l[a::step] */
+void release_values(Value *v, size_t n);                  /* releases n references and frees the array */
 int list_append(List *l, Value v);  /* steals v; -1 on out-of-memory (no exception set) */
 
 /* ---- dict and set ---- */

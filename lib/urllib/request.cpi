@@ -1,4 +1,4 @@
-"""urllib.request - open URLs (http and file; https needs TLS, which this build does not have)."""
+"""urllib.request - open URLs (http, https and file; https needs the system OpenSSL)."""
 
 import http.client
 import io
@@ -95,10 +95,15 @@ class Request:
         return self.selector
 
 
-def _do_http(req, timeout):
+def _do_http(req, timeout, context=None):
     if not req.host:
         raise URLError("no host given")
-    conn = http.client.HTTPConnection(req.host, timeout=timeout)
+    if req.type == "https":
+        if not hasattr(http.client, "HTTPSConnection"):
+            raise URLError("unknown url type: https (OpenSSL was not found)")
+        conn = http.client.HTTPSConnection(req.host, timeout=timeout, context=context)
+    else:
+        conn = http.client.HTTPConnection(req.host, timeout=timeout)
     headers = {"User-agent": "Python-urllib/3.13", "Connection": "close"}
     if req.data is not None and not req.has_header("Content-type"):
         headers["Content-type"] = "application/x-www-form-urlencoded"
@@ -139,7 +144,7 @@ class OpenerDirector:
         self.addheaders = [("User-agent", "Python-urllib/3.13")]
         self.timeout_default = timeout_default
 
-    def open(self, fullurl, data=None, timeout=None):
+    def open(self, fullurl, data=None, timeout=None, context=None):
         req = Request(fullurl, data) if isinstance(fullurl, str) else fullurl
         if data is not None:
             req.data = data
@@ -151,8 +156,8 @@ class OpenerDirector:
             if not req.has_header(k):
                 req.add_unredirected_header(k, v)
         for _hop in range(_MAX_REDIRECTS + 1):
-            if req.type == "http":
-                resp = _do_http(req, timeout)
+            if req.type in ("http", "https"):
+                resp = _do_http(req, timeout, context)
             elif req.type == "file":
                 return _open_file(req)
             else:
@@ -187,7 +192,7 @@ def urlopen(url, data=None, timeout=socket._GLOBAL_DEFAULT_TIMEOUT if hasattr(so
     global _opener
     if _opener is None:
         _opener = build_opener()
-    return _opener.open(url, data, timeout)
+    return _opener.open(url, data, timeout, context)
 
 
 def pathname2url(pathname):

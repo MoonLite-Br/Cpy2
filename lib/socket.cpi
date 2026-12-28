@@ -214,6 +214,11 @@ class _SocketFile:
             self._sock._makefile_refs -= 1
             self._sock._decref_and_close()
 
+    def __del__(self):
+        # as in CPython, a file object that is dropped releases its share of the socket
+        if not getattr(self, 'closed', True):
+            self.close()
+
     def __enter__(self):
         return self
 

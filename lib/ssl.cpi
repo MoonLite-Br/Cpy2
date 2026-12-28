@@ -1,0 +1,189 @@
+"""ssl - client-side TLS over sockets, using the system's OpenSSL. Server side and client certificates are not
+supported yet (see ROADMAP.md)."""
+import _ssl
+import socket as _socket
+import time as _time
+
+if not _ssl.available():
+    raise ImportError('OpenSSL (libssl) was not found; install it to use TLS')
+
+__all__ = ['SSLContext', 'SSLSocket', 'SSLError', 'SSLCertVerificationError', 'SSLEOFError', 'CertificateError',
+           'create_default_context', 'CERT_NONE', 'CERT_OPTIONAL', 'CERT_REQUIRED', 'PROTOCOL_TLS_CLIENT',
+           'PROTOCOL_TLS', 'Purpose', 'HAS_SNI']
+
+CERT_NONE = 0
+CERT_OPTIONAL = 1
+CERT_REQUIRED = 2
+PROTOCOL_TLS = 2
+PROTOCOL_TLS_CLIENT = 16
+HAS_SNI = True
+
+
+class Purpose:
+    SERVER_AUTH = 'server-auth'
+    CLIENT_AUTH = 'client-auth'
+
+
+class SSLError(OSError):
+    pass
+
+
+class SSLCertVerificationError(SSLError, ValueError):
+    pass
+
+
+CertificateError = SSLCertVerificationError
+
+
+class SSLEOFError(SSLError):
+    pass
+
+
+def _check(result):
+    if isinstance(result, tuple):
+        kind, message = result
+        if kind == 'verify':
+            raise SSLCertVerificationError('certificate verify failed: ' + message)
+        if kind == 'eof':
+            raise SSLEOFError(message)
+        raise SSLError(message)
+    return result
+
+
+class SSLContext:
+    def __init__(self, protocol=PROTOCOL_TLS_CLIENT):
+        self.protocol = protocol
+        self._check_hostname = protocol == PROTOCOL_TLS_CLIENT
+        self._verify_mode = CERT_REQUIRED if protocol == PROTOCOL_TLS_CLIENT else CERT_NONE
+        self._cafile = None
+        self._capath = None
+
+    @property
+    def check_hostname(self):
+        return self._check_hostname
+
+    @check_hostname.setter
+    def check_hostname(self, value):
+        self._check_hostname = bool(value)
+        if value and self._verify_mode == CERT_NONE:
+            self._verify_mode = CERT_REQUIRED
+
+    @property
+    def verify_mode(self):
+        return self._verify_mode
+
+    @verify_mode.setter
+    def verify_mode(self, value):
+        if value not in (CERT_NONE, CERT_OPTIONAL, CERT_REQUIRED):
+            raise ValueError('invalid value for verify_mode')
+        if value == CERT_NONE and self._check_hostname:
+            raise ValueError('Cannot set verify_mode to CERT_NONE when check_hostname is enabled.')
+        self._verify_mode = value
+
+    def load_verify_locations(self, cafile=None, capath=None, cadata=None):
+        if cadata is not None:
+            raise NotImplementedError('cadata is not supported')
+        if cafile is None and capath is None:
+            raise TypeError('cafile, capath and cadata cannot be all omitted')
+        self._cafile = None if cafile is None else str(cafile)
+        self._capath = None if capath is None else str(capath)
+
+    def load_default_certs(self, purpose=Purpose.SERVER_AUTH):
+        self._cafile = self._capath = None
+
+    def wrap_socket(self, sock, server_side=False, do_handshake_on_connect=True, suppress_ragged_eofs=True,
+                    server_hostname=None):
+        if server_side:
+            raise NotImplementedError('TLS server sockets are not supported yet')
+        if self._check_hostname and not server_hostname:
+            raise ValueError('check_hostname requires server_hostname')
+        return SSLSocket(sock, self, server_hostname, do_handshake_on_connect)
+
+
+def create_default_context(purpose=Purpose.SERVER_AUTH, *, cafile=None, capath=None, cadata=None):
+    if purpose != Purpose.SERVER_AUTH:
+        raise NotImplementedError('TLS server contexts are not supported yet')
+    context = SSLContext(PROTOCOL_TLS_CLIENT)
+    if cafile is not None or capath is not None or cadata is not None:
+        context.load_verify_locations(cafile, capath, cadata)
+    return context
+
+
+_create_default_https_context = create_default_context
+
+
+class SSLSocket(_socket.socket):
+    """A connected TCP socket with TLS on top. It takes over the descriptor of the socket it wraps."""
+
+    def __init__(self, sock, context, server_hostname, handshake):
+        timeout = sock.gettimeout()
+        family, type, proto = sock.family, sock.type, sock.proto
+        super().__init__(family, type, proto, fileno=sock.detach())
+        self.settimeout(timeout)
+        self.context = context
+        self.server_hostname = server_hostname
+        self._tls = None
+        try:
+            self._tls = _check(_ssl.new(self.fileno(), server_hostname, context.verify_mode != CERT_NONE,
+                                        context.check_hostname, context._cafile, context._capath))
+            if handshake:
+                self.do_handshake()
+        except BaseException:
+            self.close()
+            raise
+
+    def _retry(self, fn, *args):
+        """Runs a TLS call, waiting on the socket when it has a timeout and OpenSSL needs more."""
+        if self._tls is None:
+            raise ValueError('the TLS connection is closed')
+        deadline = _time.monotonic() + self._timeout if self._timeout else None
+        while True:
+            result = fn(self._tls, *args)
+            if not (isinstance(result, int) and not isinstance(result, bool) and result < 0):
+                return _check(result)
+            if self._timeout == 0.0:
+                raise BlockingIOError('the operation did not complete')
+            if self._timeout is None:
+                continue
+            self._wait(result == -2, deadline)
+
+    def do_handshake(self):
+        self._retry(_ssl.handshake)
+
+    def recv(self, bufsize, flags=0):
+        if flags:
+            raise ValueError('non-zero flags not allowed in calls to recv()')
+        return self._retry(_ssl.read, bufsize)
+
+    read = recv
+
+    def send(self, data, flags=0):
+        if flags:
+            raise ValueError('non-zero flags not allowed in calls to send()')
+        return self._retry(_ssl.write, data)
+
+    write = send
+
+    def sendall(self, data, flags=0):
+        view = bytes(data)
+        sent = 0
+        while sent < len(view):
+            sent += self.send(view[sent:sent + 65536], flags)
+
+    def sendto(self, *args):
+        raise ValueError('sendto not allowed on TLS sockets')
+
+    def recvfrom(self, *args):
+        raise ValueError('recvfrom not allowed on TLS sockets')
+
+    def pending(self):
+        return 0 if self._tls is None else _ssl.info(self._tls)[1]
+
+    def version(self):
+        return None if self._tls is None else _ssl.info(self._tls)[0]
+
+    def _decref_and_close(self):
+        if self._closed and self._makefile_refs <= 0 and getattr(self, '_tls', None) is not None:
+            tls, self._tls = self._tls, None
+            _ssl.close(tls)
+        super()._decref_and_close()

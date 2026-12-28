@@ -4,14 +4,11 @@ CFLAGS  ?= -O2
 CFLAGS  += -pthread -std=c11 -D_POSIX_C_SOURCE=200809L $(WARN)
 SRC     := $(sort $(wildcard src/*.c))
 BIN     := bin/cpy2
-LDFLAGS += -lm
+LDFLAGS += -lm -ldl
 
 all: $(BIN)
 
-src/stdlib_data.c: $(wildcard lib/*.cpi) $(wildcard lib/**/*.cpi) tools/gen_stdlib.py
-	python3 tools/gen_stdlib.py
-
-$(BIN): src/stdlib_data.c $(SRC) $(wildcard src/*.h)
+$(BIN): $(SRC) $(wildcard src/*.h)
 	@mkdir -p bin
 	$(CC) $(CFLAGS) -o $@ $(SRC) $(LDFLAGS)
 
@@ -63,18 +60,21 @@ check-tsan:
 	@cd tests/lang && for t in t*_thread*.cpi; do \
 	  TSAN_OPTIONS=halt_on_error=1 ../../bin/cpy2-tsan $$t >/dev/null || { echo "FAIL $$t"; exit 1; }; echo "ok   $$t"; done
 
-# gcc profile-guided build, trained on bench/ (so benchmark figures from it flatter it a little). clang needs an extra
-# llvm-profdata merge step, not covered here.
+# Profile-guided build, trained on bench/ (so benchmark figures from it flatter it a little). gcc and clang; clang
+# also needs llvm-profdata (Termux: pkg install llvm).
 pgo:
 	@mkdir -p bin
 	@rm -rf bin/prof
 	$(CC) $(CFLAGS) -fprofile-generate=$(CURDIR)/bin/prof -o $(BIN) $(SRC) $(LDFLAGS)
 	@for b in bench/*.cpi; do $(BIN) $$b >/dev/null || exit 1; done
+	@if $(CC) --version | grep -q clang; then llvm-profdata merge -o bin/prof/default.profdata bin/prof/*.profraw; fi
 	$(CC) $(CFLAGS) -fprofile-use=$(CURDIR)/bin/prof -o $(BIN) $(SRC) $(LDFLAGS)
 
 # Containers changed from inside their elements' dunder methods, under ASan
 fuzz: asan
 	@python3 tools/fuzz_mutation.py $(CURDIR)/bin/cpy2-asan
+	@python3 tools/fuzz_args.py $(CURDIR)/bin/cpy2-asan
+	@python3 tools/fuzz_diff.py $(CURDIR)/bin/cpy2-asan 1
 
 # Everything that has to pass before a merge
 gate:

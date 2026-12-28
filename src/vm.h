@@ -129,6 +129,7 @@ struct VM {
   Value handled;   /* the exception being handled by an except block (None when none) */
   Value unwind_frame;           /* frame object made for the frame an exception left last (owned), or None */
   const struct Frame *unwind_caller; /* the frame that called it; compared by identity only, never dereferenced */
+  bool interrupted;  /* the program ended with an uncaught KeyboardInterrupt */
   int depth;
   int max_depth;
   int cdepth;       /* nested interpreter loops (C recursion) */
@@ -157,6 +158,7 @@ struct VM {
 
 VM *vm_new(void);
 void vm_free(VM *vm);
+void signal_install_default(VM *vm);
 void io_flush_idle(void);    /* flushes stdout, stderr and every open file that no thread is blocked reading */
 void vm_join_threads(VM *vm);  /* waits for the non-daemon threads started through threading */
 
@@ -251,6 +253,8 @@ Value val_format(VM *vm, Value v, Str *spec);     /* format(v, spec); spec may b
 /* seq.c helpers shared with the built-in type methods. */
 size_t str_offset(const Str *s, size_t idx);                 /* byte offset of code point idx */
 Value str_substr(const Str *s, size_t start, size_t stop);   /* code-point range [start, stop) */
+int slice_resolve_live(VM *vm, const Slice *sl, const size_t *len, int64_t *start, int64_t *stop, int64_t *step,
+                       int64_t *count);
 int slice_resolve(VM *vm, const Slice *sl, int64_t n, int64_t *start, int64_t *stop, int64_t *step, int64_t *count);
 int list_extend(VM *vm, List *out, Value src);               /* appends every item of an iterable; -1 on error */
 Value list_from_iterable(VM *vm, Value src);
@@ -267,7 +271,11 @@ int class_set_mro(VM *vm, Class *cls);  /* C3; -1 with TypeError on conflict */
 /* ---- helpers for native functions ---- */
 
 Value native_method(VM *vm, Class *cls, const char *name, NativeFn fn);
+bool only_self(VM *vm, const CallArgs *a, const char *name);  /* for methods without parameters */
+int check_kw(VM *vm, const CallArgs *a, const char *fname, const char *const *allowed, size_t nallowed);
 int args_count(VM *vm, const CallArgs *a, const char *fname, size_t min, size_t max);
+/* A method taking at most `max` positional arguments after self and only the listed keywords. */
+int method_args(VM *vm, const CallArgs *a, const char *name, size_t max, const char *const *kw, size_t nkw);
 int args_no_kw(VM *vm, const CallArgs *a, const char *fname);
 /* Positional argument i, or the keyword argument called `name`; borrowed, V_ERR when absent. */
 Value args_get(const CallArgs *a, size_t i, const char *name);

@@ -103,14 +103,15 @@ Language and runtime, as of 2.0.0-dev. Items marked (2.0) are planned for the 2.
 - Big integers use schoolbook multiplication.
 - `__slots__` follows Python: fixed storage, member descriptors, no `__dict__` unless a base or the list provides one.
   Slotted subclasses of the built-in value and container types only accept the declared names.
-- Private names (`__x`) are not mangled. `except*` is not parsed. `bytes % args`, `bytes.expandtabs` and `os.fdopen` are missing.
+- A `range` with a bound beyond 64 bits is implemented in Cpy2 code (slower; `type(r)` is not the built-in `range`).
 - Source nested more than 10000 levels deep (a very long `a+b+...` or `elif` chain) is rejected.
 - `asyncio` and `contextvars` state is shared by all threads: use one event loop, in one thread. Regular files are read and
   written holding the lock, and so is a `write` to a full pipe through a file object. No `_thread`-level `interrupt_main`,
   `threading.settrace` or `setprofile`.
 - One import lock for all modules: a module that, while being imported, waits for a thread that imports deadlocks.
 - C recursion over user data (comparison, hashing, nested iterators) stops with `RecursionError` at 2500 levels.
-- There is no `os.fork`; no TLS, so `https` URLs raise `URLError` (2.0).
+- There is no `os.fork`. TLS is client-side only and needs the system OpenSSL at run time; without it `import ssl`
+  fails and `https` URLs raise `URLError`. What is left is listed in ROADMAP.md.
 - The cycle collector does not reach cycles that pass through a suspended generator frame.
 - The parser stops at the first syntax error (multi-error recovery needs the parser refactor of phase 7).
 - `match`: a sequence subject is copied to a list before its items are matched, and mapping-key expressions are

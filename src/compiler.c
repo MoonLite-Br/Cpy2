@@ -676,13 +676,14 @@ static void compile_call(Compiler *c, const Node *n) {
       for (size_t i = 0; i < nkw; i++) {
         const Keyword *k = &n->u.call.keywords[i];
         if (k->name) {
+          emit(c, OP_BUILD_MAP, 0);
           emit_str_const(c, k->name, strlen(k->name));
           compile_expr(c, k->value);
           emit(c, OP_MAP_ADD, 1);
         } else {
           compile_expr(c, k->value);
-          emit(c, OP_DICT_UPDATE, 1);
         }
+        emit(c, OP_DICT_UPDATE, 1 | DICT_UPDATE_UNIQUE);
       }
     }
     set_line(c, n);
@@ -1579,7 +1580,7 @@ static void compile_stmt(Compiler *c, const Node *n) {
       break;
     case S_AUGASSIGN: compile_augassign(c, n); break;
     case S_ANNASSIGN:
-      if (c->unit->scope->kind == SC_CLASS && n->u.annassign.target->kind == E_NAME) {
+      if ((c->unit->scope->kind == SC_CLASS || c->unit->scope->kind == SC_MODULE) && n->u.annassign.target->kind == E_NAME) {
         const Node *t = n->u.annassign.target;
         compile_expr(c, n->u.annassign.annotation);
         name_op(c, "__annotations__", NA_LOAD);
@@ -1787,7 +1788,7 @@ static void compile_function_value(Compiler *c, const Node *node, const Params *
 
 static void compile_funcdef(Compiler *c, const Node *n) {
   for (size_t i = 0; i < n->u.funcdef.decorators.n; i++) compile_expr(c, n->u.funcdef.decorators.v[i]);
-  compile_function_value(c, n, &n->u.funcdef.params, &n->u.funcdef.body, NULL, n->u.funcdef.name);
+  compile_function_value(c, n, &n->u.funcdef.params, &n->u.funcdef.body, NULL, n->u.funcdef.display);
   for (size_t i = 0; i < n->u.funcdef.decorators.n; i++) emit(c, OP_CALL, 1);
   name_op(c, n->u.funcdef.name, NA_STORE);
 }
@@ -1802,7 +1803,7 @@ static void compile_classdef(Compiler *c, const Node *n) {
     mf |= 8;
   }
   Unit *outer = c->unit;
-  char *qual = make_qual(c, n->u.classdef.name);
+  char *qual = make_qual(c, n->u.classdef.display);
   Unit *u = unit_new(c, cs);
   u->qual = qual;
   u->line = n->line;
@@ -1818,14 +1819,14 @@ static void compile_classdef(Compiler *c, const Node *n) {
   if (cell && cell->kind == SYM_CELL) emit(c, OP_LOAD_CLOSURE, deref_slot(cs, cell));
   else emit_none(c);
   emit(c, OP_RETURN_VALUE, 0);
-  Value code = finish_code(c, u, NULL, CO_CLASS, n->u.classdef.name, n->line);
+  Value code = finish_code(c, u, NULL, CO_CLASS, n->u.classdef.display, n->line);
   unit_free(c, u);
   c->unit = outer;
   uint32_t k = add_const(c, code, false);
   val_decref(code);
   emit(c, OP_LOAD_CONST, k);
   emit(c, OP_MAKE_FUNCTION, mf);
-  emit_str_const(c, n->u.classdef.name, strlen(n->u.classdef.name));
+  emit_str_const(c, n->u.classdef.display, strlen(n->u.classdef.display));
   size_t nb = n->u.classdef.bases.n;
   size_t nkw = n->u.classdef.nkeywords;
   bool spread = has_starred(n->u.classdef.bases);
@@ -1870,6 +1871,10 @@ Value compile_module(VM *vm, const Module *m, const char *filename, CompileError
     Unit *u = unit_new(&c, symtable_module(c.st));
     u->line = 1;
     emit_doc_store(&c, &m->body);
+    if (symtable_module(c.st)->has_annotations) {
+      emit(&c, OP_BUILD_MAP, 0);
+      name_op(&c, "__annotations__", NA_STORE);
+    }
     compile_stmts(&c, m->body);
     emit_none(&c);
     emit(&c, OP_RETURN_VALUE, 0);

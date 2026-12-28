@@ -175,6 +175,20 @@ static bool enter(Walker *w, const Node *n) {
 
 static void bind(Walker *w, const char *name) { scope_sym(w->cur, name)->flags |= SF_ASSIGN; }
 
+/* := inside a comprehension binds in the nearest enclosing function or module, not in the comprehension. */
+static void bind_walrus(Walker *w, const char *name) {
+  Scope *owner = w->cur;
+  while (owner->is_comprehension) owner = owner->parent;
+  if (owner == w->cur) {
+    bind(w, name);
+    return;
+  }
+  Sym *outer = scope_sym(owner, name);
+  outer->flags |= SF_ASSIGN;
+  bool global = owner->kind == SC_MODULE || (outer->flags & SF_GLOBAL);
+  for (Scope *s = w->cur; s != owner; s = s->parent) scope_sym(s, name)->flags |= global ? SF_GLOBAL : SF_NONLOCAL;
+}
+
 static void visit_target(Walker *w, const Node *n) {
   switch (n->kind) {
     case E_NAME: bind(w, n->u.name); break;
@@ -305,7 +319,7 @@ static void visit_expr_node(Walker *w, const Node *n) {
     case E_STARRED: case E_AWAIT: visit_expr(w, n->u.child); break;
     case E_WALRUS:
       visit_expr(w, n->u.walrus.value);
-      bind(w, n->u.walrus.name);
+      bind_walrus(w, n->u.walrus.name);
       break;
     default: break;
   }
@@ -352,6 +366,11 @@ static void visit_stmt_node(Walker *w, const Node *n) {
       visit_target(w, n->u.augassign.target);
       break;
     case S_ANNASSIGN:
+      if (w->cur->kind == SC_MODULE && n->u.annassign.target->kind == E_NAME) {
+        w->cur->has_annotations = true;
+        visit_expr(w, n->u.annassign.annotation);
+        bind(w, "__annotations__");
+      }
       visit_expr(w, n->u.annassign.value);
       visit_target(w, n->u.annassign.target);
       break;

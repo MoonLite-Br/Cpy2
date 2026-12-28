@@ -193,6 +193,29 @@ static Value sg_strsignal(VM *vm, const CallArgs *a) {
   return s ? str_from_cstr(s) : VAL_NONE;
 }
 
+static Value sg_default_int_handler(VM *vm, const CallArgs *a);
+
+/* As CPython does at start-up: SIGINT raises KeyboardInterrupt, unless the parent process had it ignored. */
+void signal_install_default(VM *vm) {
+  struct sigaction sa;
+  if (sigaction(SIGINT, NULL, &sa) != 0 || sa.sa_handler == SIG_IGN) return;
+  Value mod = import_name(vm, "_signal", 0, VAL_NONE, NULL);
+  if (val_is_err(mod)) {
+    vm_clear_error(vm);
+    return;
+  }
+  Value h = dict_get_cstr(((ModuleObj *)mod.u.o)->dict, "default_int_handler");
+  if (!val_is_err(h)) {
+    ensure_table();
+    val_set(&handlers[SIGINT], val_incref(h));
+    memset(&sa, 0, sizeof sa);
+    sigemptyset(&sa.sa_mask);
+    sa.sa_handler = on_signal;  /* no SA_RESTART: a blocking call returns, so the handler can run */
+    sigaction(SIGINT, &sa, NULL);
+  }
+  val_decref(mod);
+}
+
 static Value sg_default_int_handler(VM *vm, const CallArgs *a) {
   (void)a;
   return vm_raise(vm, EXC_KeyboardInterrupt, "%s", "");

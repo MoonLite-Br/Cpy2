@@ -1,0 +1,54 @@
+class C:
+    __slots__ = ('__s',)
+    def __init__(s): s.__s = 1
+    def get(s): return s.__s
+print(C().get(), hasattr(C(), '_C__s'), hasattr(C(), '__s'))
+
+class _Deep:
+    __x = 10
+    __dunder__ = 1
+    def __init__(self):
+        self.__y = 2
+    def __helper(self):
+        return self.__y + self.__x
+    def run(self):
+        __local = 5
+        def inner():
+            return __local + self.__helper()
+        return inner(), f"{self.__y}"
+d = _Deep()
+print(d.run(), sorted(k for k in vars(d)), '_Deep__x' in _Deep.__dict__, '__dunder__' in _Deep.__dict__)
+
+a: int = 1
+b: str
+if a:
+    c: float = 2.0
+print(sorted(__annotations__), __annotations__['b'].__name__)
+
+e = ValueError('bad')
+e.add_note('a note')
+import traceback
+print(''.join(traceback.format_exception_only(e)), end='')
+
+for fmt, args in [(b'%d-%s', (1, b'x')), (b'%5s|%-5b|', (b'ab', bytearray(b'cd'))), (b'%r %a', ('\xe9', 'z')),
+                  (b'%c%c', (65, b'B')), (b'%(k)s=%(n)03d', {b'k': b'key', b'n': 7}), (b'%.2f %x %%', (1.5, 255)),
+                  (b'%*.*f', (8, 3, 3.14159)), (b'plain', ()), (b'%s', b'one')]:
+    print(fmt % args)
+print(type(bytearray(b'%d') % 5).__name__)
+for fmt, args in [(b'%s', 'text'), (b'%d %d', (1,)), (b'x', (1,)), (b'%c', 256)]:
+    try:
+        fmt % args
+    except (TypeError, OverflowError) as ex:
+        print(type(ex).__name__)
+
+big = 10 ** 21
+r = range(big)
+print(big - 1 in r, big in r, r[-1], r[10**20], bool(r))
+r = range(-big, big, big // 2)
+print(list(r), len(r), list(reversed(r))[:2], r.index(0), r.count(1))
+print(list(range(2 ** 70, 2 ** 70 + 3)), range(2 ** 70, 2 ** 70 + 3)[1:])
+try:
+    len(range(big))
+except OverflowError:
+    print('OverflowError')
+print(_Deep._Deep__helper.__name__, _Deep._Deep__helper.__qualname__, isinstance(range(big), range), isinstance(range(3), range))

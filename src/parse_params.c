@@ -15,7 +15,7 @@ typedef struct ParamState {
   size_t nposonly;
 } ParamState;
 
-static const char *dup_name(Parser *p, const Token *t) { return arena_strndup(p->arena, t->start, t->len); }
+static const char *dup_name(Parser *p, const Token *t) { return parser_ident(p, t); }
 
 static void check_duplicate(Parser *p, ParamState *st, const Token *t, const char *name) {
   const char **seen = st->names.data;

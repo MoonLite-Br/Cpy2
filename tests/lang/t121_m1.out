@@ -1,0 +1,24 @@
+1 True False
+(17, '2') ['_Deep__y'] True True
+['a', 'b', 'c'] str
+ValueError: bad
+a note
+b'1-x'
+b'   ab|cd   |'
+b"'\\xe9' 'z'"
+b'AB'
+b'key=007'
+b'1.50 ff %'
+b'   3.142'
+b'plain'
+b'one'
+bytearray
+TypeError
+TypeError
+TypeError
+OverflowError
+True False 999999999999999999999 100000000000000000000 True
+[-1000000000000000000000, -500000000000000000000, 0, 500000000000000000000] 4 [500000000000000000000, 0] 2 0
+[1180591620717411303424, 1180591620717411303425, 1180591620717411303426] range(1180591620717411303425, 1180591620717411303427)
+OverflowError
+__helper _Deep.__helper True True

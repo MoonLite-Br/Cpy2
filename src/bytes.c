@@ -179,7 +179,7 @@ Value bytes_getitem(VM *vm, Value obj, Value key) {
   }
   if (val_is_obj(key, K_SLICE)) {
     int64_t a, e, st, cnt;
-    if (slice_resolve(vm, (Slice *)key.u.o, n, &a, &e, &st, &cnt) < 0) return VAL_ERR;
+    if (slice_resolve_live(vm, (Slice *)key.u.o, &b->len, &a, &e, &st, &cnt) < 0) return VAL_ERR;
     Value out = bytes_new(NULL, (size_t)cnt, mut);
     for (int64_t k = 0; k < cnt; k++) as_bytes(out)->data[k] = b->data[a + k * st];
     return out;
@@ -199,14 +199,18 @@ int bytes_setitem(VM *vm, Value obj, Value key, Value v) {
     }
     int64_t x;
     if (bytes_byte_arg(vm, v, &x) < 0) return -1;
+    if (i >= (int64_t)b->len) {
+      vm_raise(vm, EXC_IndexError, "bytearray index out of range");
+      return -1;
+    }
     b->data[i] = (unsigned char)x;
     return 0;
   }
   if (val_is_obj(key, K_SLICE)) {
     int64_t a, e, st, cnt;
-    if (slice_resolve(vm, (Slice *)key.u.o, n, &a, &e, &st, &cnt) < 0) return -1;
     Buf src = {0};
-    if (bytes_collect(vm, v, &src) < 0) {
+    if (bytes_collect(vm, v, &src) < 0 ||  /* a generator may resize b: resolve the slice afterwards */
+        slice_resolve_live(vm, (Slice *)key.u.o, &b->len, &a, &e, &st, &cnt) < 0) {
       buf_free(&src);
       return -1;
     }
@@ -241,7 +245,8 @@ int bytes_delitem(VM *vm, Value obj, Value key) {
   }
   if (val_is_obj(key, K_SLICE)) {
     int64_t a, e, st, cnt;
-    if (slice_resolve(vm, (Slice *)key.u.o, n, &a, &e, &st, &cnt) < 0) return -1;
+    if (slice_resolve_live(vm, (Slice *)key.u.o, &b->len, &a, &e, &st, &cnt) < 0) return -1;
+    n = (int64_t)b->len;
     if (cnt == 0) return 0;
     if (st == 1) {
       bytes_splice(b, (size_t)a, (size_t)cnt, NULL, 0);

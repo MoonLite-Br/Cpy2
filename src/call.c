@@ -410,6 +410,12 @@ Value type_call(VM *vm, Class *cls, Value *args, size_t n, Str **kwn, Value *kwv
     return r;
   }
   Value inst = instance_new(cls);
+  if (class_is_subclass(cls, vm->exc_class[EXC_BaseException])) {  /* args exists even if __init__ never passes it on */
+    Value t = tuple_new(n);
+    for (size_t i = 0; i < n; i++) as_tuple(t)->items[i] = val_incref(args[i]);
+    dict_set_str(((Instance *)inst.u.o)->dict, vm->names[N_args], t);
+    val_decref(t);
+  }
   Value init = class_lookup(cls, vm->names[N_init]);
   if (val_is_err(init)) {
     if (n || nkw) {

@@ -1,0 +1,48 @@
+# usage: client.cpi PORT CAFILE   (against `openssl s_server -www` with a certificate for localhost)
+import sys, ssl, socket, http.client, urllib.request, threading
+
+port, ca = int(sys.argv[1]), sys.argv[2]
+ctx = ssl.create_default_context(cafile=ca)
+
+conn = http.client.HTTPSConnection('localhost', port, context=ctx, timeout=5)
+conn.request('GET', '/')
+r = conn.getresponse()
+body = r.read()
+print('https', r.status, b'<HTML>' in body, len(body) > 500)
+conn.close()
+
+with urllib.request.urlopen('https://localhost:%d/' % port, context=ctx, timeout=5) as r:
+    print('urlopen', r.status)
+
+with ctx.wrap_socket(socket.create_connection(('localhost', port)), server_hostname='localhost') as s:
+    s.sendall(b'GET / HTTP/1.0\r\n\r\n')
+    print('blocking socket', s.version() in ('TLSv1.2', 'TLSv1.3'), s.recv(15))
+
+def expect(name, context, hostname):
+    try:
+        with context.wrap_socket(socket.create_connection(('127.0.0.1', port), 5), server_hostname=hostname):
+            print(name, 'ACCEPTED')
+    except ssl.SSLCertVerificationError:
+        print(name, 'rejected')
+
+expect('untrusted certificate', ssl.create_default_context(), 'localhost')
+expect('wrong host name', ctx, 'example.invalid')
+expect('wrong IP address', ctx, '127.0.0.2')
+expect('right IP address', ctx, '127.0.0.1')
+
+off = ssl.create_default_context()
+off.check_hostname = False
+off.verify_mode = ssl.CERT_NONE
+with off.wrap_socket(socket.create_connection(('127.0.0.1', port), 5)) as s:
+    print('verification off', s.version() is not None)
+
+done = []
+def worker():
+    c = http.client.HTTPSConnection('localhost', port, context=ctx, timeout=10)
+    c.request('GET', '/')
+    done.append(c.getresponse().status)
+    c.close()
+ts = [threading.Thread(target=worker) for _ in range(4)]
+for t in ts: t.start()
+for t in ts: t.join()
+print('threads', done)

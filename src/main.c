@@ -2,6 +2,7 @@
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <signal.h>
 #include <string.h>
 
 #include "ast.h"
@@ -76,14 +77,21 @@ static int dump_ast_file(const char *path) {
 static int run(char *src, const char *name, int argc, char **argv) {
   VM *vm = vm_new();
   vm_set_argv(vm, argc, argv);
+  signal_install_default(vm);
   int rc = vm_run_source(vm, src, name);
   fflush(stdout);
   if (thread_running_count() > 0) {  /* daemon threads are still inside the interpreter: leave without tearing it down */
     io_flush_idle();  /* not fflush(NULL): that waits for a stream a daemon is blocked reading */
     _exit(rc);
   }
+  bool interrupted = vm->interrupted;
   vm_free(vm);
   free(src);
+  if (interrupted) {  /* die of SIGINT, so that a shell script running us stops too */
+    fflush(stdout);
+    signal(SIGINT, SIG_DFL);
+    raise(SIGINT);
+  }
   return rc;
 }
 

@@ -58,7 +58,31 @@ static Value m_exp(VM *vm, const CallArgs *a) {
   return val_float(r);
 }
 
+/* log of an int that may not fit a double: scale it down and add the scale back. 0 if x is not a positive big int. */
+static int big_log(VM *vm, Value x, double (*fn)(double), double *out) {
+  if (!val_is_obj(x, K_BIGINT)) return 0;
+  bool neg;
+  size_t bits;
+  free(big_digits(x, 2, false, &neg, &bits));
+  if (neg || bits <= 1000) return 0;  /* a double holds it */
+  int64_t shift = (int64_t)bits - 64;
+  Value top = big_binop(vm, B_RSHIFT, x, val_int(shift));
+  double d;
+  int rc = val_is_err(top) ? -1 : val_as_double(vm, top, &d);
+  val_decref(top);
+  if (rc < 0) return -1;
+  int e;
+  double m = frexp(d, &e);  /* split as CPython does, so the last digit agrees */
+  *out = fn(m) + fn(2.0) * (double)(shift + e);
+  return 1;
+}
+
 static Value log_impl(VM *vm, const CallArgs *a, const char *name, double (*fn)(double)) {
+  if (a->npos == 1) {
+    double big;
+    int rc = big_log(vm, a->pos[0], fn, &big);
+    if (rc) return rc < 0 ? VAL_ERR : val_float(big);
+  }
   double x[1];
   if (num_arg(vm, a, name, 1, x) < 0) return VAL_ERR;
   if (x[0] <= 0) return domain_error(vm);
@@ -67,15 +91,28 @@ static Value log_impl(VM *vm, const CallArgs *a, const char *name, double (*fn)(
 static Value m_log2(VM *vm, const CallArgs *a) { return log_impl(vm, a, "log2", log2); }
 static Value m_log10(VM *vm, const CallArgs *a) { return log_impl(vm, a, "log10", log10); }
 
+/* Natural log of one argument of math.log, which may be an int beyond the range of a double. */
+static int natural_log(VM *vm, Value v, double *out) {
+  int rc = big_log(vm, v, log, out);
+  if (rc) return rc < 0 ? -1 : 0;
+  double x;
+  if (val_as_double(vm, v, &x) < 0) return -1;
+  if (x <= 0) {
+    domain_error(vm);
+    return -1;
+  }
+  *out = log(x);
+  return 0;
+}
+
 static Value m_log(VM *vm, const CallArgs *a) {
   if (args_count(vm, a, "log", 1, 2) < 0) return VAL_ERR;
-  double x, base = 0;
-  if (val_as_double(vm, a->pos[0], &x) < 0) return VAL_ERR;
-  if (a->npos == 2 && val_as_double(vm, a->pos[1], &base) < 0) return VAL_ERR;
-  if (x <= 0) return domain_error(vm);
-  if (a->npos == 1) return val_float(log(x));
-  if (base <= 0 || base == 1.0) return base == 1.0 ? vm_raise(vm, EXC_ZeroDivisionError, "float division by zero") : domain_error(vm);
-  return val_float(log(x) / log(base));
+  double num, den;
+  if (natural_log(vm, a->pos[0], &num) < 0) return VAL_ERR;
+  if (a->npos == 1) return val_float(num);
+  if (natural_log(vm, a->pos[1], &den) < 0) return VAL_ERR;
+  if (den == 0) return vm_raise(vm, EXC_ZeroDivisionError, "float division by zero");
+  return val_float(num / den);
 }
 
 static Value m_pow(VM *vm, const CallArgs *a) {

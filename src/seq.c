@@ -37,9 +37,17 @@ static Value str_char_at(const Str *s, size_t idx) {
 static int slice_bound(VM *vm, Value v, int64_t *out) {
   if (v.tag == V_INT || v.tag == V_BOOL) {
     *out = v.u.i;
-    return 0;
+  } else if (val_is_obj(v, K_BIGINT)) {
+    Value r = val_compare(vm, v, val_int(0), C_LT);
+    if (val_is_err(r)) return -1;
+    *out = r.u.i ? INT64_MIN : INT64_MAX;
+  } else if (val_as_index(vm, v, out) < 0) {
+    return -1;
   }
-  return val_as_index(vm, v, out);
+  const int64_t limit = INT64_MAX / 4;  /* far beyond any length, and safe to add one to */
+  if (*out > limit) *out = limit;
+  if (*out < -limit) *out = -limit;
+  return 0;
 }
 
 /* Resolves slice(start, stop, step) against a sequence of length n; *count is the number of selected items. */
@@ -88,6 +96,20 @@ int slice_resolve(VM *vm, const Slice *sl, int64_t n, int64_t *start, int64_t *s
   *step = st;
   *count = cnt;
   return 0;
+}
+
+/* For a sequence that the bounds' __index__ methods can resize: they all run before the length is read. */
+int slice_resolve_live(VM *vm, const Slice *sl, const size_t *len, int64_t *start, int64_t *stop, int64_t *step,
+                       int64_t *count) {
+  Slice ints = *sl;
+  Value *bound[] = {&ints.start, &ints.stop, &ints.step};
+  for (int k = 0; k < 3; k++) {
+    int64_t x;
+    if (bound[k]->tag == V_NONE) continue;
+    if (slice_bound(vm, *bound[k], &x) < 0) return -1;
+    *bound[k] = val_int(x);
+  }
+  return slice_resolve(vm, &ints, (int64_t)*len, start, stop, step, count);
 }
 
 /* ---- length ---- */
@@ -199,7 +221,8 @@ Value val_getitem_raw(VM *vm, Value obj, Value key) {
         }
         if (val_is_obj(key, K_SLICE)) {
           int64_t a, b, st, cnt;
-          if (slice_resolve(vm, (Slice *)key.u.o, n, &a, &b, &st, &cnt) < 0) return VAL_ERR;
+          if (slice_resolve_live(vm, (Slice *)key.u.o, is_list ? &as_list(obj)->n : &as_tuple(obj)->n, &a, &b, &st, &cnt) < 0) return VAL_ERR;
+          if (is_list) items = as_list(obj)->items;  /* an __index__ may have replaced the storage */
           if (!mem_check(vm, (size_t)cnt * sizeof(Value))) return VAL_ERR;
           Value out = is_list ? list_new((size_t)cnt) : tuple_new((size_t)cnt);
           for (int64_t k = 0; k < cnt; k++) {
@@ -319,7 +342,7 @@ static int list_set_slice(VM *vm, List *l, const Slice *sl, Value v) {
     return -1;
   }
   int64_t a, b, st, cnt;
-  if (slice_resolve(vm, sl, (int64_t)l->n, &a, &b, &st, &cnt) < 0) {
+  if (slice_resolve_live(vm, sl, &l->n, &a, &b, &st, &cnt) < 0) {
     val_decref(tmp);
     return -1;
   }
@@ -329,7 +352,8 @@ static int list_set_slice(VM *vm, List *l, const Slice *sl, Value v) {
     if (b < a) b = a;
     size_t removed = (size_t)(b - a), added = src->n;
     size_t newn = l->n - removed + added;
-    for (size_t i = 0; i < removed; i++) val_decref(l->items[(size_t)a + i]);
+    Value *old = removed ? xmalloc(removed * sizeof *old) : NULL;
+    if (removed) memcpy(old, l->items + a, removed * sizeof *old);
     if (newn > l->cap) {
       l->cap = newn * 2;
       l->items = xrealloc(l->items, l->cap * sizeof *l->items);
@@ -337,11 +361,17 @@ static int list_set_slice(VM *vm, List *l, const Slice *sl, Value v) {
     if (l->n > (size_t)b) memmove(l->items + a + added, l->items + b, (l->n - (size_t)b) * sizeof *l->items);
     for (size_t i = 0; i < added; i++) l->items[(size_t)a + i] = val_incref(src->items[i]);
     l->n = newn;
+    release_values(old, removed);  /* last: the list is complete when a __del__ runs */
   } else if ((int64_t)src->n != cnt) {
     vm_raise(vm, EXC_ValueError, "attempt to assign sequence of size %zu to extended slice of size %lld", src->n, (long long)cnt);
     rc = -1;
   } else {
-    for (int64_t k = 0; k < cnt; k++) val_set(&l->items[a + k * st], val_incref(src->items[k]));
+    Value *old = cnt ? xmalloc((size_t)cnt * sizeof *old) : NULL;
+    for (int64_t k = 0; k < cnt; k++) {
+      old[k] = l->items[a + k * st];
+      l->items[a + k * st] = val_incref(src->items[k]);
+    }
+    release_values(old, (size_t)cnt);
   }
   val_decref(tmp);
   return rc;
@@ -428,24 +458,18 @@ int val_delitem_raw(VM *vm, Value obj, Value key) {
             index_error(vm, "list assignment");
             return -1;
           }
-          val_decref(l->items[i]);
-          memmove(l->items + i, l->items + i + 1, (size_t)(n - i - 1) * sizeof *l->items);
-          l->n--;
+          list_delete_stride(l, (size_t)i, 1, 1);
           return 0;
         }
         if (val_is_obj(key, K_SLICE)) {
           int64_t a, b, st, cnt;
-          if (slice_resolve(vm, (Slice *)key.u.o, n, &a, &b, &st, &cnt) < 0) return -1;
+          if (slice_resolve_live(vm, (Slice *)key.u.o, &l->n, &a, &b, &st, &cnt) < 0) return -1;
           if (cnt == 0) return 0;
-          bool *drop = xcalloc((size_t)n);
-          for (int64_t k = 0; k < cnt; k++) drop[a + k * st] = true;
-          size_t w = 0;
-          for (size_t i = 0; i < l->n; i++) {
-            if (drop[i]) val_decref(l->items[i]);
-            else l->items[w++] = l->items[i];
+          if (st < 0) {  /* the same indices, in ascending order */
+            a += (cnt - 1) * st;
+            st = -st;
           }
-          l->n = w;
-          free(drop);
+          list_delete_stride(l, (size_t)a, (size_t)st, (size_t)cnt);
           return 0;
         }
         vm_raise(vm, EXC_TypeError, "list indices must be integers or slices, not %s", val_type_name(vm, key));
@@ -508,8 +532,12 @@ static Value range_next(VM *vm, Iter *it) {
 
 /* it->step selects what a dict iterator yields: 0 keys, 1 values, 2 (key, value) tuples. */
 static Value dict_next(VM *vm, Iter *it) {
-  (void)vm;
   Dict *d = as_dict(it->src);
+  if (it->stop != (int64_t)d->used) {
+    it->stop = -1;  /* stays broken */
+    return vm_raise(vm, EXC_RuntimeError, "%s changed size during iteration",
+                    d->gc.base.kind == K_DICT ? "dictionary" : "Set");
+  }
   while ((size_t)it->pos < d->nentries) {
     DictEntry *e = &d->entries[it->pos++];
     if (e->key.tag == V_ERR) continue;
@@ -526,6 +554,7 @@ static Value dict_next(VM *vm, Iter *it) {
 Value dict_iter_new(Value d, int mode) {
   Value it = iter_new(dict_next, d, VAL_NONE);
   ((Iter *)it.u.o)->step = mode;
+  ((Iter *)it.u.o)->stop = (int64_t)as_dict(d)->used;
   return it;
 }
 
@@ -568,6 +597,22 @@ bool iter_remaining(const Iter *it, int64_t *out) {
   return bytes_iter_remaining(it, out);
 }
 
+/* The old iteration protocol: __getitem__(0), __getitem__(1), ... until IndexError. */
+static Value index_next(VM *vm, Iter *it) {
+  if (it->stop) return VAL_ERR;
+  Value r = val_getitem(vm, it->src, val_int(it->pos));
+  if (!val_is_err(r)) {
+    it->pos++;
+    return r;
+  }
+  if (vm_exc_matches(vm, vm->exc, val_obj(vm->exc_class[EXC_IndexError])) ||
+      vm_exc_matches(vm, vm->exc, val_obj(vm->exc_class[EXC_StopIteration]))) {
+    vm_clear_error(vm);
+    it->stop = 1;
+  }
+  return VAL_ERR;
+}
+
 Value val_iter(VM *vm, Value v) {
   Value h = sub_hook(vm, v, N_iter);
   if (!val_is_err(h)) return vm_call1(vm, h, v);
@@ -585,7 +630,10 @@ Value val_iter_raw(VM *vm, Value v) {
       case K_ITER: return val_incref(v);
       case K_INSTANCE: {
         Value m = class_lookup(((Instance *)v.u.o)->cls, vm->names[N_iter]);
-        if (val_is_err(m)) break;
+        if (val_is_err(m)) {
+          if (val_is_err(class_lookup(((Instance *)v.u.o)->cls, vm->names[N_getitem]))) break;
+          return iter_new(index_next, v, VAL_NONE);
+        }
         Value r = vm_call1(vm, m, v);
         if (val_is_err(r)) return r;
         if (!val_is_obj(r, K_ITER) && !(val_is_obj(r, K_INSTANCE) &&
@@ -608,6 +656,7 @@ Value val_next(VM *vm, Value it) {
       mem_low = false;
       return vm_raise(vm, EXC_MemoryError, "out of memory");
     }
+    if (signal_pending_flag && signal_dispatch(vm) < 0) return VAL_ERR;
     if (!vm_enter_recursive(vm, " while iterating")) return VAL_ERR;
     Value r = ((Iter *)it.u.o)->next(vm, (Iter *)it.u.o);
     vm_leave_recursive(vm);

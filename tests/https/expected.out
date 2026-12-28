@@ -1,0 +1,9 @@
+https 200 True True
+urlopen 200
+blocking socket True b'HTTP/1.0 200 ok'
+untrusted certificate rejected
+wrong host name rejected
+wrong IP address rejected
+right IP address ACCEPTED
+verification off True
+threads [200, 200, 200, 200]

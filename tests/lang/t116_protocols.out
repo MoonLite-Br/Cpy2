@@ -1,0 +1,14 @@
+(7,) 7 E(7)
+0
+1
+2
+[0, 1, 2] True (0, 1, 2)
+2
+3
+TypeError
+TypeError
+generator raised StopIteration StopIteration
+dictionary changed size during iteration
+Set changed size during iteration
+{1: 2, 2: 3}
+cleanup
