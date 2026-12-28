@@ -68,13 +68,13 @@ check-tsan:
 # flatter it a little). gcc and clang; clang also needs llvm-profdata (Termux: pkg install llvm). If the toolchain
 # cannot do LTO: make pgo LTO=
 LTO ?= -flto
-pgo:
+pgo: src/stdlib_data.c
 	@mkdir -p bin
 	@rm -rf bin/prof
-	$(CC) $(CFLAGS) $(LTO) -fprofile-generate=$(CURDIR)/bin/prof -o $(BIN) $(SRC) $(LDFLAGS)
+	$(CC) $(CFLAGS) $(LTO) -fprofile-generate=$(CURDIR)/bin/prof -o $(BIN) $(sort $(SRC) src/stdlib_data.c) $(LDFLAGS)
 	@for b in bench/*.cpi; do $(BIN) $$b >/dev/null || exit 1; done
 	@if $(CC) --version | grep -q clang; then llvm-profdata merge -o bin/prof/default.profdata bin/prof/*.profraw; fi
-	$(CC) $(CFLAGS) $(LTO) -fprofile-use=$(CURDIR)/bin/prof -o $(BIN) $(SRC) $(LDFLAGS)
+	$(CC) $(CFLAGS) $(LTO) -fprofile-use=$(CURDIR)/bin/prof -o $(BIN) $(sort $(SRC) src/stdlib_data.c) $(LDFLAGS)
 
 # Containers changed from inside their elements' dunder methods, under ASan
 fuzz: asan
