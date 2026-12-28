@@ -13,14 +13,14 @@ src/stdlib_data.c: $(wildcard lib/*.cpi) $(wildcard lib/**/*.cpi) tools/gen_stdl
 
 $(BIN): src/stdlib_data.c $(SRC) $(wildcard src/*.h)
 	@mkdir -p bin
-	$(CC) $(CFLAGS) -o $@ $(SRC) src/stdlib_data.c $(LDFLAGS)
+	$(CC) $(CFLAGS) -o $@ $(sort $(SRC) src/stdlib_data.c) $(LDFLAGS)
 
 # AddressSanitizer + UBSan build, used by CI on every commit
 asan: CFLAGS := -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer
 asan: BIN := bin/cpy2-asan
 asan: src/stdlib_data.c
 	@mkdir -p bin
-	$(CC) $(CFLAGS) -pthread -std=c11 -D_POSIX_C_SOURCE=200809L $(WARN) -o bin/cpy2-asan $(SRC) src/stdlib_data.c $(LDFLAGS)
+	$(CC) $(CFLAGS) -pthread -std=c11 -D_POSIX_C_SOURCE=200809L $(WARN) -o bin/cpy2-asan $(sort $(SRC) src/stdlib_data.c) $(LDFLAGS)
 
 # Stress build: a collection at every safe point, under ASan; finds objects the collector frees while still in use
 gcstress: CFLAGS := -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -DGC_STRESS
@@ -68,10 +68,10 @@ check-tsan:
 pgo: src/stdlib_data.c
 	@mkdir -p bin
 	@rm -rf bin/prof
-	$(CC) $(CFLAGS) -fprofile-generate=$(CURDIR)/bin/prof -o $(BIN) $(SRC) src/stdlib_data.c $(LDFLAGS)
+	$(CC) $(CFLAGS) -fprofile-generate=$(CURDIR)/bin/prof -o $(BIN) $(sort $(SRC) src/stdlib_data.c) $(LDFLAGS)
 	@for b in bench/*.cpi; do $(BIN) $$b >/dev/null || exit 1; done
 	@if $(CC) --version | grep -q clang; then llvm-profdata merge -o bin/prof/default.profdata bin/prof/*.profraw; fi
-	$(CC) $(CFLAGS) -fprofile-use=$(CURDIR)/bin/prof -o $(BIN) $(SRC) src/stdlib_data.c $(LDFLAGS)
+	$(CC) $(CFLAGS) -fprofile-use=$(CURDIR)/bin/prof -o $(BIN) $(sort $(SRC) src/stdlib_data.c) $(LDFLAGS)
 
 # Containers changed from inside their elements' dunder methods, under ASan
 fuzz: asan
