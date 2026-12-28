@@ -507,7 +507,7 @@ Value val_getattr(VM *vm, Value obj, Str *name) {
     if (name_is(name, "__name__")) return val_incref(val_obj(m->name));
     if (name_is(name, "__dict__")) return val_incref(val_obj(m->dict));
     Value hook = dict_get_cstr(m->dict, "__getattr__");  /* PEP 562 */
-    if (val_is_obj(hook, K_FUNC)) return vm_call1(vm, hook, val_obj(name));
+    if (val_is_obj(hook, K_FUNC) || val_is_obj(hook, K_BUILTIN)) return vm_call1(vm, hook, val_obj(name));
     return attr_error(vm, obj, name);
   }
   if (val_is_obj(obj, K_ITER) && ((Iter *)obj.u.o)->getattr) {

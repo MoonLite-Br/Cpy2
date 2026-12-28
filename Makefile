@@ -8,7 +8,10 @@ LDFLAGS += -lm -ldl
 
 all: $(BIN)
 
-$(BIN): $(SRC) $(wildcard src/*.h)
+src/stdlib_data.c: $(wildcard lib/*.cpi) $(wildcard lib/**/*.cpi) tools/gen_stdlib.py
+	python3 tools/gen_stdlib.py
+
+$(BIN): src/stdlib_data.c $(SRC) $(wildcard src/*.h)
 	@mkdir -p bin
 	$(CC) $(CFLAGS) -o $@ $(SRC) $(LDFLAGS)
 
